@@ -87,6 +87,16 @@ const cliOpen = (...args) =>
     child.stderr.on('data', (d) => (err += d));
     child.on('close', (code) => resolve({ code, out, err }));
   });
+// emmer browser the same way (M9 fix 1208's viewport).
+const cliBrowser = (...args) =>
+  new Promise((resolve) => {
+    const child = spawn(process.execPath, [cliMain, 'browser', ...args], { env: process.env, windowsHide: true });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    child.on('close', (code) => resolve({ code, out, err }));
+  });
 
 // A let since fix 986's (o) quits and relaunches on the same home.
 let s = await launch(freshPort(), { freshState: true, env: { EMERALD_SIGNIN_TEST_PREFIX: `${origin}/signin` } });
@@ -304,11 +314,11 @@ try {
   // the field's selection to the window's held clipboard. The harness is
   // focus-emulated on the window and not the guest, so a pass here guards
   // the seam; the unit test of guestMenuSteps carries the person's branch.
-  // A harness page's field is never spellchecked: at the batch of fixes
-  // 1186 to 1201 every right-click's params read spellcheckEnabled false
-  // with the partition's en-US dictionary initialised and the field's
-  // spellcheck property true, so the pick is a logged read here, an expect
-  // only on a box where a suggestion shows, and the install's by hand.
+  // Fix 1210 found why no harness page spellchecked at the batch of fixes
+  // 1186 to 1201 (the words went in as one insert ending mid-word, which
+  // Blink never marks; a person's keys end each word on its space), so the
+  // pick is an expect. The params' spellcheckEnabled reads false on every
+  // right-click, marked word or not, so it says nothing here.
   const wordIn1192 = async () => {
     const at = await at1178('field1178');
     const w = await guest.evalJs(`document.getElementById('field1178').getBoundingClientRect().width`);
@@ -317,9 +327,15 @@ try {
   await guest.evalJs(`(() => { const f = document.getElementById('field1178'); f.value = ''; f.focus(); })()`);
   await s.evalJs(`document.querySelector(${JSON.stringify(page1178)}).focus()`);
   await s.waitFor(`document.activeElement?.tagName === 'WEBVIEW'`, 'fix 1192: the page holds the keyboard', 3000);
-  await s.type('recieve then');
-  await guest.waitFor(`document.getElementById('field1178').value === 'recieve then'`, 'fix 1192: the misspelt words typed into the field', 3000);
+  // Two inserts, the first ending on its space with a second after it (fix
+  // 1210): Blink marks a typed word only when an insertion ends on the
+  // word's boundary and the page has a moment before the next one, as a
+  // person's keys give it; one insert of the whole text was never marked.
+  await s.type('recieve ');
   await sleep(1000);
+  await s.type('then');
+  await guest.waitFor(`document.getElementById('field1178').value === 'recieve then'`, 'fix 1192: the misspelt words typed into the field', 3000);
+  await sleep(2000);
   const spellAt = await wordIn1192();
   await s.rightClick(spellAt.x, spellAt.y);
   await menuOpen1178('fix 1192: the page menu opened on a misspelt word');
@@ -334,16 +350,10 @@ try {
     spellLabels = await labels1178();
   }
   console.log(`[1192] the right press selected ${await guest.evalJs(`(() => { const f = document.getElementById('field1178'); return f.selectionStart + '..' + f.selectionEnd; })()`)}`);
-  if (spellLabels.split(',').includes('receive')) {
-    await clickRow1178('receive');
-    await menuGone1178('the menu closed after the pick');
-    await guest.waitFor(`document.getElementById('field1178').value === 'receive then'`, 'fix 1192: the picked suggestion replaced the misspelt word', 3000);
-  } else {
-    console.log(`[1192] the spelling pick in the harness left the field at ${await guest.evalJs(`document.getElementById('field1178').value`)}: no suggestion offered (${spellLabels})`);
-    await s.click(spellAt.x - 100, spellAt.y);
-    await menuGone1178('fix 1192: a press in the page closed the menu with no suggestion');
-    await guest.evalJs(`document.getElementById('field1178').value = 'receive then'`);
-  }
+  expect(spellLabels.split(',').includes('receive'), `fix 1192: the page menu offers receive for recieve (${spellLabels})`);
+  await clickRow1178('receive');
+  await menuGone1178('the menu closed after the pick');
+  await guest.waitFor(`document.getElementById('field1178').value === 'receive then'`, 'fix 1192: the picked suggestion replaced the misspelt word', 3000);
   await guest.evalJs(`document.getElementById('field1178').select()`);
   const cutAt = await wordIn1192();
   await s.rightClick(cutAt.x, cutAt.y);
@@ -383,6 +393,40 @@ try {
   await guest.guestKey('Escape', 'Escape', 27);
   await menuGone1178('fix 1178: a key in the page closed its menu');
   step('(c1) M9 fix 1178: a right-click in the page opens emerald\'s menu at the press; Copy, Paste and Copy link address go through the window\'s clipboard, and a press or a key in the page closes it');
+
+  // (c3) M9 fix 1209: a mailto link the person presses goes to the system's
+  // mail app (held to the log under a private home, its length logged
+  // first), with no error line; one a page opens from its own script with
+  // no press in the last MAILTO_PRESS_MS is refused on the error line as
+  // before. It runs here, after (c1), since the gate needs a real press and
+  // none reaches the page between (c2)'s held loads and (j).
+  // browser-url.ts MAILTO_PRESS_MS, copied since a script cannot import the shared TypeScript.
+  const MAILTO_PRESS_MS = 2000;
+  const mail1209 = 'mailto:x@example.test?subject=a';
+  const script1209 = 'mailto:y@example.test';
+  await guest.evalJs(`document.body.insertAdjacentHTML('beforeend', '<p><a id="mail1209" href=' + ${JSON.stringify(JSON.stringify(mail1209))} + '>mail</a></p>'); window.__md1209 = 0; addEventListener('mousedown', () => { window.__md1209++; }, true)`);
+  const mailAt = await at1178('mail1209');
+  await s.click(mailAt.x, mailAt.y);
+  const mailNote1209 = async (err) => {
+    console.error(`[verify] note: fix 1209: the page saw ${await guest.evalJs('window.__md1209')} mousedown`);
+    throw err;
+  };
+  await waitLog(`mailto link of ${mail1209.length} characters`, 'fix 1209: the mailto length logged').catch(mailNote1209);
+  await waitLog(`link held under a private EMERALD_HOME: ${mail1209}`, 'fix 1209: a pressed mailto link went to openExternal').catch(mailNote1209);
+  expect(await s.evalJs(`document.querySelector('.browser-error') === null`), `fix 1209: no error line after a pressed mailto (${await s.evalJs(`document.querySelector('.browser-error')?.textContent ?? null`)})`);
+  expect(!logText().includes('browser: navigation refused: ' + mail1209), 'fix 1209: main did not log the pressed mailto as refused');
+  expect((await guest.evalJs('location.href')) === home, 'fix 1209: the page stayed on the fixture after the pressed mailto');
+  await sleep(MAILTO_PRESS_MS + 500);
+  await guest.evalJs(`location.href = ${JSON.stringify(script1209)}`);
+  const refused1209 = `This page tried to open ${script1209}; a browser pane opens only http and https pages`;
+  await s.waitFor(`document.querySelector('.browser-error')?.textContent === ${JSON.stringify(refused1209)}`, 'fix 1209: a script-made mailto with no press shows the error line', 3000);
+  await waitLog('browser: navigation refused: ' + script1209, 'fix 1209: main refused the script-made mailto');
+  expect(!logText().includes('link held under a private EMERALD_HOME: ' + script1209), 'fix 1209: the script-made mailto did not go to openExternal');
+  expect((await guest.evalJs('location.href')) === home, 'fix 1209: the page stayed on the fixture after the script-made mailto');
+  await gesture('location.reload()');
+  await guest.waitFor(`document.readyState === 'complete' && location.pathname === '/'`, 'fix 1209: the fixture reloaded', 5000);
+  await s.waitFor(`document.querySelector('.browser-error') === null`, 'fix 1209: the error line cleared on the reload', 3000);
+  step('(c3) M9 fix 1209: a pressed mailto link goes to the system mail app, its length logged and held under a private home with no error line; a mailto a page opens from script with no press is refused on the error line');
 
   // (c2) M9 fix 667: a bare host loads over https and words go to the
   // search engine. No bare host is servable by the fixture, so the loads
@@ -855,6 +899,237 @@ try {
   await s.waitFor(`!document.querySelector('.pane-menu')`, 'the pane menu closed');
   step("(k2) M9 fixes 931 and 966: a Ctrl+wheel steps the page one level, a reload of the page and a reload of the window keep it, and the pane menu's Reset page zoom, after Focus, puts it back and is then disabled with Already at 100%");
 
+  // (k3) M9 fix 1206: a viewport held on the pane's record sets the page at
+  // that size inside its frame's scroll box, centred on the pane's ground in
+  // a wider pane and scrolled over in a narrower one, where a press lands on
+  // the page where it is drawn. Every box is read in one evalJs, and no read
+  // waits on a scroll or animation event.
+  const tabs1206 = await getTabs(s);
+  expect(tabs1206.tabs.length === 1 && tabs1206.tabs[0].root.kind === 'pane' && tabs1206.tabs[0].root.id === zoomPane, `(k3) starts on one tab holding the browser pane alone (${JSON.stringify(tabs1206.tabs.map((t) => [t.root.kind, t.root.id]))})`);
+  const frameSel1206 = `.browser-frame[data-browser-pane=${JSON.stringify(zoomPane)}]`;
+  const viewSel1206 = `.pane[data-pane-id=${JSON.stringify(zoomPane)}] .browser-view`;
+  const boxes1206 = () =>
+    s.evalJs(`(() => {
+      const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom }; };
+      const frame = document.querySelector(${JSON.stringify(frameSel1206)});
+      const scroll = frame.querySelector('.browser-scroll');
+      const host = frame.querySelector('.browser-host');
+      const hostStyle = getComputedStyle(host);
+      return {
+        frame: box(frame),
+        scroll: { ...box(scroll), clientWidth: scroll.clientWidth, clientHeight: scroll.clientHeight, scrollWidth: scroll.scrollWidth, scrollLeft: scroll.scrollLeft, ground: getComputedStyle(scroll).backgroundColor },
+        web: box(frame.querySelector('webview')),
+        viewGround: getComputedStyle(document.querySelector(${JSON.stringify(viewSel1206)})).backgroundColor,
+        outline: { style: hostStyle.outlineStyle, width: hostStyle.outlineWidth },
+        held: frame.hasAttribute('data-held'),
+      };
+    })()`);
+  // The tree with the browser pane's view holding viewport, or none for undefined.
+  const holdIn1206 = (node, viewport) => {
+    if (node.kind !== 'pane') return { ...node, first: holdIn1206(node.first, viewport), second: holdIn1206(node.second, viewport) };
+    if (node.id !== zoomPane) return node;
+    const { viewport: _held, ...rest } = node.view;
+    return { ...node, view: viewport === undefined ? rest : { ...rest, viewport } };
+  };
+  const setRoot1206 = async (make) => {
+    const t = await getTabs(s);
+    const tab = t.tabs[0];
+    await s.evalJs(`window.emerald.request('layout.set', ${JSON.stringify({ layout: { ...t, tabs: [{ ...tab, root: make(tab.root), focusedPaneId: zoomPane }, ...t.tabs.slice(1)] } })})`);
+  };
+  const near1206 = (a, b, by = 1) => Math.abs(a - b) <= by;
+  const centred1206 = (b) => b.scroll.clientWidth <= 390 || near1206(b.web.left - b.scroll.left, (b.scroll.clientWidth - 390) / 2);
+  // (b) 390 by 844 in the wide pane.
+  await setRoot1206((root) => holdIn1206(root, { width: 390, height: 844 }));
+  await s.waitFor(`Math.abs(document.querySelector(${JSON.stringify(`${frameSel1206} webview`)}).getBoundingClientRect().width - 390) <= 1`, 'the page held 390 wide', 5000);
+  let b1206 = await boxes1206();
+  let inner1206 = await inPage('[innerWidth, innerHeight]');
+  console.log(`[1206] held in the wide pane: ${JSON.stringify(b1206)}, the page's inner size ${JSON.stringify(inner1206)}`);
+  expect(near1206(b1206.web.height, 844), `the held page is 844 high (${b1206.web.height})`);
+  expect(inner1206[0] === 390 && inner1206[1] === 844, `the page's own innerWidth and innerHeight are 390 and 844 (${JSON.stringify(inner1206)})`);
+  expect(centred1206(b1206), `the page is centred in the scroll box (${b1206.web.left - b1206.scroll.left} from its left in ${b1206.scroll.clientWidth})`);
+  expect(b1206.scroll.ground === b1206.viewGround && b1206.scroll.ground !== 'rgb(255, 255, 255)', `the ground around the page is the pane's own (${b1206.scroll.ground} against ${b1206.viewGround})`);
+  expect(b1206.outline.style === 'solid' && b1206.outline.width === '1px', `the held page has a 1 px edge (${JSON.stringify(b1206.outline)})`);
+  expect(b1206.held, 'the frame is marked data-held');
+  // (c) A pane narrower than the page scrolls over it, and a press lands
+  // where the page is drawn (sitting 1's read).
+  const panesWidth1206 = await s.evalJs(`document.querySelector('.panes-view').getBoundingClientRect().width`);
+  const narrowRatio1206 = Math.min(0.95, Math.max(0.05, 300 / panesWidth1206));
+  const splitOf1206 = (pane, ratio) => ({ kind: 'split', id: 'split-1206', direction: 'row', ratio, first: pane.kind === 'pane' ? pane : pane.first, second: { kind: 'pane', id: 'empty-1206', sessionId: null, view: null } });
+  await setRoot1206((root) => splitOf1206(root, narrowRatio1206));
+  await s.waitFor(`document.querySelector(${JSON.stringify(frameSel1206)}).getBoundingClientRect().width < 390`, 'the frame under 390 px wide', 5000);
+  b1206 = await boxes1206();
+  inner1206 = await inPage('[innerWidth, innerHeight]');
+  expect(near1206(b1206.web.width, 390) && inner1206[0] === 390 && b1206.scroll.scrollWidth >= 390, `in a ${Math.round(b1206.frame.width)} px frame the page is still 390 wide and the box scrolls over it (${JSON.stringify({ web: b1206.web.width, inner: inner1206, scrollWidth: b1206.scroll.scrollWidth })})`);
+  const scrolled1206 = await s.evalJs(`(() => { const sc = document.querySelector(${JSON.stringify(`${frameSel1206} .browser-scroll`)}); sc.scrollLeft = 60; const w = document.querySelector(${JSON.stringify(`${frameSel1206} webview`)}).getBoundingClientRect(); const r = sc.getBoundingClientRect(); return { webLeft: w.left, scrollLeft: r.left, scrollTop: r.top, frameHeight: r.height, at: sc.scrollLeft }; })()`);
+  expect(scrolled1206.at === 60 && near1206(scrolled1206.webLeft, scrolled1206.scrollLeft - 60), `the box scrolled 60 px moves the drawn page 60 px left (${JSON.stringify(scrolled1206)})`);
+  expect(scrolled1206.frameHeight > 220, `the frame is taller than the press's 200 px (${scrolled1206.frameHeight})`);
+  await inPage(`window.__vp1206 = []; window.__vp1206Down = (e) => window.__vp1206.push([e.clientX, e.clientY]); window.__vp1206Click = (e) => e.preventDefault(); addEventListener('mousedown', window.__vp1206Down, true); addEventListener('click', window.__vp1206Click, true); true`);
+  const press1206 = { x: Math.round(scrolled1206.scrollLeft + 40), y: Math.round(scrolled1206.scrollTop + 200) };
+  // The page's own point for the press: 60 px more across than the press's
+  // distance from the scroll box's left, since the box is scrolled 60.
+  const wantX1206 = press1206.x - scrolled1206.scrollLeft + 60;
+  const wantY1206 = press1206.y - scrolled1206.scrollTop;
+  const landed1206 = (d) => d.length === 1 && near1206(d[0][0], wantX1206, 2) && near1206(d[0][1], wantY1206, 2);
+  // The window's compositor takes the scrolled page's new place for its hit
+  // test only with its next frame: at sitting 1 a press about 100 ms after
+  // the scroll reached the page at the unscrolled point, and presses 1.5 s
+  // after it at the drawn point. So the press waits a second and, while the
+  // page reads it off the drawn point, is tried again; a person's press
+  // after their own scroll always comes frames later.
+  let downs1206 = [];
+  for (let tries = 1; tries <= 4; tries++) {
+    await sleep(tries === 1 ? 1000 : 1500);
+    await inPage('window.__vp1206 = []; true');
+    await s.click(press1206.x, press1206.y);
+    until = Date.now() + 3000;
+    while ((await inPage('window.__vp1206.length')) === 0 && Date.now() < until) await sleep(100);
+    downs1206 = await inPage('window.__vp1206');
+    if (landed1206(downs1206)) break;
+    console.log(`[1206] try ${tries}: the press at ${JSON.stringify(press1206)} reached the page at ${JSON.stringify(downs1206)}, not yet the drawn point`);
+  }
+  console.log(`[1206] a press at ${JSON.stringify(press1206)} on a page scrolled 60 px reached the page at ${JSON.stringify(downs1206)}, wanted [${wantX1206}, ${wantY1206}]`);
+  expect(landed1206(downs1206), `a press on a page scrolled 60 px lands where the page is drawn (${JSON.stringify(downs1206)} against [${wantX1206}, ${wantY1206}])`);
+  await inPage(`removeEventListener('mousedown', window.__vp1206Down, true); removeEventListener('click', window.__vp1206Click, true); true`);
+  // Logged, never asserted: fix 1178's menu at a scrolled page.
+  await s.rightClick(press1206.x, press1206.y);
+  const menu1206 = await s.waitFor(`!!document.querySelector('.browser-guest-menu')`, 'the page menu', 2000).then(
+    () => s.evalJs(`(() => { const r = document.querySelector('.browser-guest-menu').getBoundingClientRect(); return { x: r.left, y: r.top }; })()`),
+    () => null,
+  );
+  console.log(`[1206] the page menu at a page scrolled 60 px opens at ${JSON.stringify(menu1206)} for a press at ${JSON.stringify(press1206)}${menu1206 !== null && (Math.abs(menu1206.x - press1206.x) > 4 || Math.abs(menu1206.y - press1206.y) > 4) ? ', OFF THE PRESS' : ''}`);
+  if (menu1206 !== null) {
+    await s.key('Escape', 'Escape', 27);
+    await s.waitFor(`!document.querySelector('.browser-guest-menu')`, 'the page menu closed', 3000);
+  }
+  // (d) Widen: the page centred again.
+  expect(panesWidth1206 > 420, `the panes view is over 420 px (${panesWidth1206})`);
+  await setRoot1206((root) => splitOf1206(root, 0.95));
+  await s.waitFor(`document.querySelector(${JSON.stringify(frameSel1206)}).getBoundingClientRect().width > 400`, 'the frame over 400 px wide', 5000);
+  b1206 = await boxes1206();
+  inner1206 = await inPage('innerWidth');
+  expect(near1206(b1206.web.width, 390) && inner1206 === 390 && centred1206(b1206), `widened, the page is 390 wide and centred again (${JSON.stringify({ web: b1206.web, scroll: b1206.scroll, inner: inner1206 })})`);
+  // (e) A width alone takes the pane's height.
+  await setRoot1206((root) => holdIn1206(root, { width: 390 }));
+  await s.waitFor(`(() => { const sc = document.querySelector(${JSON.stringify(`${frameSel1206} .browser-scroll`)}); const w = document.querySelector(${JSON.stringify(`${frameSel1206} webview`)}).getBoundingClientRect(); return Math.abs(w.height - sc.clientHeight) <= 1; })()`, 'the page as high as its box', 5000);
+  b1206 = await boxes1206();
+  inner1206 = await inPage('innerHeight');
+  expect(near1206(b1206.web.height, b1206.scroll.clientHeight) && near1206(inner1206, b1206.scroll.clientHeight), `a width alone takes the pane's height (${b1206.web.height}, inner ${inner1206}, box ${b1206.scroll.clientHeight})`);
+  // (f) Back to Fit, the pane alone.
+  await setRoot1206((root) => holdIn1206(root.kind === 'pane' ? root : root.first, undefined));
+  await s.waitFor(
+    `document.querySelectorAll('.pane').length === 1 && (() => { const f = document.querySelector(${JSON.stringify(frameSel1206)}).getBoundingClientRect(); const w = document.querySelector(${JSON.stringify(`${frameSel1206} webview`)}).getBoundingClientRect(); return ['left', 'top', 'right', 'bottom'].every((k) => Math.abs(f[k] - w[k]) <= 1); })()`,
+    'one pane and the page filling its frame again',
+    5000,
+  );
+  b1206 = await boxes1206();
+  inner1206 = await inPage('innerWidth');
+  const fitView1206 = leaves(await getLayout(s)).find((p) => p.id === zoomPane)?.view;
+  expect(near1206(inner1206, b1206.frame.width) && fitView1206 !== undefined && !('viewport' in fitView1206) && !b1206.held && b1206.scroll.scrollLeft === 0, `Fit gives the page the pane again (${JSON.stringify({ inner: inner1206, frame: b1206.frame.width, view: fitView1206, held: b1206.held, scrollLeft: b1206.scroll.scrollLeft })})`);
+  step("(k3) M9 fix 1206: a held viewport sets the page at 390 by 844 inside a wider pane, centred on the pane's ground with an edge; a narrower pane scrolls over it and a click lands where the page is drawn; a width alone takes the pane's height; Fit gives the page the pane again");
+
+  // (k4) M9 fix 1207: the size chip after the address and its card: the
+  // presets, the typed pair and its refusal, and Fit back.
+  const chipSel = `${browserPane} .browser-size`;
+  const cardSel = '.browser-size-card';
+  const chip1207 = () => s.evalJs(`(() => { const c = document.querySelector(${JSON.stringify(chipSel)}); return c === null ? null : { text: c.textContent, held: c.hasAttribute('data-held') }; })()`);
+  const openCard1207 = async (what) => {
+    await s.evalJs(`document.querySelector(${JSON.stringify(chipSel)}).click()`);
+    await s.waitFor(`!!document.querySelector(${JSON.stringify(cardSel)})`, what, 3000);
+  };
+  const card1207 = () =>
+    s.evalJs(`(() => {
+      const card = document.querySelector(${JSON.stringify(cardSel)});
+      const field = (name) => card.querySelector('input[aria-label="' + name + '"]');
+      return {
+        presets: [...card.querySelectorAll('.browser-size-preset')].map((b) => ({ label: b.querySelector('.menu-label').textContent, checked: b.dataset.checked })),
+        width: field('Width').value,
+        height: field('Height').value,
+        widthInvalid: field('Width').getAttribute('aria-invalid'),
+        error: card.querySelector('.browser-size-error')?.textContent ?? null,
+      };
+    })()`);
+  const pickPreset1207 = (label) => s.evalJs(`[...document.querySelectorAll(${JSON.stringify(`${cardSel} .browser-size-preset`)})].find((b) => b.querySelector('.menu-label').textContent === ${JSON.stringify(label)}).click()`);
+  const selectField1207 = (name) => s.evalJs(`(() => { const i = document.querySelector(${JSON.stringify(`${cardSel} input[aria-label="${name}"]`)}); i.focus(); i.select(); return document.activeElement === i; })()`);
+  const heldOf1207 = async () => leaves(await getLayout(s)).find((p) => p.id === zoomPane)?.view?.viewport;
+  const recordIs1207 = async (want, what) => {
+    let got = await heldOf1207();
+    for (const end = Date.now() + 5000; JSON.stringify(got) !== JSON.stringify(want) && Date.now() < end; got = await heldOf1207()) await sleep(100);
+    expect(JSON.stringify(got) === JSON.stringify(want), `${what}: the record holds ${JSON.stringify(want)} (${JSON.stringify(got)})`);
+  };
+  const chipIs1207 = (text, held, what) => s.waitFor(`(() => { const c = document.querySelector(${JSON.stringify(chipSel)}); return c !== null && c.textContent === ${JSON.stringify(text)} && c.hasAttribute('data-held') === ${held} && !document.querySelector(${JSON.stringify(cardSel)}); })()`, what, 5000);
+  // (a) Fit, after the address.
+  let c1207 = await chip1207();
+  expect(c1207 !== null && c1207.text === 'Fit' && !c1207.held, `the chip reads Fit, not held (${JSON.stringify(c1207)})`);
+  expect(await s.evalJs(`document.querySelector(${JSON.stringify(address)}).nextElementSibling?.matches('.browser-size') === true`), 'the chip is the address\'s next sibling');
+  // (b) The card's presets; Phone holds the page.
+  await openCard1207('the size card');
+  let k1207 = await card1207();
+  expect(JSON.stringify(k1207.presets.map((p) => p.label)) === JSON.stringify(['Fit to the pane', 'Phone 390 × 844', 'Tablet 820 × 1180', 'Laptop 1280 × 800']), `the card offers Fit to the pane, Phone, Tablet and Laptop (${JSON.stringify(k1207.presets)})`);
+  expect(k1207.presets.filter((p) => p.checked === 'true').map((p) => p.label).join() === 'Fit to the pane', `Fit to the pane is the one checked (${JSON.stringify(k1207.presets)})`);
+  expect(k1207.width === '' && k1207.height === '', `the fields are empty at Fit (${JSON.stringify(k1207)})`);
+  await pickPreset1207('Phone 390 × 844');
+  await chipIs1207('390 × 844', true, 'the chip at 390 × 844, held, the card closed');
+  await recordIs1207({ width: 390, height: 844 }, 'Phone');
+  until = Date.now() + 5000;
+  while ((await inPage('innerWidth')) !== 390 && Date.now() < until) await sleep(100);
+  expect((await inPage('innerWidth')) === 390, `the page's innerWidth is 390 (${await inPage('innerWidth')})`);
+  // (c) A typed width with no height.
+  await openCard1207('the size card again');
+  k1207 = await card1207();
+  expect(k1207.presets.find((p) => p.checked === 'true')?.label === 'Phone 390 × 844' && k1207.width === '390' && k1207.height === '844', `Phone checked and the fields 390 and 844 (${JSON.stringify(k1207)})`);
+  expect(await selectField1207('Width'), 'the Width field takes the keyboard');
+  await s.type('500');
+  expect(await selectField1207('Height'), 'the Height field takes the keyboard');
+  await s.key('Backspace', 'Backspace', 8);
+  await s.key('Enter', 'Enter', 13);
+  await chipIs1207('500 × fill', true, 'the chip at 500 × fill, the card closed');
+  await recordIs1207({ width: 500 }, 'a typed 500 with no height');
+  // (d) A width under the bounds is refused in the card.
+  await openCard1207('the size card a third time');
+  expect(await selectField1207('Width'), 'the Width field takes the keyboard again');
+  await s.type('150');
+  await s.key('Enter', 'Enter', 13);
+  await sleep(500);
+  k1207 = await card1207().catch(() => null);
+  expect(k1207 !== null && k1207.widthInvalid === 'true' && k1207.error === 'A width and a height of 200 to 3840 pixels; the height may be empty to fill the pane', `150 is refused in the open card, its field marked and the line said (${JSON.stringify(k1207)})`);
+  await recordIs1207({ width: 500 }, 'after the refusal');
+  await s.key('Escape', 'Escape', 27);
+  await s.waitFor(`!document.querySelector(${JSON.stringify(cardSel)})`, 'the card closed on Escape', 3000);
+  // (e) Fit to the pane gives the page the pane again.
+  await openCard1207('the size card for Fit');
+  await pickPreset1207('Fit to the pane');
+  await chipIs1207('Fit', false, 'the chip back at Fit');
+  await recordIs1207(undefined, 'Fit to the pane');
+  expect(!('viewport' in leaves(await getLayout(s)).find((p) => p.id === zoomPane).view), 'Fit leaves no viewport key on the record');
+  await s.waitFor(`(() => { const f = document.querySelector(${JSON.stringify(frameSel1206)}).getBoundingClientRect(); const w = document.querySelector(${JSON.stringify(`${frameSel1206} webview`)}).getBoundingClientRect(); return ['left', 'top', 'right', 'bottom'].every((k) => Math.abs(f[k] - w[k]) <= 1); })()`, 'the page filling its frame again after Fit', 5000);
+  step('(k4) M9 fix 1207: the size chip after the address reads Fit, its card offers Fit to the pane, Phone, Tablet and Laptop, Phone holds the page at 390 × 844, a typed 500 with no height holds 500 × fill, 150 is refused in the card, and Fit to the pane gives the page the pane again');
+
+  // (k5) M9 fix 1208: emmer browser viewport writes the same record the
+  // chip does, from the CLI, and the chip follows.
+  const short1208 = zoomPane.slice(0, 8);
+  const tabName1208 = (await getTabs(s)).tabs.find((t) => leaves(t).some((p) => p.id === zoomPane))?.name;
+  let r1208 = await cliBrowser('viewport', '390', '--pane', zoomPane);
+  expect(r1208.code === 0 && r1208.out.trim() === `the page in pane ${short1208} on tab ${tabName1208} is held at 390 wide, its height the pane's`, `emmer browser viewport 390 (${r1208.code}: ${JSON.stringify(r1208.out)} ${JSON.stringify(r1208.err)})`);
+  await recordIs1207({ width: 390 }, 'viewport 390');
+  await chipIs1207('390 × fill', true, 'the chip at 390 × fill after the CLI');
+  until = Date.now() + 5000;
+  while ((await inPage('innerWidth')) !== 390 && Date.now() < until) await sleep(100);
+  expect((await inPage('innerWidth')) === 390, `the page's innerWidth is 390 after the CLI (${await inPage('innerWidth')})`);
+  r1208 = await cliBrowser('viewport', '390x844', '--pane', zoomPane);
+  expect(r1208.code === 0 && r1208.out.trim() === `the page in pane ${short1208} on tab ${tabName1208} is held at 390x844`, `emmer browser viewport 390x844 (${r1208.code}: ${JSON.stringify(r1208.out)} ${JSON.stringify(r1208.err)})`);
+  await recordIs1207({ width: 390, height: 844 }, 'viewport 390x844');
+  await chipIs1207('390 × 844', true, 'the chip at 390 × 844 after the CLI');
+  r1208 = await cliBrowser('viewport', 'wide', '--pane', zoomPane);
+  expect(r1208.code === 64 && r1208.err.split('\n')[0] === 'emmer: viewport takes <w>x<h>, <w> or fit, such as 390x844 or 390; got "wide"', `emmer browser viewport wide is a usage error (${r1208.code}: ${JSON.stringify(r1208.err)})`);
+  await recordIs1207({ width: 390, height: 844 }, 'after viewport wide');
+  r1208 = await cliBrowser('viewport', 'fit', '--pane', zoomPane);
+  expect(r1208.code === 0 && r1208.out.trim() === `the page in pane ${short1208} on tab ${tabName1208} fits the pane again`, `emmer browser viewport fit (${r1208.code}: ${JSON.stringify(r1208.out)} ${JSON.stringify(r1208.err)})`);
+  await recordIs1207(undefined, 'viewport fit');
+  expect(!('viewport' in leaves(await getLayout(s)).find((p) => p.id === zoomPane).view), 'viewport fit leaves no viewport key on the record');
+  await chipIs1207('Fit', false, 'the chip back at Fit after the CLI');
+  await s.waitFor(`(() => { const f = document.querySelector(${JSON.stringify(frameSel1206)}).getBoundingClientRect(); const w = document.querySelector(${JSON.stringify(`${frameSel1206} webview`)}).getBoundingClientRect(); return ['left', 'top', 'right', 'bottom'].every((k) => Math.abs(f[k] - w[k]) <= 1); })()`, 'the page filling its frame again after viewport fit', 5000);
+  step('(k5) M9 fix 1208: emmer browser viewport 390 and 390x844 hold the page and the chip follows, a bad size is a usage error, and fit gives the page the pane again');
+
   // (l) emmer open <host:port>.
   let r = await cliOpen(`127.0.0.1:${port}/two`);
   expect(r.code === 0 && r.out.trim() === `opened ${origin}/two in a pane`, `emmer open host:port/two (${r.code}: ${JSON.stringify(r.out)} ${JSON.stringify(r.err)})`);
@@ -875,13 +1150,13 @@ try {
   await s.waitFor(`[...${panesOf}].some((e) => e.querySelector('.browser-view').getBoundingClientRect().width < 260)`, 'a browser pane under 260 px');
   const toolbar = await s.evalJs(`(() => {
     const shown = (e, sel) => getComputedStyle(e.querySelector(sel)).display !== 'none';
-    return [...${panesOf}].map((e) => ({ width: Math.round(e.querySelector('.browser-view').getBoundingClientRect().width), forward: shown(e, '.browser-forward'), devtools: shown(e, '.browser-devtools'), back: shown(e, '.browser-back'), reload: shown(e, '.browser-reload'), address: Math.round(e.querySelector('.browser-address').getBoundingClientRect().width) }));
+    return [...${panesOf}].map((e) => ({ width: Math.round(e.querySelector('.browser-view').getBoundingClientRect().width), forward: shown(e, '.browser-forward'), devtools: shown(e, '.browser-devtools'), back: shown(e, '.browser-back'), reload: shown(e, '.browser-reload'), address: Math.round(e.querySelector('.browser-address').getBoundingClientRect().width), size: e.querySelector('.browser-size') !== null && shown(e, '.browser-size') }));
   })()`);
   const tight = toolbar.find((t) => t.width < 260);
   const roomy = toolbar.find((t) => t.width >= 260);
   console.log(`[667] the narrow pane is ${tight?.width} px wide, its address ${tight?.address} px`);
-  expect(tight !== undefined && !tight.forward && !tight.devtools && tight.back && tight.reload && tight.address >= 80, `the narrow pane drops Forward and Developer tools and keeps an address (${JSON.stringify(toolbar)})`);
-  expect(roomy !== undefined && roomy.forward && roomy.devtools, `the wide pane keeps every button (${JSON.stringify(toolbar)})`);
+  expect(tight !== undefined && !tight.forward && !tight.devtools && !tight.size && tight.back && tight.reload && tight.address >= 80, `the narrow pane drops Forward and Developer tools, and the size chip, and keeps an address (${JSON.stringify(toolbar)})`);
+  expect(roomy !== undefined && roomy.forward && roomy.devtools && roomy.size, `the wide pane keeps every button and the size chip (${JSON.stringify(toolbar)})`);
   await s.screenshot('browser-two-panes-narrow.png');
   await s.evalJs(`window.emerald.request('layout.set', ${JSON.stringify({ layout: { ...(await getTabs(s)), tabs: (await getTabs(s)).tabs.map((t, i) => (i === 0 ? { ...t, root: { ...t.root, ratio: wideTabs.tabs[0].root.ratio } } : t)) } })})`);
   step('(l) emmer open 127.0.0.1:<port>/two opens a second browser pane, and --scheme with a URL is refused');

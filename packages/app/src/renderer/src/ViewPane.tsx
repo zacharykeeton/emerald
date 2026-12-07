@@ -24,7 +24,7 @@ import { recordUse } from './use-record.ts';
 import { PANE_USE } from './use-record-model.ts';
 import { PaneActions } from './Pane.tsx';
 import { startDrag } from './pane-drag.ts';
-import { viewName } from './show-model.ts';
+import { activityPaneHover, viewName } from './show-model.ts';
 import { editTab, useStore } from './store.ts';
 import { browserToolbarSupported, graphRemotesSupported, graphScaleSupported, hereScopeSupported, panesScopeSupported, rowsFlagSupported, usageFlagSupported, viewStateSupported } from './daemon-model.ts';
 import { activityView } from './view-state.ts';
@@ -342,7 +342,7 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
         ) : view.kind === 'context' ? (
           <ContextViewTitle sessionId={view.sessionId} />
         ) : (
-          <span className="pane-name" title={`The activity of every session in this window`}>
+          <span className="pane-name" title={activityPaneHover(view)}>
             {viewName(view)}
           </span>
         )}

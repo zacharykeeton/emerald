@@ -1,4 +1,4 @@
-import { pastEdge } from './drop-zone-model.ts';
+import { pastEdge, tabDropIn } from './drop-zone-model.ts';
 import { DRAG_THRESHOLD } from './pane-drag.ts';
 import { dropBefore, layoutTabOf } from './tab-order.ts';
 import { dropOutsideWindows } from './window-drop.ts';
@@ -20,7 +20,10 @@ import { dropOutsideWindows } from './window-drop.ts';
 // cannot start both drags, so the reorder owns it while the pointer stays
 // near the strip; once it has gone LEAVE_MARGIN below the strip's box the
 // reorder cancels and hands the pointer to onLeave, which starts the pane
-// drag from there. A drag along the strip never leaves it.
+// drag from there. A drag along the strip never leaves it. Since M9 fix
+// 1218 a file tab over the middle half of a layout tab (TAB_REORDER_BAND)
+// marks it data-drop="in", fix 651's light, and the release moves the
+// file there as a pane; the outer quarters reorder as before.
 //
 // A layout tab dragged past the window's own edge (M9 fix 927) goes to
 // main, which forwards it to the window under the pointer; that window
@@ -50,7 +53,25 @@ export function markDropAt(strip: HTMLElement, x: number, dragged: HTMLElement |
   return { before, marked: target };
 }
 
-export function startTabDrag(strip: HTMLElement, tab: HTMLElement, key: string, name: string, press: MouseEvent, onDrop: (before: string | null) => void, onLeave?: (from: MouseEvent) => void): void {
+// M9 fix 1218: the layout tab whose middle half is under x, read off the strip's .tab-panes boxes.
+function dropInAt(strip: HTMLElement, x: number): string | null {
+  const slots = [...strip.querySelectorAll<HTMLElement>('.tab-panes[data-tab-id]')].map((el) => {
+    const r = el.getBoundingClientRect();
+    return { tabId: el.dataset['tabId']!, left: r.left, right: r.right };
+  });
+  return tabDropIn(slots, x);
+}
+
+export function startTabDrag(
+  strip: HTMLElement,
+  tab: HTMLElement,
+  key: string,
+  name: string,
+  press: MouseEvent,
+  onDrop: (before: string | null) => void,
+  onLeave?: (from: MouseEvent) => void,
+  onDropIn?: (tabId: string) => void,
+): void {
   if (active || press.button !== 0) return;
   active = true;
   const startX = press.clientX;
@@ -59,6 +80,8 @@ export function startTabDrag(strip: HTMLElement, tab: HTMLElement, key: string, 
   let ghost: HTMLDivElement | null = null;
   let before: string | null = null;
   let marked: HTMLElement | null = null;
+  // M9 fix 1218: the layout tab a file tab is over the middle half of, which the release drops into.
+  let into: string | null = null;
   // The layout tab a drag past the edge carries (M9 fix 927), and whether
   // the pointer is out there now.
   const crossTabId = layoutTabOf(key);
@@ -111,6 +134,7 @@ export function startTabDrag(strip: HTMLElement, tab: HTMLElement, key: string, 
     if (crossTabId !== null && pastEdge({ x: e.clientX, y: e.clientY }, window.innerWidth, window.innerHeight)) {
       clearMark();
       before = null;
+      into = null;
       out = true;
       window.emerald.windowDrag.move({ kind: 'tab', tabId: crossTabId }, e.clientX, e.clientY);
       return;
@@ -120,12 +144,20 @@ export function startTabDrag(strip: HTMLElement, tab: HTMLElement, key: string, 
       out = false;
     }
     clearMark();
+    into = onDropIn === undefined ? null : dropInAt(strip, e.clientX);
+    if (into !== null) {
+      before = null;
+      marked = strip.querySelector<HTMLElement>(`.tab-panes[data-tab-id=${JSON.stringify(into)}]`);
+      if (marked !== null) marked.dataset['drop'] = 'in';
+      return;
+    }
     ({ before, marked } = markDropAt(strip, e.clientX, tab));
   };
 
   const onUp = (e: MouseEvent) => {
     const dropped = dragging;
     const at = before;
+    const intoTab = into;
     const handed = out;
     // Cleared first, so the teardown sends no back for a drag main is ending.
     out = false;
@@ -151,7 +183,8 @@ export function startTabDrag(strip: HTMLElement, tab: HTMLElement, key: string, 
     };
     window.addEventListener('click', swallow, { capture: true });
     setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
-    onDrop(at);
+    if (intoTab !== null && onDropIn !== undefined) onDropIn(intoTab);
+    else onDrop(at);
   };
 
   const cancel = () => teardown();

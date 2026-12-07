@@ -1,5 +1,6 @@
 import { currentTab, findPane, folderTitle, pageLabel, paneShowingIn, unitBounds, windowName } from '@emerald/shared';
 import type { Layout, PaneView, SessionInfo } from '@emerald/shared';
+import { readScope, scopeHead } from './activity-scope.ts';
 import { tabName } from './tabs-model.ts';
 
 // M9 fix 91: a click on a sidebar row whose session is on no pane used
@@ -23,7 +24,19 @@ export function viewName(view: PaneView): string {
   // M9 fix 897: a page from the disk is its file's name (pageLabel).
   if (view.kind === 'browser') return view.url === '' ? 'Browser' : `Browser · ${pageLabel(view.url)}`;
   const window = unitBounds(view.window);
-  return `Activity · ${window === null ? view.window : windowName(window)}`;
+  return `Activity · ${window === null ? view.window : windowName(window)} · ${scopeHead(readScope(view.scope), view.folder ?? null, folderTitle)}`;
+}
+
+// The hover on an activity pane's title (M9 fix 1217), saying in full what
+// the title's scope words say, so the two never disagree; a view that is
+// not an activity view reads as every session, today's hover.
+export function activityPaneHover(view: PaneView): string {
+  const scope = view.kind === 'activity' ? readScope(view.scope) : 'all';
+  const folder = view.kind === 'activity' ? (view.folder ?? null) : null;
+  if (scope === 'folder' && folder !== null) return `The activity of the sessions in ${folder}`;
+  if (scope === 'panes') return 'The activity of the sessions on the panes';
+  if (scope === 'here') return 'The activity of the sessions on this tab';
+  return 'The activity of every session in this window';
 }
 
 export function isShowOffscreen(value: unknown): value is ShowOffscreen {

@@ -1,9 +1,9 @@
 import { unitBounds } from './activity-model.ts';
 import { isGraphScale } from './layout.ts';
 import { isLocalPageUrl, paneUrl } from './browser-url.ts';
-import { BROWSER_OPENER, BROWSER_PROFILE } from './browser-drive.ts';
+import { BROWSER_OPENER, BROWSER_PROFILE, viewportFits } from './browser-drive.ts';
 import { ZOOM_LEVEL_MAX, ZOOM_LEVEL_MIN } from './zoom.ts';
-import type { GraphViewLayout, GraphViewState, Layout, LayoutNode, LayoutTab, LayoutWindow, PaneTree, PaneView, SingleTree, SplitDirection } from './layout.ts';
+import type { BrowserViewport, GraphViewLayout, GraphViewState, Layout, LayoutNode, LayoutTab, LayoutWindow, PaneTree, PaneView, SingleTree, SplitDirection } from './layout.ts';
 
 // Pure operations on the split tree. Every function returns a new tree and
 // never mutates its input. They take anything with a root and a focused
@@ -486,6 +486,20 @@ function validateNode(value: unknown, ids: Set<string>, where: string): LayoutNo
 // A drive path or a UNC share (M9 fix 896, a browser view's root).
 const ABSOLUTE_WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/])/;
 
+// M9 fix 1206: a browser view's held size as the record keeps it, rebuilt
+// as { width } or { width, height } (no other key survives, a null height
+// counts as absent), or undefined when it is anything else or falls outside
+// VIEWPORT_MIN to VIEWPORT_MAX (viewportFits).
+function keptViewport(value: unknown): BrowserViewport | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const o = value as Record<string, unknown>;
+  const width = o['width'];
+  const height = o['height'] ?? undefined;
+  if (typeof width !== 'number' || (height !== undefined && typeof height !== 'number')) return undefined;
+  const v: BrowserViewport = height === undefined ? { width } : { width, height };
+  return viewportFits(v) ? v : undefined;
+}
+
 function validateView(value: unknown, where: string): PaneView | null {
   if (value === undefined || value === null) return null;
   if (!isRecord(value)) throw new LayoutError(`${where} must be an object or null`);
@@ -530,7 +544,7 @@ function validateView(value: unknown, where: string): PaneView | null {
   }
   if (value['kind'] === 'browser') {
     // M9 fix 659: a page's address held as browserUrl writes it, or ''
-    // for a pane whose address bar is still empty; profile (fix 673), toolbar (fix 839), openedBy (fix 969) and zoom (fix 986) are kept, nothing else.
+    // for a pane whose address bar is still empty; profile (fix 673), toolbar (fix 839), openedBy (fix 969), zoom (fix 986) and viewport (fix 1206) are kept, nothing else.
     const url = value['url'];
     // M9 fix 896: or an emerald-file: page (paneUrl), with its root.
     if (typeof url !== 'string' || (url !== '' && paneUrl(url) !== url)) throw new LayoutError(`${where}.url must be an http or https URL, an emerald-file page, or empty`);
@@ -552,9 +566,11 @@ function validateView(value: unknown, where: string): PaneView | null {
     // within the app's zoom steps and not 0, dropped (never refused) otherwise.
     const zoom = value['zoom'];
     const keptZoom = typeof zoom === 'number' && Number.isInteger(zoom) && zoom !== 0 && zoom >= ZOOM_LEVEL_MIN && zoom <= ZOOM_LEVEL_MAX;
+    // M9 fix 1206: the page's held size, kept when its width and any height are whole CSS pixels from VIEWPORT_MIN to VIEWPORT_MAX, dropped (never refused) otherwise.
+    const viewport = keptViewport(value['viewport']);
     const local = isLocalPageUrl(url);
     if (local && (typeof root !== 'string' || !ABSOLUTE_WINDOWS_PATH.test(root))) throw new LayoutError(`${where}.root must be the absolute folder of its emerald-file page`);
-    return { kind: 'browser', url, ...(typeof root === 'string' && local ? { root } : {}), ...(profile === undefined ? {} : { profile }), ...(toolbar === false ? { toolbar: false as const } : {}), ...(typeof openedBy === 'string' && BROWSER_OPENER.test(openedBy) ? { openedBy } : {}), ...(keptZoom ? { zoom } : {}) };
+    return { kind: 'browser', url, ...(typeof root === 'string' && local ? { root } : {}), ...(profile === undefined ? {} : { profile }), ...(toolbar === false ? { toolbar: false as const } : {}), ...(typeof openedBy === 'string' && BROWSER_OPENER.test(openedBy) ? { openedBy } : {}), ...(keptZoom ? { zoom } : {}), ...(viewport === undefined ? {} : { viewport }) };
   }
   if (value['kind'] === 'context') {
     // M9 fix 1040 (level 79): the context of one session in a pane; the

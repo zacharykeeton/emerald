@@ -420,19 +420,29 @@ export function isFileTab(m: TabsModel): boolean {
 // document says its day, a commits document its folder.
 // A transcript tab is named by its conversation once the view has read
 // the title (M9 fix 96, the titles map), the session id until then.
-export function tabName(path: string, titles?: ReadonlyMap<string, string>): string {
+// M9 fix 1217: a folder-scoped activity tab carries its folder's last
+// segment, so two open at once read apart; any other scope adds nothing.
+function activitySuffix(query: string | null | undefined): string {
+  if (query === undefined || query === null) return '';
+  const q = new URLSearchParams(query);
+  const folder = q.get('folder');
+  return q.get('scope') === 'folder' && folder !== null && folder !== '' ? ` · ${folderName(folder) || folder}` : '';
+}
+
+export function tabName(path: string, titles?: ReadonlyMap<string, string>, query?: string | null): string {
   const title = titles?.get(path);
   if (title !== undefined) return title;
   const window = activityWindow(path);
   // `Activity 2026-09-13`, `Activity 2026-09-13 14:00`, `Activity 2026-09-13 14:07`, `Activity week of 2026-09-14`, `Activity 5h from 2026-09-19 13:40`.
   if (window !== null) {
-    if (window.endsWith('w')) return `Activity week of ${window.slice(0, -1)}`;
+    const suffix = activitySuffix(query);
+    if (window.endsWith('w')) return `Activity week of ${window.slice(0, -1)}${suffix}`;
     // The second occurrence of a repeated hour (M9 fix 518) drops its
     // `b` from the name and says so after it.
     const again = window.includes('b') ? ' (repeated)' : '';
     const key = window.replace('b', '');
-    if (key.endsWith('f')) return `Activity 5h from ${key.slice(0, -1).replace('T', ' ')}${again}`;
-    return `Activity ${key.includes(':') || !key.includes('T') ? key.replace('T', ' ') : `${key.replace('T', ' ')}:00`}${again}`;
+    if (key.endsWith('f')) return `Activity 5h from ${key.slice(0, -1).replace('T', ' ')}${again}${suffix}`;
+    return `Activity ${key.includes(':') || !key.includes('T') ? key.replace('T', ' ') : `${key.replace('T', ' ')}:00`}${again}${suffix}`;
   }
   const folder = commitsFolder(path);
   if (folder !== null) return `Commits · ${folderName(folder) || folder}`;

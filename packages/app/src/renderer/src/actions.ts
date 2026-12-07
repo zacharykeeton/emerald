@@ -236,14 +236,15 @@ export async function dropViewOn(view: PaneView, paneId: string, zone: DropZone,
 // the tab on show, or on the tab the title already sits in, is nothing.
 // The window stays on its tab, so nothing is shown, zoomed or acked.
 // It answers the pane the content landed on, or null when the drop changed nothing (M9 fix 765: a contents hit's line is revealed there once the tab is shown).
-export async function dropOnLayoutTab(content: PaneContent, tabId: string, fromPaneId: string | null = null, edit: LayoutEdit = editLayout): Promise<string | null> {
+// M9 fix 1218: intoCurrent, a file tab's move, may land on the tab on show, at its far right like any other.
+export async function dropOnLayoutTab(content: PaneContent, tabId: string, fromPaneId: string | null = null, edit: LayoutEdit = editLayout, intoCurrent = false): Promise<string | null> {
   recordUse('drop-on-layout-tab');
   let landed: string | null = null;
   const carry = carryChatFace(fromPaneId, content.sessionId);
   await editTabs((l) => {
     landed = null;
     const tab = findTab(l, tabId);
-    if (tab === null || tabId === l.currentTabId) return l;
+    if (tab === null || (tabId === l.currentTabId && !intoCurrent)) return l;
     if (fromPaneId !== null && tabHolding(l, fromPaneId)?.id === tabId) return l;
     const placed = dropAtRight(tab, content);
     landed = placed.focusedPaneId;

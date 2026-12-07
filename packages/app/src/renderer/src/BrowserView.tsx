@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { addressShown, addressUrl, isLocalPageUrl } from '@emerald/shared';
-import type { DesignNote } from '@emerald/shared';
-import { browserPage, registerBrowserSlot, toolbarShown, useBrowserPage } from './browser-layer.ts';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { addressShown, addressUrl, allPanes, findPane, isLocalPageUrl, setPaneView, VIEWPORT_MAX, VIEWPORT_MIN, withViewport } from '@emerald/shared';
+import type { BrowserViewport, DesignNote } from '@emerald/shared';
+import { browserPage, registerBrowserSlot, sameViewport, toolbarShown, typedViewport, useBrowserPage, VIEWPORT_PRESETS, viewportLabel, viewportTitle } from './browser-layer.ts';
+import { browserViewportKept } from './daemon-model.ts';
 import { designTargetOf, sendDesign } from './design.ts';
 import { editKey, isCtrlOrCmd, plainKeyFor } from './keys-model.ts';
 import { addNote, deleteNote, editNote, noteTitle, removeSent } from './design-model.ts';
+import { PopoverAnchor, PopoverCard } from './Popover.tsx';
+import type { CardProps } from './Popover.tsx';
 import { getUiState, setDesignNotes, setDesignPane, setDesignTray, useUi } from './ui.ts';
-import { useStore } from './store.ts';
+import { editTab, useStore } from './store.ts';
 
 interface Props {
   paneId: string;
@@ -90,7 +94,17 @@ export function BrowserView({ paneId, url, onUrl, toolbar }: Props) {
   // pick becomes a note, its comment box takes the keyboard, and the next
   // grab starts at once (`grab` counts them).
   const { designPaneId, designNotes, designTrayPaneId } = useUi();
-  const { sessions, layout } = useStore('sessions', 'layout');
+  const { sessions, layout, daemon } = useStore('sessions', 'layout', 'daemon');
+  // M9 fix 1207: the page's held size off this pane's record, drawn by the
+  // chip and written through the tab, so ViewPane need not carry it.
+  const ownView = layout === null ? undefined : allPanes(layout).find((p) => p.id === paneId)?.view;
+  const viewport = ownView?.kind === 'browser' ? ownView.viewport : undefined;
+  const writeViewport = (next: BrowserViewport | undefined) => {
+    void editTab((t) => {
+      const v = findPane(t, paneId)?.view;
+      return v?.kind === 'browser' ? setPaneView(t, paneId, withViewport(v, next)) : t;
+    }, paneId).catch((err: unknown) => console.warn('[emerald] browser viewport failed', err));
+  };
   const designOn = designPaneId === paneId;
   const notes = designNotes[paneId] ?? EMPTY_NOTES;
   const trayOpen = designTrayPaneId === paneId;
@@ -251,6 +265,18 @@ export function BrowserView({ paneId, url, onUrl, toolbar }: Props) {
               }
             }}
           />
+          {browserViewportKept(daemon) && (
+            <PopoverAnchor
+              id={`browser-size:${paneId}`}
+              className="browser-size"
+              hover={false}
+              data={{ 'data-held': viewport === undefined ? undefined : '' }}
+              title={viewportTitle(viewport)}
+              card={(card) => <SizeCard paneId={paneId} viewport={viewport} onPick={writeViewport} card={card} />}
+            >
+              {viewportLabel(viewport)}
+            </PopoverAnchor>
+          )}
           <button
             className="files-button browser-devtools"
             aria-label="Developer tools"
@@ -362,3 +388,79 @@ export function BrowserView({ paneId, url, onUrl, toolbar }: Props) {
 }
 
 const EMPTY_NOTES: readonly DesignNote[] = [];
+
+const SIZE_ERROR = `A width and a height of ${VIEWPORT_MIN} to ${VIEWPORT_MAX} pixels; the height may be empty to fill the pane`;
+
+// M9 fix 1207: the size chip's card, the four presets and the typed pair,
+// its fields filled from the record as it opens. A preset or a good pair
+// writes the size and closes the card; a bad pair marks its field and says
+// why, the card staying open.
+function SizeCard({ paneId, viewport, onPick, card }: { paneId: string; viewport: BrowserViewport | undefined; onPick: (v: BrowserViewport | undefined) => void; card: CardProps }) {
+  const [width, setWidth] = useState(viewport === undefined ? '' : String(viewport.width));
+  const [height, setHeight] = useState(viewport?.height === undefined ? '' : String(viewport.height));
+  const [wrong, setWrong] = useState<'width' | 'height' | null>(null);
+  const pick = (v: BrowserViewport | undefined) => {
+    onPick(v);
+    card.onClose();
+  };
+  const set = () => {
+    const typed = typedViewport(width, height);
+    if (typed === 'width' || typed === 'height') {
+      setWrong(typed);
+      return;
+    }
+    pick(typed);
+  };
+  const onKey = (ev: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    set();
+  };
+  return (
+    <PopoverCard id={`browser-size:${paneId}`} className="browser-size-card" anchor={card.anchor} onClose={card.onClose} onEnter={card.onEnter} onLeave={card.onLeave} holdEscape>
+      {VIEWPORT_PRESETS.map((p) => {
+        const on = sameViewport(p.size, viewport);
+        return (
+          <button key={p.label} className="menu-item browser-size-preset" data-checked={String(on)} onClick={() => pick(p.size)}>
+            <span className="menu-label">{p.label}</span>
+            <span className="menu-check">{on ? '✓' : ''}</span>
+          </button>
+        );
+      })}
+      <div className="browser-size-pair">
+        {/* A press in a field goes no further, so the card's own press
+            (which keeps the focus where it was) does not stop it taking
+            the keyboard. */}
+        <input
+          className="browser-size-field"
+          aria-label="Width"
+          inputMode="numeric"
+          spellCheck={false}
+          aria-invalid={wrong === 'width' ? 'true' : undefined}
+          value={width}
+          onChange={(ev) => setWidth(ev.target.value)}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          onKeyDown={onKey}
+        />
+        <span className="browser-size-by"> × </span>
+        <input
+          className="browser-size-field"
+          aria-label="Height"
+          inputMode="numeric"
+          placeholder="fill"
+          spellCheck={false}
+          aria-invalid={wrong === 'height' ? 'true' : undefined}
+          value={height}
+          onChange={(ev) => setHeight(ev.target.value)}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          onKeyDown={onKey}
+        />
+        <button className="files-button browser-size-set" onClick={set}>
+          Set
+        </button>
+      </div>
+      {wrong !== null && <div className="browser-size-error">{SIZE_ERROR}</div>}
+    </PopoverCard>
+  );
+}

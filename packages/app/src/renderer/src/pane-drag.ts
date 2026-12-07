@@ -8,6 +8,7 @@ import { viewName } from './show-model.ts';
 import { editLayout, getState } from './store.ts';
 import { beginSessionDrag, beginTreeDrag, beginViewDrag, endSessionDrag, flashCornerNote, getUiState, revealInPane, setSessionDropTarget, setTabDropTarget } from './ui.ts';
 import { dropOutsideWindows } from './window-drop.ts';
+import { closeMovedFileTab } from './file-tab-move.ts';
 import type { DropTarget } from './ui.ts';
 import { railDropAt } from './explorer-drop.ts';
 import { treeDropPaths } from './files-drop-model.ts';
@@ -30,7 +31,9 @@ import type { TreeRefusal } from './files-set-model.ts';
 // drops; so does a release over another layout tab, which puts a pane at
 // its far right, or over the +, which makes a tab of its own at the end
 // of the strip, the window staying where it was (M9 fix 651); anywhere
-// else, Escape or the window losing focus cancels.
+// else, Escape or the window losing focus cancels. A file tab's drag
+// (fromFileTab, M9 fix 1218) also takes the tab on show, and a drop in
+// this window that lands closes the tab; past the edge the tab stays.
 //
 // Past the window's own edge (M9 fix 927) nothing of this window stays
 // lit and each move goes to main, which forwards it to the window under
@@ -74,7 +77,17 @@ export interface TreeDrag {
 // files, M9 fix 1122: what the OS takes if the drag leaves every window;
 // null for every drag but the rail's.
 // M9 fix 1151: called once when a drag that began ends, with the mouseup that ended it, or null for Escape, the blur or the hand-over to the OS; a press that never became a drag calls nothing.
-export function startDrag(payload: DragPayload | null, press: MouseEvent, onBegin: () => void, fromPaneId: string | null = null, tree: TreeDrag | null = null, files: readonly string[] | null = null, onEnd: ((release: MouseEvent | null) => void) | null = null): void {
+// M9 fix 1218: fromFileTab, the file tab a drag began on (its path): the tab on show is a target too, and a drop that lands closes the tab.
+export function startDrag(
+  payload: DragPayload | null,
+  press: MouseEvent,
+  onBegin: () => void,
+  fromPaneId: string | null = null,
+  tree: TreeDrag | null = null,
+  files: readonly string[] | null = null,
+  onEnd: ((release: MouseEvent | null) => void) | null = null,
+  fromFileTab: string | null = null,
+): void {
   if (active || press.button !== 0) return;
   active = true;
   const startX = press.clientX;
@@ -213,7 +226,7 @@ export function startDrag(payload: DragPayload | null, press: MouseEvent, onBegi
       window.emerald.windowDrag.back();
       out = false;
     }
-    const tab = tabTargetAt(e.clientX, e.clientY);
+    const tab = tabTargetAt(e.clientX, e.clientY, fromFileTab !== null);
     if (tab !== null) setTabDropTarget(tab);
     else setSessionDropTarget(targetFor(payload, targetAt(e.clientX, e.clientY)));
   };
@@ -256,7 +269,11 @@ export function startDrag(payload: DragPayload | null, press: MouseEvent, onBegi
       return;
     }
     if (!dropped) return;
-    void dropPayload(payload, fromPaneId, target, tabTarget).catch((err: unknown) => console.warn('[emerald] drop failed', err));
+    void dropPayload(payload, fromPaneId, target, tabTarget, editLayout, fromFileTab !== null)
+      .then((landed) => {
+        if (fromFileTab !== null) closeMovedFileTab(fromFileTab, landed);
+      })
+      .catch((err: unknown) => console.warn('[emerald] drop failed', err));
   };
 
   const cancel = () => teardown();
@@ -288,22 +305,32 @@ export function startDrag(payload: DragPayload | null, press: MouseEvent, onBegi
 // The drop a release makes on a layout tab, the + or a pane's zone, with
 // the edit of this window (editLayout) or, for a drag from another window,
 // the whole layout's (editAllLayout, M9 fix 927). Nothing under the
-// pointer is nothing.
-export async function dropPayload(payload: DragPayload, fromPaneId: string | null, target: DropTarget | null, tabTarget: TabDropTarget | null, edit: (fn: (l: Layout) => Layout) => Promise<Layout> = editLayout): Promise<void> {
+// pointer is nothing. It answers the pane the content landed on, or null
+// (M9 fix 1218: a file tab's move closes the tab only when it landed);
+// intoCurrent lets that move land on the tab on show.
+export async function dropPayload(
+  payload: DragPayload,
+  fromPaneId: string | null,
+  target: DropTarget | null,
+  tabTarget: TabDropTarget | null,
+  edit: (fn: (l: Layout) => Layout) => Promise<Layout> = editLayout,
+  intoCurrent = false,
+): Promise<string | null> {
   if (tabTarget !== null) {
     const content: PaneContent = payload.kind === 'session' ? { sessionId: payload.sessionId, view: null } : { sessionId: null, view: payload.view };
-    const landed = await ('tabId' in tabTarget ? dropOnLayoutTab(content, tabTarget.tabId, fromPaneId, edit) : dropOnNewTab(content, fromPaneId, edit));
+    const landed = await ('tabId' in tabTarget ? dropOnLayoutTab(content, tabTarget.tabId, fromPaneId, edit, intoCurrent) : dropOnNewTab(content, fromPaneId, edit));
     if (landed !== null && payload.kind === 'view' && payload.line !== undefined && payload.view.kind === 'file') revealInPane(landed, payload.view.path, payload.line, payload.column);
-    return;
+    return landed;
   }
-  if (target === null) return;
+  if (target === null) return null;
   if (payload.kind === 'session') {
     await dropSessionOn(payload.sessionId, target.paneId, target.zone, fromPaneId, edit);
-    return;
+    return null;
   }
   const { view, line, column } = payload;
   const landed = await dropViewOn(view, target.paneId, target.zone, fromPaneId, edit);
   if (landed !== null && line !== undefined && view.kind === 'file') revealInPane(landed, view.path, line, column);
+  return landed;
 }
 
 // A view dropped on the centre of a pane holding a session or a view
@@ -331,9 +358,9 @@ export function targetAt(x: number, y: number): DropTarget | null {
 // The layout tab or the + under the point (M9 fix 651). The strip's tab
 // is named by .tab-panes, since data-tab-id is also on the layout tab's
 // body and its split view.
-export function tabTargetAt(x: number, y: number): TabDropTarget | null {
+export function tabTargetAt(x: number, y: number, fromFileTab = false): TabDropTarget | null {
   const el = document.elementFromPoint(x, y);
   const tabId = el?.closest<HTMLElement>('.tab-panes[data-tab-id]')?.dataset['tabId'] ?? null;
   const onAdd = el?.closest('.tab-add') != null;
-  return tabDropTarget(tabId, onAdd, getState().layout?.currentTabId ?? null);
+  return tabDropTarget(tabId, onAdd, getState().layout?.currentTabId ?? null, fromFileTab);
 }

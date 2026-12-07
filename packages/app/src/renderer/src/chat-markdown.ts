@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it';
+import { linkOutOf } from '@emerald/shared';
 import { installImageSrc } from './markdown-url.ts';
 import { drivePathsIn, folderPath, isDrivePath, pathCandidate, resolveIn } from './chat-paths.ts';
 import { isImageName } from './chat-model.ts';
@@ -24,7 +25,7 @@ interface ReplyEnv {
   ask: string[];
 }
 
-// A link to the web keeps its href; any other link loses it, so a click
+// A link to the web or a mailto: link (M9 fix 1209) keeps its href; any other link loses it, so a click
 // on it navigates nowhere, and a relative one (no scheme, not an anchor)
 // that resolves inside the session's folder carries that path as
 // data-path, which the view opens in a tab; one that climbs out with `..`
@@ -34,7 +35,7 @@ md.renderer.rules['link_open'] = (tokens, idx, options, env, self) => {
   const token = tokens[idx]!;
   const raw = token.attrGet('href');
   const href = raw === null ? null : String(raw);
-  if (href !== null && !/^https?:/i.test(href)) {
+  if (href !== null && linkOutOf(href) === null) {
     token.attrs = (token.attrs ?? []).filter(([name]) => name !== 'href');
     const { cwd } = env as unknown as ReplyEnv;
     if (!/^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith('#')) {

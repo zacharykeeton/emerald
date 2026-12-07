@@ -162,10 +162,17 @@ export interface AgentScanDeps {
 // session's subagents folder that grew past its known offset is read on,
 // and one line written per file with a new count. Scans run one at a time
 // per session, and one asked for while another runs runs once after it,
-// with the latest call's path and time.
+// with the latest call's path and time. A file whose read found nothing new
+// is remembered by its size, in memory, and not opened again until the
+// size changes, so a resumed session's old agents are read once per daemon
+// start rather than at every Stop (M9 fix 1214); the memory of a session
+// goes at its SessionEnd.
 export class AgentUsageScanner {
   private readonly tails = new Map<string, Promise<void>>();
   private readonly next = new Map<string, { transcriptPath: string; at: number }>();
+  // Session id, then agent id, to the file's size as the stat before a
+  // null read saw it (M9 fix 1214).
+  private readonly unchanged = new Map<string, Map<string, number>>();
 
   private readonly deps: AgentScanDeps;
 
@@ -190,6 +197,15 @@ export class AgentUsageScanner {
     return run;
   }
 
+  // Drop a session's memory (M9 fix 1214), after any scan already queued
+  // for it, so a running scan cannot refill it after the drop.
+  forget(sessionId: string): Promise<void> {
+    const prev = this.tails.get(sessionId) ?? Promise.resolve();
+    return prev.then(() => {
+      this.unchanged.delete(sessionId);
+    });
+  }
+
   private async scanNow(sessionId: string, transcriptPath: string, at: number): Promise<void> {
     const dir = subagentsDir(transcriptPath);
     let names: string[];
@@ -207,8 +223,20 @@ export class AgentUsageScanner {
         const known = this.deps.known(sessionId, agentId);
         const size = (await fs.promises.stat(file)).size;
         if (known !== null && size <= known.upTo) continue;
+        let memory = this.unchanged.get(sessionId);
+        if (memory?.get(agentId) === size) continue;
         const read = await readAgentFile(file, known, this.deps.since());
-        if (read === null) continue;
+        if (read === null) {
+          // The stat's size, not the read's end: a file that grew between
+          // the two is read again next time rather than missed.
+          if (memory === undefined) {
+            memory = new Map();
+            this.unchanged.set(sessionId, memory);
+          }
+          memory.set(agentId, size);
+          continue;
+        }
+        memory?.delete(agentId);
         this.deps.write({ at, agentUsage: { sessionId, agentId, model: read.model, requests: read.requests, fresh: read.fresh, cacheWrite: read.cacheWrite, cacheRead: read.cacheRead, output: read.output, upTo: read.upTo, lastId: read.lastId, lastOutput: read.lastOutput } });
       } catch (err) {
         this.deps.log.warn(`agent usage: could not read ${file}`, err);

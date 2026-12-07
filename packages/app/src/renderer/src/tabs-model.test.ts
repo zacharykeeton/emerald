@@ -192,7 +192,18 @@ test('an activity document is a tab under its own URL, never normalized into a p
   assert.equal(activityWindow(activityPath('2026-09-14w')), '2026-09-14w');
   assert.equal(activityWindow('emerald://activity/2026-09-14ww'), null);
   assert.equal(tabName(activityPath('2026-09-14w')), 'Activity week of 2026-09-14');
-  let m = openFile(openFile(emptyTabs(), a), doc);
+  // M9 fix 1217: a folder-scoped tab carries its folder's last segment.
+  const folderQ = 'scope=folder&folder=C%3A%5Ccode%5Cemerald';
+  assert.equal(tabName(activityPath('2026-11-16w'), undefined, folderQ), 'Activity week of 2026-11-16 · emerald');
+  assert.equal(tabName(activityPath('2026-11-16'), undefined, folderQ), 'Activity 2026-11-16 · emerald');
+  assert.equal(tabName(activityPath('2026-11-01T01b'), undefined, folderQ), 'Activity 2026-11-01 01:00 (repeated) · emerald');
+  assert.equal(tabName(activityPath('2026-11-16'), undefined, 'folder=C%3A%5Ccode%5Cemerald'), 'Activity 2026-11-16');
+  assert.equal(tabName(activityPath('2026-11-16'), undefined, 'scope=panes&folder=C%3A%5Ccode%5Cemerald'), 'Activity 2026-11-16');
+  assert.equal(tabName(activityPath('2026-11-16'), undefined, null), 'Activity 2026-11-16');
+  assert.equal(tabName(activityPath('2026-11-16')), 'Activity 2026-11-16');
+  assert.ok(tabName(activityPath('2026-11-16'), undefined, 'scope=folder&folder=C%3A%5Ca%5Cemerald').endsWith('· emerald'));
+  assert.ok(tabName(activityPath('2026-11-16'), undefined, 'scope=folder&folder=D%3A%5Cb%5Cemerald').endsWith('· emerald'));
+  let m =openFile(openFile(emptyTabs(), a), doc);
   assert.deepEqual(m.files, [a, doc]);
   assert.equal(m.active, doc);
   assert.equal(tabName(doc), 'Activity 2026-09-13');

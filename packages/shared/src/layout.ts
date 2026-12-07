@@ -83,7 +83,9 @@ export type FilePaneView = { kind: 'file'; path: string; view?: FileTabView };
 // can serve it again after a restart.
 // M9 fix 969: openedBy, the EMERALD_SESSION_ID of the session whose emmer browser open made the pane, absent for a pane the person opened (and for one from emmer open <url>); emmer browser close puts away only a pane whose openedBy is the caller's.
 // M9 fix 986: zoom, the page's own whole zoom level when it differs from the window's, kept only when not 0 and within the app's zoom steps, so a quit and relaunch brings the page back at it.
-export type BrowserPaneView = { kind: 'browser'; url: string; root?: string; profile?: string; toolbar?: false; openedBy?: string; zoom?: number };
+// M9 fix 1206: viewport, the page held at width by height CSS pixels inside its pane whatever the pane's size, the height absent for the pane's own; absent is the pane's size (Fit). Each from VIEWPORT_MIN to VIEWPORT_MAX.
+export type BrowserViewport = { width: number; height?: number };
+export type BrowserPaneView = { kind: 'browser'; url: string; root?: string; profile?: string; toolbar?: false; openedBy?: string; zoom?: number; viewport?: BrowserViewport };
 // M9 fix 1040: the context of one session in a pane, the rail's Context tab with every column; sessionId is emerald's session id, nothing else is kept.
 export type ContextPaneView = { kind: 'context'; sessionId: string };
 export type PaneView = CommitsPaneView | ActivityPaneView | FilePaneView | BrowserPaneView | ContextPaneView;

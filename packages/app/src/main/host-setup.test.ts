@@ -8,6 +8,7 @@ import {
   cancelSetup,
   kitCliCommand,
   nodeCheckCommand,
+  parseCmdProbe,
   parsePowerShellProbe,
   parseShProbe,
   pruneCommand,
@@ -18,6 +19,7 @@ import {
   spawnRunner,
 } from './host-setup.ts';
 import type { RemoteRunner, RunOutcome, SetupDeps, SetupPush } from './host-setup.ts';
+import { CMD_PREFIX } from './host-client.ts';
 import type { DaemonInfo } from './pipe-client.ts';
 import type { AssembledKit } from './remote-kit.ts';
 import { KIT_NODE_VERSION } from './remote-kit.ts';
@@ -118,6 +120,16 @@ test('parsePowerShellProbe reads AMD64 and ARM64 and refuses a cmd.exe-style exi
   assert.equal(parsePowerShellProbe(0, 'AMD64\r\n/home/z\r\n'), null);
 });
 
+test("parseCmdProbe reads cmd's one line, a home with a space, and refuses PowerShell's and sh's echo of the same command (M9 fix 1204)", () => {
+  assert.deepEqual(parseCmdProbe(0, 'Windows_NT AMD64 C:\\Users\\Zachary\r\n'), { shell: 'cmd', os: 'win32', arch: 'x64', home: 'C:\\Users\\Zachary' });
+  const spaced = parseCmdProbe(0, 'Windows_NT ARM64 C:\\Users\\First Last\r\n');
+  assert.equal(spaced?.arch, 'arm64');
+  assert.equal(spaced?.home, 'C:\\Users\\First Last');
+  assert.equal(parseCmdProbe(0, '%OS%\r\n%PROCESSOR_ARCHITECTURE%\r\n%USERPROFILE%\r\n'), null);
+  assert.equal(parseCmdProbe(0, '%OS% %PROCESSOR_ARCHITECTURE% %USERPROFILE%\n'), null);
+  assert.equal(parseCmdProbe(1, 'Windows_NT AMD64 C:\\Users\\Zachary\r\n'), null);
+});
+
 test("the kit's own command builders in both shells", () => {
   const ps = { home: WFS_HOME, shell: 'powershell' as const, nodeVersion: '24.20.0', kitVersion: V };
   const sh = { home: '/Users/z', shell: 'sh' as const, nodeVersion: '24.20.0', kitVersion: V };
@@ -177,6 +189,79 @@ test("a first contact on wfs-db's shape probes twice, copies both archives, unpa
   const probed = { name: 'wfs-db', destination: 'zacha@192.0.2.7', addedAt: 0, os: 'win32', arch: 'x64', shell: 'powershell', home: WFS_HOME };
   assert.deepEqual(records, [probed, { ...probed, kitVersion: V, nodeVersion: KIT_NODE_VERSION, kitStage: 'stage-1166' }]);
   assert.deepEqual(connected, [{ ...probed, kitVersion: V, nodeVersion: KIT_NODE_VERSION, kitStage: 'stage-1166' }]);
+});
+
+// M9 fix 1204: cmd's answers to the two probes, and its third probe's line.
+const CMD_SH_FAIL: RunOutcome = { code: 1, stdout: '', stderrLast: 'operable program or batch file.' };
+const CMD_PS_FAIL: RunOutcome = { code: 1, stdout: '', stderrLast: 'The filename, directory name, or volume label syntax is incorrect.' };
+const THIRD_PROBE = 'echo %OS% %PROCESSOR_ARCHITECTURE% %USERPROFILE%';
+const decodeCmd = (word: string): string => Buffer.from(word.slice(CMD_PREFIX.length), 'base64').toString('utf16le');
+
+function cmdAnswers(home: string, third: RunOutcome | null = null) {
+  const wfsLike = wfsAnswers(false);
+  return (tool: string, args: readonly string[]): RunOutcome => {
+    const cmd = args.at(-1)!;
+    if (tool === 'ssh' && cmd === 'uname -sm; echo $HOME') return CMD_SH_FAIL;
+    if (tool === 'ssh' && cmd === '$env:PROCESSOR_ARCHITECTURE; $HOME') return CMD_PS_FAIL;
+    if (tool === 'ssh' && cmd === THIRD_PROBE) return third ?? ok(`Windows_NT AMD64 ${home}\r\n`);
+    if (tool === 'ssh' && cmd.startsWith(CMD_PREFIX)) return wfsLike(tool, [...args.slice(0, -1), decodeCmd(cmd)]);
+    if (tool === 'ssh') return { code: 1, stdout: '', stderrLast: `not wrapped: ${cmd}` };
+    return ok();
+  };
+}
+
+test('a first contact on a cmd host probes three times, sends every later command and the relay record through powershell -EncodedCommand, and records shell cmd (M9 fix 1204)', async () => {
+  const ps = fakeRunner(wfsAnswers(false));
+  await setupHost(wfs, deps(ps.run).d);
+  const psLater = ps.calls.slice(2);
+
+  const { run, calls } = fakeRunner(cmdAnswers(WFS_HOME));
+  const { d, records, connected } = deps(run);
+  const result = await setupHost(wfs, d);
+  assert.deepEqual(result, { ok: true, daemon: DAEMON });
+  assert.deepEqual(calls.slice(0, 3).map((c) => c.args.at(-1)), ['uname -sm; echo $HOME', '$env:PROCESSOR_ARCHITECTURE; $HOME', THIRD_PROBE]);
+  const later = calls.slice(3);
+  assert.equal(later.length, psLater.length);
+  for (const [i, c] of later.entries()) {
+    const p = psLater[i]!;
+    if (c.tool === 'scp') {
+      // Each run has its own fake kit folder, so the cwd differs.
+      assert.deepEqual([c.tool, c.args], [p.tool, p.args]);
+      continue;
+    }
+    const last = c.args.at(-1)!;
+    assert.ok(last.startsWith(CMD_PREFIX), `call ${i + 3} is wrapped: ${last}`);
+    assert.deepEqual([...c.args.slice(0, -1), decodeCmd(last)], p.args);
+  }
+  assert.ok(records.length === 2 && records.every((r) => r.shell === 'cmd'));
+  assert.equal(connected.length, 1);
+  assert.equal(connected[0]!.shell, 'cmd');
+});
+
+test("three failed probes end failed with the third's line (M9 fix 1204)", async () => {
+  const { run, calls } = fakeRunner(cmdAnswers(WFS_HOME, { code: 1, stdout: '', stderrLast: 'bash: line 1: echo: write error' }));
+  const { d } = deps(run);
+  assert.deepEqual(await setupHost(wfs, d), { ok: false, line: 'wfs-db answered none of the three probes: bash: line 1: echo: write error' });
+  assert.equal(calls.length, 3);
+});
+
+test('a cmd host on a daemon before 86 ends failed with the restart line (M9 fix 1204)', async () => {
+  const { run, calls } = fakeRunner(cmdAnswers(WFS_HOME));
+  const { d } = deps(run, { setRecord: async () => { throw Object.assign(new Error('host must be a host record: shell'), { code: 'bad-request' }); } });
+  assert.deepEqual(await setupHost(wfs, d), { ok: false, line: "wfs-db answers ssh in cmd, and this PC's emmerd is too old to keep that on its record; restart emmerd from the banner and set wfs-db up again." });
+  assert.equal(calls.length, 3);
+});
+
+test('a cmd host whose first command passes the cap ends failed with the line and sends nothing past the probes (M9 fix 1205)', async () => {
+  const longHome = 'C:\\' + 'a'.repeat(3100);
+  const { run, calls } = fakeRunner(cmdAnswers(longHome));
+  const { d } = deps(run);
+  const result = await setupHost(wfs, d);
+  assert.equal(result.ok, false);
+  const line = result.ok ? '' : result.line;
+  assert.ok(line.startsWith('wfs-db answers ssh in cmd, which takes a command of 8191 characters at most, and this one came to '), line);
+  assert.ok(line.endsWith('; set PowerShell as the ssh shell there (DefaultShell) and set wfs-db up again.'), line);
+  assert.equal(calls.length, 3);
 });
 
 test('an added host is reached by its destination, and a second run with Node there copies the emerald archive alone', async () => {
@@ -314,6 +399,17 @@ test('the old kits are pruned once per run, at a connect whose daemon is the rec
   assert.equal(await pruneOldKits(host, { ...DAEMON, pid: 8, startedAt: 2 }, { run, log: (m) => void logs.push(m) }), true);
   assert.equal(calls.length, 2);
   assert.deepEqual(logs, ['host wfs-db: old kits removed', 'host wfs-db: old kits removed']);
+});
+
+test("a cmd host's prune past cmd's cap is skipped with a log line and no call (M9 fix 1205)", async () => {
+  resetPruned();
+  const { run, calls } = fakeRunner(() => ok());
+  const logs: string[] = [];
+  const host: RemoteHost = { ...wfs, home: 'C:\\' + 'a'.repeat(3100), shell: 'cmd', kitVersion: V, nodeVersion: '24.20.0' };
+  assert.equal(await pruneOldKits(host, DAEMON, { run, log: (m) => void logs.push(m) }), false);
+  assert.equal(calls.length, 0);
+  assert.equal(logs.length, 1);
+  assert.ok(logs[0]!.startsWith('host wfs-db: old kit removal skipped: wfs-db answers ssh in cmd'), logs[0]);
 });
 
 test('a failed removal names what is still there, waits 5 s and tries once more, and logs the removal when the retry clears it (M9 fix 1196)', async () => {

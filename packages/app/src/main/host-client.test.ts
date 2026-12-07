@@ -4,7 +4,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import type { RemoteHost } from '@emerald/shared';
-import { HostClient, sshCommand } from './host-client.ts';
+import { CMD_PREFIX, HostClient, plainStderr, sshCommand, throughCmd } from './host-client.ts';
+import { lastLine } from './host-setup.ts';
 import type { HostRefusal } from './host-client.ts';
 
 // A child process as far as the host client reads one: three pipes, a pid,
@@ -111,6 +112,58 @@ test('the argv carries the -o words and the PowerShell relay words, and the hell
   assert.equal(h.client.daemon?.claude, true);
   assert.deepEqual(h.events, ['up 77']);
   h.client.stop();
+});
+
+test("a cmd host's relay is one powershell -EncodedCommand word that decodes to the PowerShell relay words (M9 fix 1204)", async () => {
+  const h = harness([(c) => daemon(c, 78)], { ...stub, shell: 'cmd' });
+  await h.client.connect();
+  const args = h.calls[0]!.args;
+  assert.deepEqual(args.slice(0, 7), ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', 'stub']);
+  assert.equal(args.length, 8);
+  assert.ok(args[7]!.startsWith(CMD_PREFIX));
+  assert.equal(
+    Buffer.from(args[7]!.slice(CMD_PREFIX.length), 'base64').toString('utf16le'),
+    ['&', '"C:\\h\\.emerald-remote\\node-24.20.0\\node.exe"', '"C:\\h\\.emerald-remote\\0.1.1079\\cli\\dist\\main.js"', 'relay', '--home', '"C:\\h\\.emerald-remote"'].join(' '),
+  );
+  assert.deepEqual(h.events, ['up 78']);
+  h.client.stop();
+});
+
+// What PowerShell -EncodedCommand wrote for a missing node, measured 2026-12-06.
+const CLIXML_NOKIT = "#< CLIXML\r\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><S S=\"Error\">&amp; : The term 'C:\\nope\\node.exe' is not recognized as the name of a cmdlet, function, script file, or operable program. _x000D__x000A_</S><S S=\"Error\">    + FullyQualifiedErrorId : CommandNotFoundException_x000D__x000A_</S><S S=\"Error\"> _x000D__x000A_</S></Objs>\r\n";
+
+test("plainStderr decodes PowerShell's CLIXML error lines, drops its progress records, and leaves plain text alone (M9 fix 1204)", async () => {
+  const lines = plainStderr(CLIXML_NOKIT).split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  assert.ok(lines[0]!.startsWith("& : The term 'C:\\nope\\node.exe' is not recognized"), lines[0]);
+  assert.equal(lastLine(plainStderr(CLIXML_NOKIT)), '+ FullyQualifiedErrorId : CommandNotFoundException');
+  const progress = '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T></TN><MS><PR N="Record"><AV>Preparing modules for first use.</AV></PR></MS></Obj></Objs>\r\n';
+  assert.equal(plainStderr(progress).trim(), '');
+  assert.equal(plainStderr('tar: x.tgz: Cannot open\r\n'), 'tar: x.tgz: Cannot open\r\n');
+
+  const h = harness([(c) => setImmediate(() => {
+    c.stderr.write(CLIXML_NOKIT);
+    setImmediate(() => c.exit(1));
+  })], { ...stub, shell: 'cmd' });
+  await h.client.connect();
+  assert.deepEqual(h.events, ['refused nokit: + FullyQualifiedErrorId : CommandNotFoundException']);
+});
+
+test("throughCmd round-trips a command with quotes, $ and an accent, and refuses one past cmd's 8191 characters with the plain line (M9 fix 1205)", () => {
+  const command = '& "C:\\Users\\Zoë\\x.exe" $HOME';
+  assert.equal(Buffer.from(throughCmd('big', command).slice(CMD_PREFIX.length), 'base64').toString('utf16le'), command);
+  assert.equal(throughCmd('big', 'x'.repeat(3051)).length, 8190);
+  assert.throws(
+    () => throughCmd('big', 'x'.repeat(3052)),
+    { message: 'big answers ssh in cmd, which takes a command of 8191 characters at most, and this one came to 8194; set PowerShell as the ssh shell there (DefaultShell) and set big up again.' },
+  );
+});
+
+test('a cmd host whose relay passes the cap is refused ssh with the line and spawns nothing (M9 fix 1205)', async () => {
+  const h = harness([], { ...stub, shell: 'cmd', home: 'C:\\' + 'a'.repeat(1200) });
+  await h.client.connect();
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.events.length, 1);
+  assert.ok(h.events[0]!.startsWith('refused ssh: stub answers ssh in cmd, which takes a command of 8191 characters at most'), h.events[0]);
 });
 
 test('an added host is reached by its destination (M9 fix 1081)', async () => {

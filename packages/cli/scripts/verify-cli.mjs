@@ -305,13 +305,21 @@ try {
   expect(/^  browser +drive the page in a browser pane: a snapshot of its controls, a click, a fill, a key, a screenshot \(emmer help browser lists the verbs\)$/m.test(r.out), 'help lists browser with its summary');
   r = emerald('browser');
   expect(r.code === 64 && /missing verb/.test(r.err) && /^usage: emmer browser <verb> \[<args>\] \[--pane <id>\] \[--json\]$/m.test(r.err) && /^  snapshot \[--name <text>\] \[--within <ref>\]  the page's controls, each with a ref \(@e1\), its role, name, value and state, and its regions \(@r1\); --name keeps the rows whose name or value holds the text, --within the rows inside a region or a control$/m.test(r.err) && /^  drag <ref>\|<x>,<y> <ref>\|<dx>,<dy>  a press on the control or at x,y in the page's CSS pixels, a move in steps and a release on the second control, or dx,dy CSS pixels from the start \(a negative dx after --\)$/m.test(r.err) && /^  click <ref>\|<x>,<y> {2,}a click at the control's centre or at x,y in the page's CSS pixels$/m.test(r.err) && /^  hover <ref>\|<x>,<y> {2,}the pointer moved over the control or to x,y in the page's CSS pixels$/m.test(r.err) && /^  screenshot {2,}a PNG of the page under the emerald home; prints its path, the page's size in CSS pixels and the device pixels in one CSS pixel$/m.test(r.err), `browser with no verb: the usage, exit 64 (${r.code}: ${JSON.stringify(r.err)})`);
+  expect(/^  viewport <w>x<h>\|<w>\|fit {2,}the page held at that size in CSS pixels inside its pane, whatever the pane's size; a width alone takes the pane's height, fit gives the page the pane again$/m.test(r.err), 'the usage lists viewport');
   r = emerald('browser', 'frob');
   expect(r.code === 64 && r.err.split('\n')[0] === 'emmer: unknown verb "frob"; emmer help browser lists them', `browser frob: unknown verb, exit 64 (${r.code}: ${JSON.stringify(r.err)})`);
   r = emerald('browser', 'snapshot');
   expect(r.code === 1 && /^emmer: no browser pane on tab .+; emmer browser open <url> makes one$/m.test(r.err), `browser snapshot with no browser pane: exit 1 and the line (${r.code}: ${JSON.stringify(r.err)})`);
+  // M9 fix 1208: viewport edits the layout with no window, so it meets the
+  // same refusal with no browser pane, and a size out of bounds is a usage
+  // error before the pipe.
+  r = emerald('browser', 'viewport', '390');
+  expect(r.code === 1 && /^emmer: no browser pane on tab .+; emmer browser open <url> makes one$/m.test(r.err), `browser viewport 390 with no browser pane: exit 1 and the line (${r.code}: ${JSON.stringify(r.err)})`);
+  r = emerald('browser', 'viewport', '100');
+  expect(r.code === 64 && r.err.split('\n')[0] === 'emmer: viewport takes a width and a height of 200 to 3840 CSS pixels; got "100"', `browser viewport 100: a usage error, exit 64 (${r.code}: ${JSON.stringify(r.err)})`);
   r = emerald('browser', 'snapshot', '--pane', 'nosuchpane');
   expect(r.code === 1 && r.err.trim() === 'emmer: no pane nosuchpane', `browser snapshot --pane nosuchpane: exit 1 and the line (${r.code}: ${JSON.stringify(r.err)})`);
-  log("M9 fix 672: emmer browser's usage, an unknown verb, no browser pane and no such pane, and help's summary");
+  log("M9 fix 672: emmer browser's usage, an unknown verb, no browser pane and no such pane, and help's summary, and viewport's usage line and refusals");
   // M9 fix 1125: no mod-channel command; the mod polls the hook sink.
   r = emerald('help');
   expect(!/^  mod-channel /m.test(r.out), 'help lists no mod-channel (fix 1125)');

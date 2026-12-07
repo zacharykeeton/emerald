@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, MouseEvent, ReactNode, SetStateAction } from 'react';
 import { createPortal } from 'react-dom';
-import { editCounts } from '@emerald/shared';
+import { editCounts, linkOutOf } from '@emerald/shared';
 import type { SessionInfo, Step } from '@emerald/shared';
 import { openBeside } from './actions.ts';
 import { copyAndNote } from './actions.ts';
@@ -71,8 +71,12 @@ export function usePathLinks(paneId: string): { handlers: { onClick: (ev: MouseE
       return;
     }
     const href = a?.getAttribute('href') ?? null;
-    if (href === null || !/^https?:/i.test(href)) return;
-    openWebLink(href, paneId, beside);
+    if (href === null) return;
+    // M9 fix 1209: a mailto link goes to the mail app, plain click or Ctrl+click, never a browser pane, which would only refuse it.
+    const out = linkOutOf(href);
+    if (out === null) return;
+    if (out === 'mail') void window.emerald.files.openExternal(href).catch(warn('open mail link'));
+    else openWebLink(href, paneId, beside);
   };
   // M9 fix 978: a fenced block's copy button copies the block whole, its
   // one trailing newline trimmed, as every copy out of a pane is.

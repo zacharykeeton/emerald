@@ -14,6 +14,7 @@
 //   down        a refused connection, exit 255
 //   nokit       a relay whose node is not there: PowerShell's line, exit 1
 //   linux       answers the sh probe as a Linux host
+//   cmd         a Windows host whose sshd runs cmd.exe: cmd's own answers to the two probes, and every other command run through cmd.exe /c as sshd runs it, so the third probe and each wrapped command meet a real cmd and a real powershell -EncodedCommand
 // Every command it runs gets the stub home as USERPROFILE, HOME and
 // HOMEPATH, an SSH_CONNECTION as sshd's, and a Claude config under it, so the kit's hooks install never
 // writes the harness's settings or the person's; EMERALD_HOME and
@@ -60,15 +61,19 @@ const env = { ...process.env, USERPROFILE: H, HOME: H, HOMEPATH: H, SSH_CONNECTI
 delete env['EMERALD_HOME'];
 delete env['EMERALD_PIPE'];
 
-const isRelay = / relay /.test(` ${command} `);
-// The relay's first quoted word is the kit's node, then its CLI, then --home.
-const quoted = [...command.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
-const nodeWord = quoted[0] ?? '';
-const homeAt = words.indexOf('--home');
-const homeWord = homeAt >= 0 ? (words[homeAt + 1] ?? '').replace(/^"|"$/g, '') : '';
+// Whether a command is a relay, and its node and home words: the relay's
+// first quoted word is the kit's node, then its CLI, then --home. A function
+// of the text, so the cmd mode reads a decoded -EncodedCommand the same way.
+function relayReads(text) {
+  const isRelay = / relay /.test(` ${text} `);
+  const quoted = [...text.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+  const home = /--home ("[^"]*"|\S+)/.exec(text);
+  return { isRelay, nodeWord: quoted[0] ?? '', homeWord: home === null ? '' : home[1].replace(/^"|"$/g, '') };
+}
+const { isRelay, nodeWord, homeWord } = relayReads(command);
 
-function run(exe, args) {
-  const child = spawn(exe, args, { stdio: 'inherit', env, windowsHide: true });
+function run(exe, args, opts = {}) {
+  const child = spawn(exe, args, { stdio: 'inherit', env, windowsHide: true, ...opts });
   child.on('exit', (code) => process.exit(code ?? 1));
   child.on('error', (err) => {
     process.stderr.write(`stub-ssh: ${err.message}\n`);
@@ -97,28 +102,57 @@ if (mode === 'linux' && command === 'uname -sm; echo $HOME') {
   process.stdout.write('Linux x86_64\n/home/verify\n');
   process.exit(0);
 }
-if (mode === 'nokit' && isRelay) {
-  process.stderr.write(`& : The term '${nodeWord}' is not recognized as the name of a cmdlet, function, script file, or operable program.\r\n`);
-  process.exit(1);
-}
-if (command === 'uname -sm; echo $HOME') {
-  // PowerShell 5.1 runs the sh probe too: uname is not found, echo $HOME
-  // prints the home, and the exit follows the last statement (wfs-db's
-  // answer, 2026-11-05); the probe is told apart by its line count.
-  process.stderr.write("uname : The term 'uname' is not recognized as the name of a cmdlet, function, script file, or operable program.\r\n");
-  process.stdout.write(`${H}\r\n`);
-  process.exit(0);
-}
-if (command === '$env:PROCESSOR_ARCHITECTURE; $HOME') {
-  process.stdout.write(`${process.env['PROCESSOR_ARCHITECTURE'] ?? 'AMD64'}\r\n${H}\r\n`);
-  process.exit(0);
-}
-if (isRelay && !fs.existsSync(nodeWord)) {
-  // No kit copied yet: this checkout's CLI stands in for it, on the stub
-  // daemon's own pipe.
-  writePid();
-  run(process.execPath, [path.join(repo, 'packages', 'cli', 'dist', 'main.js'), 'relay', '--home', homeWord, '--pipe', process.env['EMERALD_STUB_PIPE'] ?? '']);
+if (mode === 'cmd') {
+  // M9 fix 1204: cmd's own answers to the two probes, scripted since this
+  // box's PATH holds Git's uname, which a real host's cmd does not.
+  if (command === 'uname -sm; echo $HOME') {
+    process.stderr.write("'uname' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n");
+    process.exit(1);
+  }
+  if (command === '$env:PROCESSOR_ARCHITECTURE; $HOME') {
+    process.stderr.write('The filename, directory name, or volume label syntax is incorrect.\r\n');
+    process.exit(1);
+  }
+  const prefix = 'powershell -NoProfile -NonInteractive -EncodedCommand ';
+  const reads = command.startsWith(prefix) ? relayReads(Buffer.from(command.slice(prefix.length), 'base64').toString('utf16le')) : { isRelay: false, nodeWord: '', homeWord: '' };
+  if (reads.isRelay && !fs.existsSync(reads.nodeWord)) {
+    writePid();
+    run(process.execPath, [path.join(repo, 'packages', 'cli', 'dist', 'main.js'), 'relay', '--home', reads.homeWord, '--pipe', process.env['EMERALD_STUB_PIPE'] ?? '']);
+  } else {
+    if (reads.isRelay) writePid();
+    // As sshd runs it: cmd.exe /c and the line verbatim, so a command the app forgot to wrap fails here as on a real host.
+    run('cmd.exe', ['/c', command], { windowsVerbatimArguments: true });
+  }
 } else {
-  if (isRelay) writePid();
-  run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command]);
+  runPowerShellHost();
+}
+
+// The PowerShell host and its nokit mode (every mode but cmd that has not
+// exited above).
+function runPowerShellHost() {
+  if (mode === 'nokit' && isRelay) {
+    process.stderr.write(`& : The term '${nodeWord}' is not recognized as the name of a cmdlet, function, script file, or operable program.\r\n`);
+    process.exit(1);
+  }
+  if (command === 'uname -sm; echo $HOME') {
+    // PowerShell 5.1 runs the sh probe too: uname is not found, echo $HOME
+    // prints the home, and the exit follows the last statement (wfs-db's
+    // answer, 2026-11-05); the probe is told apart by its line count.
+    process.stderr.write("uname : The term 'uname' is not recognized as the name of a cmdlet, function, script file, or operable program.\r\n");
+    process.stdout.write(`${H}\r\n`);
+    process.exit(0);
+  }
+  if (command === '$env:PROCESSOR_ARCHITECTURE; $HOME') {
+    process.stdout.write(`${process.env['PROCESSOR_ARCHITECTURE'] ?? 'AMD64'}\r\n${H}\r\n`);
+    process.exit(0);
+  }
+  if (isRelay && !fs.existsSync(nodeWord)) {
+    // No kit copied yet: this checkout's CLI stands in for it, on the stub
+    // daemon's own pipe.
+    writePid();
+    run(process.execPath, [path.join(repo, 'packages', 'cli', 'dist', 'main.js'), 'relay', '--home', homeWord, '--pipe', process.env['EMERALD_STUB_PIPE'] ?? '']);
+  } else {
+    if (isRelay) writePid();
+    run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command]);
+  }
 }

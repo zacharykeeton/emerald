@@ -27,7 +27,8 @@ import { holdKeysInTree, treeKeepsKeys } from './focus.ts';
 import { editTab, useStore } from './store.ts';
 import { isHtmlFile, localPageRoot, railRoot } from './local-page-model.ts';
 import { openLocalPage } from './actions.ts';
-import { localPageSupported } from './daemon-model.ts';
+import { fileViewSupported, localPageSupported } from './daemon-model.ts';
+import { startDrag } from './pane-drag.ts';
 import { useSqueeze } from './squeeze.ts';
 import { anchoredScroll, clickCursor, clickTarget, fitScale, zoomChip, zoomStep } from './image-zoom-model.ts';
 import type { ImageZoom } from './image-zoom-model.ts';
@@ -721,6 +722,15 @@ export function FileView({ path, view: viewProp, onView, onClose, inPane = false
   // The rendered view shows the model's text once there is one, so a
   // save (or an edit) shows without a second read.
   const shownText = hasText ? (heldText(path) ?? result.text) : '';
+  // M9 fix 1219: a file tab's header, pressed outside its buttons and its path's text, picks the file up as the tab does once it leaves the strip: a drop that lands as a pane moves the file and closes the tab (fix 1218). In a pane the title is the handle, so the header is none there.
+  const headerDrags = !inPane && fileViewSupported(daemon);
+  const pressHeader = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    if (ev.button !== 0) return;
+    if (ev.target instanceof Element && ev.target.closest('button, .file-path-folder, .file-path-name, .file-view-switch') !== null) return;
+    // No text selection starts from a pick-up.
+    ev.preventDefault();
+    startDrag({ kind: 'view', view: { kind: 'file', path } }, ev.nativeEvent, () => {}, null, null, null, null, path);
+  };
   return (
     // data-lines is for the verify script: an occluded window draws no
     // frames, so the editor's DOM says nothing about what it holds.
@@ -744,7 +754,7 @@ export function FileView({ path, view: viewProp, onView, onClose, inPane = false
       data-conflict={edit.conflict || undefined}
       onKeyDown={onKeyDown}
     >
-      <div className="file-header" ref={headerRef}>
+      <div className="file-header" ref={headerRef} data-draggable={headerDrags ? '' : undefined} onMouseDown={headerDrags ? pressHeader : undefined}>
         {edit.dirty && (
           <span className="file-dirty" title={`Unsaved edits (${editKey('KeyS')} saves)`}>
             {DIRTY_MARK}

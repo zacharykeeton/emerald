@@ -398,6 +398,15 @@ export function endHandover(keys: readonly string[]): void {
   prune();
 }
 
+// M9 fix 1218: a file tab moved into a pane closes once the pane is in
+// the layout; its model is handed over so the close's prune keeps it,
+// edits and undo included, until the pane's view retains the path. A view
+// already retaining it needs no hand-over (one left set would never clear).
+export function handOverModel(path: string): void {
+  const key = normalizePath(path);
+  if (held.has(key) && !retained.has(key)) handover.add(key);
+}
+
 // M9 fix 339: a .json file's Pretty view. A second, read-only model
 // beside the file's, keyed pretty: plus the path, holding the file's
 // text as the JSON worker formats it (whitespace alone, so the keys keep

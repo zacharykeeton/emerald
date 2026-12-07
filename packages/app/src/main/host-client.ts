@@ -3,7 +3,7 @@ import { spawn as spawnChild } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { DAEMON_FEATURE_LEVEL, PROTOCOL_VERSION, relayCommand } from '@emerald/shared';
-import type { ClientMessage, RemoteHost, RequestType, Requests, ServerMessage, SessionInfo } from '@emerald/shared';
+import type { ClientMessage, RemoteHost, RemoteShell, RequestType, Requests, ServerMessage, SessionInfo } from '@emerald/shared';
 import { PipeClient as PipeConnection } from '@emerald/shared/pipe-client';
 import type { DaemonInfo } from './pipe-client.ts';
 import type { Runner } from './node-runner.ts';
@@ -65,9 +65,55 @@ export function sshTarget(host: RemoteHost): string {
   return host.source === 'config' ? host.name : host.destination;
 }
 
-// ssh's argv for the relay: the options, the target, then the relay's words.
-export function relayArgs(host: RemoteHost & { home: string; shell: 'powershell' | 'sh'; nodeVersion: string; kitVersion: string }): string[] {
-  return ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', sshTarget(host), ...relayCommand(host)];
+// M9 fix 1204: a powershell-family command as cmd.exe runs it: PowerShell handed the command as base64 of its UTF-16, so no quote or $ passes through cmd's parsing.
+export const CMD_PREFIX = 'powershell -NoProfile -NonInteractive -EncodedCommand ';
+
+// M9 fix 1205: cmd.exe takes a command line of 8191 characters at most; a longer one is refused here, never cut short.
+export const CMD_LINE_MAX = 8191;
+
+export function throughCmd(name: string, command: string): string {
+  const line = CMD_PREFIX + Buffer.from(command, 'utf16le').toString('base64');
+  if (line.length > CMD_LINE_MAX) {
+    throw new Error(`${name} answers ssh in cmd, which takes a command of ${CMD_LINE_MAX} characters at most, and this one came to ${line.length}; set PowerShell as the ssh shell there (DefaultShell) and set ${name} up again.`);
+  }
+  return line;
+}
+
+// ssh's argv for the relay: the options, the target, then the relay's
+// words; a cmd host's as one word through PowerShell (ssh joins words with
+// spaces either way).
+export function relayArgs(host: RemoteHost & { home: string; shell: RemoteShell; nodeVersion: string; kitVersion: string }): string[] {
+  const opts = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', sshTarget(host)];
+  if (host.shell === 'cmd') return [...opts, throughCmd(host.name, relayCommand(host).join(' '))];
+  return [...opts, ...relayCommand(host)];
+}
+
+const XML_ENTITIES: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" };
+
+// M9 fix 1204: PowerShell started with -EncodedCommand writes its own
+// stderr as CLIXML (a `#< CLIXML` line, then one <Objs> line whose
+// <S S="Error"> elements hold the error text with _x000D__x000A_ for each
+// line end), so a failure line read through cmd is decoded first. Progress
+// records come out empty; any other line, a native program's stderr and
+// every sh and powershell host's, is left as it is.
+export function plainStderr(text: string): string {
+  return text
+    .split('\n')
+    .filter((l) => l.trim() !== '#< CLIXML')
+    .map((l) => {
+      if (!(l.includes('<Objs') || l.includes('<S S="Error">') || l.includes('</Objs>'))) return l;
+      const parts: string[] = [];
+      for (const m of l.matchAll(/<S S="Error">([\s\S]*?)<\/S>/g)) {
+        const s = m[1]!
+          .replace(/_x000D__x000A_/g, '\n')
+          .replace(/_x([0-9A-Fa-f]{4})_/g, (_all, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+          .replace(/&(lt|gt|quot|apos);/g, (e) => XML_ENTITIES[e]!)
+          .replace(/&amp;/g, '&');
+        parts.push(s);
+      }
+      return parts.join('');
+    })
+    .join('\n');
 }
 
 // The refusal an ssh exit before the hello's reply means: 255 with the key
@@ -328,7 +374,13 @@ export class HostClient extends EventEmitter {
     }
     const env = this.opts.env ?? process.env;
     const cmd = sshCommand(env['EMERALD_SSH'], this.opts.runner);
-    const args = [...cmd.prefix, ...relayArgs({ ...h, home: h.home, shell: h.shell, nodeVersion: h.nodeVersion, kitVersion: h.kitVersion })];
+    let args: string[];
+    try {
+      args = [...cmd.prefix, ...relayArgs({ ...h, home: h.home, shell: h.shell, nodeVersion: h.nodeVersion, kitVersion: h.kitVersion })];
+    } catch (err) {
+      // M9 fix 1205: a cmd host's relay line past cmd's cap; ssh, not nokit, since a nokit refusal starts a setup again.
+      return { kind: 'refused', refusal: { kind: 'ssh', line: (err as Error).message } };
+    }
     const spawn = this.opts.spawn ?? spawnChild;
     let child: ChildProcess;
     try {
@@ -344,15 +396,18 @@ export class HostClient extends EventEmitter {
       partial += d;
       const lines = partial.split('\n');
       partial = lines.pop() ?? '';
+      // M9 fix 1204: each completed line through plainStderr, so a cmd host's CLIXML reads as its error lines.
       for (const l of lines) {
-        const t = l.replace(/\r$/, '').trim();
-        if (t === '') continue;
-        stderr.push(t);
-        if (stderr.length > STDERR_KEEP) stderr.shift();
+        for (const p of plainStderr(l).split('\n')) {
+          const t = p.replace(/\r$/, '').trim();
+          if (t === '') continue;
+          stderr.push(t);
+          if (stderr.length > STDERR_KEEP) stderr.shift();
+        }
       }
     });
     const lastLine = (): string | null => {
-      const tail = partial.replace(/\r$/, '').trim();
+      const tail = plainStderr(partial).split('\n').map((p) => p.replace(/\r$/, '').trim()).filter((p) => p !== '').at(-1) ?? '';
       return tail !== '' ? tail : (stderr[stderr.length - 1] ?? null);
     };
     let spawnError: Error | null = null;

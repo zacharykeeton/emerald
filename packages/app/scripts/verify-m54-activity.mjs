@@ -1644,7 +1644,7 @@ try {
   await s.evalJs(`document.querySelector('.activity-card .activity-open-pane').click()`);
   await s.waitFor(`document.querySelector('.pane[data-view="activity"] .activity-view')?.dataset.state === 'ready'`, 'the activity view in a pane');
   let pane = await paneView();
-  expect(pane.window === day && pane.name === `Activity · ${day}` && pane.place === 'pane' && pane.rows && pane.names >= 4 && !pane.close && pane.tabs === 0, `the pane shows today with its rows, titled for the day, no close in its header, no tab opened (${JSON.stringify(pane)})`);
+  expect(pane.window === day && pane.name === `Activity · ${day} · every session` && pane.place === 'pane' && pane.rows && pane.names >= 4 && !pane.close && pane.tabs === 0, `the pane shows today with its rows, titled for the day, no close in its header, no tab opened (${JSON.stringify(pane)})`);
   let leaf = leaves(await getLayout(s)).find((p) => p.view !== null);
   expect(leaf !== undefined && leaf.view.kind === 'activity' && leaf.view.window === day, `the daemon's layout holds the activity view for ${day}, got ${JSON.stringify(leaf?.view)}`);
 
@@ -1705,7 +1705,7 @@ try {
   await s.evalJs(`document.querySelector('.pane[data-view="activity"] .activity-day-prev').click()`);
   await s.waitFor(`document.querySelector('.pane[data-view="activity"]')?.dataset.window === ${JSON.stringify(expectedBefore)}`, 'the pane on the day before');
   pane = await paneView();
-  expect(pane.name === `Activity · ${expectedBefore}` && pane.tabs === 0, `the title follows the window and no tab opened (${JSON.stringify(pane)})`);
+  expect(pane.name === `Activity · ${expectedBefore} · every session` && pane.tabs === 0, `the title follows the window and no tab opened (${JSON.stringify(pane)})`);
   leaf = leaves(await getLayout(s)).find((p) => p.view !== null);
   expect(leaf !== undefined && leaf.view.window === expectedBefore, `the layout's view moved to ${expectedBefore}, got ${JSON.stringify(leaf?.view)}`);
   await s.screenshot('m69-activity-pane.png');
@@ -1817,6 +1817,10 @@ try {
   await s.waitFor(`document.querySelector('.activity-view[data-place="tab"]')?.dataset.state === 'ready'`, 'the day as a tab from the set-up section');
   let tabView = await view178('.activity-view[data-place="tab"]');
   expect(tabView.scope === 'folder' && tabView.folder === home && tabView.layers === 'band' && tabView.pill === 'folder' && tabView.names === 0, `the tab opens with the section's scope, folder and layers and a scope pill, the band alone (${JSON.stringify(tabView)})`);
+  // M9 fix 1217: the header says the scope in words after the title, and a folder tab's strip name carries the folder.
+  const scope1217 = () => s.evalJs(`(() => { const v = document.querySelector('.activity-view[data-place="tab"]'); return { words: v?.querySelector('.activity-view-scope')?.textContent ?? null, hover: v?.querySelector('.activity-view-scope')?.title ?? null, title: v?.querySelector('.activity-view-title')?.textContent ?? null, tab: document.querySelector('.tab-file[data-tab=' + JSON.stringify(${JSON.stringify(tabPath)}) + '] .tab-name')?.textContent ?? null }; })()`);
+  let words1217 = await scope1217();
+  expect(words1217.words === `· ${path.basename(home)}` && words1217.hover === home && words1217.title === `Activity · ${day}` && words1217.tab === `Activity ${day} · ${path.basename(home)}`, `the folder tab says its folder after its title and on the strip (${JSON.stringify(words1217)})`);
   expect(await s.evalJs(`!!document.querySelector('.tab-file[data-tab=${JSON.stringify(tabPath)}][data-active]')`), 'the tab is listed under its bare key');
   let q = await tabQuery178();
   expect(q !== null && q.includes('scope=folder') && q.includes('layers=band') && q.includes('folder='), `the state rides the tab's query (${JSON.stringify(q)})`);
@@ -1828,8 +1832,12 @@ try {
   // The pill cycles folder, panes, all since M9 fix 250.
   await s.evalJs(`document.querySelector('.activity-view[data-place="tab"] .activity-scope').click()`);
   await s.waitFor(`document.querySelector('.activity-view[data-place="tab"]')?.dataset.scope === 'panes'`, "the tab's own pill to panes");
+  words1217 = await scope1217();
+  expect(words1217.words === '· on the panes' && words1217.tab === `Activity ${day}`, `the panes scope says so and the strip drops the folder (${JSON.stringify(words1217)})`);
   await s.evalJs(`document.querySelector('.activity-view[data-place="tab"] .activity-scope').click()`);
   await s.waitFor(`document.querySelector('.activity-view[data-place="tab"]')?.dataset.scope === 'all'`, "the tab's own pill to all");
+  words1217 = await scope1217();
+  expect(words1217.words === '· every session' && words1217.tab === `Activity ${day}`, `the all scope says every session (${JSON.stringify(words1217)})`);
   await s.evalJs(`document.querySelector('.activity-view[data-place="tab"] .activity-layers').click()`);
   await s.waitFor(`document.querySelector('.activity-view[data-place="tab"]')?.dataset.layers === 'lanes'`, "the tab's own layers to lanes");
   await s.evalJs(`document.querySelector('.activity-card[data-place="rail"] .activity-scope').click()`);
@@ -1863,6 +1871,8 @@ try {
   await s.waitFor(`document.querySelector(${JSON.stringify(paneSel178)})?.dataset.state === 'ready'`, 'the new pane ready');
   let paneView178 = await view178(paneSel178);
   expect(paneView178.scope === 'folder' && paneView178.folder === home && paneView178.layers === 'lanes' && paneView178.pill === 'folder', `the pane draws the section's state with a scope pill (${JSON.stringify(paneView178)})`);
+  const paneName1217 = await s.evalJs(`document.querySelector('[data-pane-id=' + JSON.stringify(${JSON.stringify(pane178.id)}) + '] .pane-name')?.textContent ?? null`);
+  expect(paneName1217 === `Activity · ${day} · ${path.basename(home)}`, `the folder pane's title says its folder (${paneName1217})`);
   await cycleCard('band');
   paneView178 = await view178(paneSel178);
   expect(paneView178.layers === 'lanes', `the rail's change leaves the pane alone (${JSON.stringify(paneView178)})`);
@@ -1873,7 +1883,7 @@ try {
   await s.evalJs(`document.querySelector('[data-pane-id=${JSON.stringify(pane178.id)}] .pane-hide').click()`);
   await s.waitFor(`document.querySelectorAll('.pane[data-view="activity"]').length === 1`, 'the second pane closed again');
   await cycleCard('both');
-  step("M9 fix 178: the tab and the pane open as a snapshot of the rail's section and keep their own scope, folder and layers, the tab's in its query across a reload");
+  step("M9 fix 178: the tab and the pane open as a snapshot of the rail's section and keep their own scope, folder and layers, the tab's in its query across a reload, each saying its scope in words and the folder tab its folder on the strip (fix 1217)");
 
   // M9 fix 766: the usage windows row under the activity view's controls,
   // on by default, read off the strip's reading (the endpoint stubbed for
@@ -2376,6 +2386,9 @@ try {
       const railFigures885 = await figures885('.files-rail .stats-view');
       expect(JSON.stringify(railFigures885) === JSON.stringify(want885), `the rail's figures (wanted ${JSON.stringify(want885)}, read ${JSON.stringify(railFigures885)})`);
       expect(!(await s.evalJs(`!!document.querySelector('.files-rail .stats-view .file-header')`)), "the rail's Stats has no document header");
+      // M9 fix 1216: the folder row is the body's first child, in full, its last segment in the strong span.
+      const row1216 = await s.evalJs(`(() => { const row = document.querySelector('.files-rail .stats-view-body > .stats-folder'); return row === null ? null : { first: row === row.parentElement.firstElementChild, text: row.textContent.toLowerCase(), name: row.querySelector('.stats-folder-name')?.textContent ?? null }; })()`);
+      expect(row1216 !== null && row1216.first && row1216.text === statsRepo.toLowerCase() && row1216.name === path.basename(statsRepo), `the rail's Stats names its folder in full as its first row (${JSON.stringify(row1216)})`);
       const { session: busy885 } = await zreq(s, 'session.spawn', { kind: 'shell', cwd: home, name: 'stats-busy', cols: 100, rows: 30 });
       await post(busy885.id, { hook_event_name: 'SessionStart', source: 'startup' });
       for (let turn = 0; turn < 10; turn++) {
@@ -2408,6 +2421,8 @@ try {
       await s.waitFor(`${railView885}?.dataset.folder?.toLowerCase() === ${JSON.stringify(`${statsRepo}-other`.toLowerCase())} && ${railView885}?.dataset.state === 'ready'`, "the rail's Stats on the other folder", 15000);
       const otherFigures885 = await figures885('.files-rail .stats-view');
       expect(otherFigures885.includes('Commits|none|not a git repository') && otherFigures885.includes('Requests|1|') && otherFigures885.includes('At API prices|$0.10|'), `the rail followed to the other folder's own figures (${JSON.stringify(otherFigures885)})`);
+      const otherName1216 = await s.evalJs(`document.querySelector('.files-rail .stats-view-body > .stats-folder .stats-folder-name')?.textContent ?? null`);
+      expect(otherName1216 === `${path.basename(statsRepo)}-other`, `the folder row followed the rail to the other folder (${otherName1216})`);
       await put885(originalSession885);
       await s.click(activityBox.x, activityBox.y);
       await s.waitFor(`document.querySelector('.pane[data-view="activity"]')?.classList.contains('focused')`, 'the activity pane focused again (fix 885)', 10000);
@@ -2419,7 +2434,7 @@ try {
       } catch {
         console.log(`[verify] note: ${statsRepo}-other left in place`);
       }
-      step("M9 fix 885: the rail's Stats tab reads the folder's figures, asks once and computes once across twenty seconds of a session's turns and a width drag and three switches away and back, and follows the rail to another folder");
+      step("M9 fix 885: the rail's Stats tab reads the folder's figures, asks once and computes once across twenty seconds of a session's turns and a width drag and three switches away and back, and follows the rail to another folder, the folder row (fix 1216)");
     }
     const groupSel =`[...document.querySelectorAll('.sidebar-group')].find((g) => (g.dataset.group ?? '').toLowerCase() === ${JSON.stringify(statsRepo.toLowerCase())})`;
     await s.waitFor(`!!(${groupSel})?.querySelector('.sidebar-group-add')`, "the stats folder's heading", 10000);
@@ -2450,8 +2465,11 @@ try {
     expect(view837.yieldLine === yieldWant885 && yieldWant885.includes("the log's first day"), `the yield is counted from the log's first day (wanted ${yieldWant885}, read ${view837.yieldLine})`);
     expect(/^as of \d\d:\d\d$/.test(view837.asOf ?? ''), `the as-of time sits beside the span (${view837.asOf})`);
     expect(view837.tab === `Statistics · ${path.basename(statsRepo)}`, `the strip's tab is named for the folder (${view837.tab})`);
+    // M9 fix 1216: the tab's body opens on the folder in full, its header keeps the short title.
+    const tabRow1216 = await s.evalJs(`(() => { const v = document.querySelector('.stats-view[data-place="tab"]'); return { row: v?.querySelector('.stats-view-body > .stats-folder')?.textContent.toLowerCase() ?? null, title: v?.querySelector('.stats-view-title')?.textContent ?? null }; })()`);
+    expect(tabRow1216.row === statsRepo.toLowerCase() && tabRow1216.title === `Statistics · ${path.basename(statsRepo)}`, `the Statistics tab's folder row names the folder in full, its title the short name (${JSON.stringify(tabRow1216)})`);
     await s.screenshot('m9-fix837-stats-tab.png');
-    step('M9 fix 837: Statistics in a tab from the + menu reads the folder\'s commits, its tag as the release, its two requests with the estimate, the tokens, the price and the agent time, the worktree and the other folder left out, the span from the first activity line, later than the first commit, with a note naming both (fix 1190), and the yield counted from the log\'s first day (fix 885)');
+    step('M9 fix 837: Statistics in a tab from the + menu reads the folder\'s commits, its tag as the release, its two requests with the estimate, the tokens, the price and the agent time, the worktree and the other folder left out, the span from the first activity line, later than the first commit, with a note naming both (fix 1190), and the yield counted from the log\'s first day (fix 885), the folder row (fix 1216)');
 
     // M9 fix 1186: stats-gone, a hosted track no session record names, is
     // counted in the folder its own hook lines name. One pipe read; the

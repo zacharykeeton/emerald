@@ -74,5 +74,5 @@ test('an unchanged set writes and emits nothing, a bad record is refused (M9 fix
   store.on('changed', () => emitted++);
   assert.equal(store.set({ ...stub }), false);
   assert.equal(emitted, 0);
-  assert.throws(() => store.set({ ...stub, shell: 'cmd' }), /host must be a host record: shell/);
+  assert.throws(() => store.set({ ...stub, shell: 'bash' }), /host must be a host record: shell/);
 });

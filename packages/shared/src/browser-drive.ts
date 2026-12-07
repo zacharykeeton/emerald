@@ -2,6 +2,7 @@
 // through the daemon to the window's main process. The verbs, the answer
 // the window gives back and the bounds every hop checks. No node here.
 import { BROWSER_PARTITION } from './browser-url.ts';
+import type { BrowserPaneView, BrowserViewport } from './layout.ts';
 
 // M9 fix 673 adds upload, events and resume; fix 874 adds drag.
 export type BrowserVerb = 'snapshot' | 'click' | 'hover' | 'drag' | 'fill' | 'key' | 'eval' | 'screenshot' | 'wait' | 'navigate' | 'upload' | 'events' | 'resume';
@@ -58,6 +59,37 @@ export const BROWSER_ARG_CHARS = 65536;
 export const BROWSER_TIMEOUT_MS = 10000;
 export const BROWSER_TIMEOUT_MIN_MS = 1000;
 export const BROWSER_TIMEOUT_MAX_MS = 120000;
+
+// M9 fix 1206: the bounds of a browser view's held size, CSS pixels, both
+// ends allowed.
+export const VIEWPORT_MIN = 200;
+export const VIEWPORT_MAX = 3840;
+
+function viewportSide(n: number): boolean {
+  return Number.isInteger(n) && n >= VIEWPORT_MIN && n <= VIEWPORT_MAX;
+}
+
+// A held size within the bounds: a whole width and, when present, a whole height.
+export function viewportFits(v: BrowserViewport): boolean {
+  return viewportSide(v.width) && (v.height === undefined || viewportSide(v.height));
+}
+
+// The CLI's and the typed pair's form: `fit` in any case, `<w>x<h>` or
+// `<w>`; null for anything else. The bounds are viewportFits's to check.
+export function viewportOf(s: string): BrowserViewport | 'fit' | null {
+  if (s.toLowerCase() === 'fit') return 'fit';
+  const m = /^(\d{1,5})(?:[xX](\d{1,5}))?$/.exec(s);
+  if (m === null) return null;
+  const width = Number(m[1]);
+  return m[2] === undefined ? { width } : { width, height: Number(m[2]) };
+}
+
+// The view with its held size set, or dropped for undefined (Fit); shared
+// because the CLI's emmer browser viewport writes the record with it too.
+export function withViewport(view: BrowserPaneView, viewport: BrowserViewport | undefined): BrowserPaneView {
+  const { viewport: _viewport, ...rest } = view;
+  return viewport === undefined ? rest : { ...rest, viewport };
+}
 
 // M9 fix 874: drag's target as dx,dy, CSS pixels from the source's centre, a sign and a decimal point allowed; null for anything else.
 export function dragOffset(s: string): { dx: number; dy: number } | null {

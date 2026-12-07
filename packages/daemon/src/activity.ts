@@ -1292,7 +1292,11 @@ export class ActivityLog {
   // track, whichever lands first, and fills in what the other carries; a
   // SubagentStop closes it. A stop for an agent never started is an
   // inner agent's (it starts inside a subagent and reports only its
-  // stop), and nothing.
+  // stop), and nothing. A stop with no type and no start before it is also
+  // Claude Code's internal agent (M9 fix 1215: the suggested next prompt
+  // after a turn, which writes no transcript); its price is already in the
+  // parent's status-line total, measured, so nothing counts it here, and
+  // its requests are in no count.
   private recordAgent(line: ActivityLine, agentId: string): void {
     const key = agentKey(line.sessionId, agentId);
     const agent = this.agents.get(key);
@@ -1440,7 +1444,9 @@ export class ActivityLog {
 
   // An agent of an outside conversation that joined a record's row (M9
   // fix 463) follows it there: its parent is the owner, whose record
-  // gives its colour and folder.
+  // gives its colour and folder. An agent of an outside conversation no
+  // record holds takes the track's own folder, as the parent's row does,
+  // in the view and the totals alike (M9 fix 1213).
   private withAgents(rows: ActivitySession[], from: number, to: number, now: number, listed: Map<string, SessionInfo>, joined: Map<string, string>, placed: boolean = false): ActivitySession[] {
     const byParent = new Map<string, ActivitySession[]>();
     for (const agent of this.agents.values()) {
@@ -1454,8 +1460,9 @@ export class ActivityLog {
       const spans = clip([{ from: agent.from, to: Math.max(agent.from, end), prompt: null }], from, to);
       if (spans.length === 0) continue;
       // An agent with no record follows its parent's own lines (M9 fix 1186).
-      const parentTrack = placed && info === undefined ? this.tracks.get(agent.parentId) : undefined;
-      const parentPlace = parentTrack === undefined ? null : this.placeOf(agent.parentId, parentTrack);
+      const parentTrack = info === undefined ? this.tracks.get(agent.parentId) : undefined;
+      const outsideCwd = parentTrack?.outside === true ? parentTrack.cwd : null;
+      const parentPlace = placed && parentTrack !== undefined ? this.placeOf(agent.parentId, parentTrack) : null;
       const row: ActivitySession = {
         sessionId: parentId,
         name: agent.description ?? agent.type,
@@ -1463,8 +1470,8 @@ export class ActivityLog {
         kind: 'agent',
         claudeSessionId: info?.claudeSessionId ?? null,
         removedAt: info?.removedAt ?? null,
-        cwd: info?.cwd ?? (placed ? (parentPlace?.cwd ?? null) : null),
-        groupCwd: info?.groupCwd ?? (placed ? (parentPlace?.groupCwd ?? null) : null),
+        cwd: info?.cwd ?? outsideCwd ?? (placed ? (parentPlace?.cwd ?? null) : null),
+        groupCwd: info?.groupCwd ?? outsideCwd ?? (placed ? (parentPlace?.groupCwd ?? null) : null),
         requests: [],
         commits: clipCommits(info?.team?.find((m) => m.id === agent.agentId)?.commits ?? [], from, to),
         lifetime: false,

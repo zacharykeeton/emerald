@@ -5,7 +5,7 @@ import type { ActivitySession, ActivityUnit, DebtKind, SessionInfo } from '@emer
 import { BAR_FLOOR, BUCKET_MS, barHeight, barsTitle, emptyRing, feedRing, newestTokens, readOutputs } from './activity-bars.ts';
 import type { OutputReading, TokenRing } from './activity-bars.ts';
 import { owedIds, useActivity, workingIds } from './activity-data.ts';
-import { nextScope, scopeWords, scopedSessions } from './activity-scope.ts';
+import { nextScope, scopeHead, scopeWords, scopedSessions } from './activity-scope.ts';
 import type { ActivityScope } from './activity-scope.ts';
 import { TRACK_HEIGHT } from './ActivitySection.tsx';
 import { LayersButton } from './ActivityLayers.tsx';
@@ -612,9 +612,14 @@ export function ActivityView({ window: key, path, onShow, onClose, state: stateP
         <div className="file-header">
           {/* The tab's only title (M9 fix 126); a pane's title bar names the window already, and at a half pane the span was what gave way. */}
           {onClose !== undefined && (
-            <span className="file-path activity-view-title" title={week ? `The activity of the ${windowName(window)}` : `The activity of ${window.unit === 'day' ? 'the day' : `the ${unitWord(window.unit)}`} ${windowName(window)}${window.unit === 'day' ? '' : ` on ${day}`}`}>
-              Activity · {windowName(window)}
-            </span>
+            <>
+              <span className="file-path activity-view-title" title={week ? `The activity of the ${windowName(window)}` : `The activity of ${window.unit === 'day' ? 'the day' : `the ${unitWord(window.unit)}`} ${windowName(window)}${window.unit === 'day' ? '' : ` on ${day}`}`}>
+                Activity · {windowName(window)}
+              </span>
+              <span className="activity-view-scope" title={scope === 'folder' && folder !== null ? folder : undefined}>
+                · {scopeHead(scope, folder, folderTitle, tabName)}
+              </span>
+            </>
           )}
           <button className="files-button activity-day-prev" title={fiveHourUnit ? NO_PAST_WINDOWS : `The ${window.unit} before`} disabled={fiveHourUnit} onClick={() => step(-1)}>
             ◀

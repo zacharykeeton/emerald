@@ -7,7 +7,7 @@ import { PLAN_KINDS, PLAN_PRICES, PLAN_PRICES_READ, paidOver, paidShare, paidTex
 import type { PlanKind } from './plan-model.ts';
 import { askDue, countAsk, keepAnswer, keepFailure, keptAnswer, keptFailure, noteAsk, onAnswer, statsCounts, statsSheet } from './stats-answer.ts';
 import type { StatsAnswer, StatsSheet } from './stats-answer.ts';
-import { STATS_OLD_TEXT, STATS_REFRESH_MS, countText, historyDay, monthName, spanDays, startsBeforeHistory, tokensText, usdText } from './stats-model.ts';
+import { STATS_OLD_TEXT, STATS_REFRESH_MS, countText, folderPathParts, historyDay, monthName, spanDays, startsBeforeHistory, tokensText, usdText } from './stats-model.ts';
 import { useStore } from './store.ts';
 import { statsFolder } from './tabs-model.ts';
 import { setPlan, usePlan } from './ui.ts';
@@ -100,6 +100,7 @@ export const StatsPanel = memo(function StatsPanel({ folder, place }: { folder: 
   const counts = statsCounts(folder);
   const state = daemon !== null && !supported ? 'old' : failed !== null ? 'failed' : answer !== null ? 'ready' : 'loading';
   const name = folderName(folder) || folder;
+  const parts = folderPathParts(folder);
   return (
     <div
       className={place === 'tab' ? 'file-view stats-view' : 'stats-view'}
@@ -118,6 +119,10 @@ export const StatsPanel = memo(function StatsPanel({ folder, place }: { folder: 
         </div>
       )}
       <div className="stats-view-body">
+        <div className="stats-folder" title={`The folder these figures are read from: ${folder}`}>
+          <span className="stats-folder-rest">{parts.rest}</span>
+          <span className="stats-folder-name">{parts.last}</span>
+        </div>
         {state === 'old' && <div className="stats-message">{STATS_OLD_TEXT}</div>}
         {state === 'failed' && <div className="stats-message">The daemon did not answer the totals: {failed}</div>}
         {state === 'loading' && <div className="stats-message">Reading the totals…</div>}

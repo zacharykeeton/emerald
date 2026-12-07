@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { addTab, currentTab, defaultLayout, replaceTab, setPaneSession, setPaneView, splitPane, switchTab } from '@emerald/shared';
-import { folderTabName, isShowOffscreen, newTabNameFor, viewName, wouldReplace } from './show-model.ts';
+import { activityPaneHover, folderTabName, isShowOffscreen, newTabNameFor, viewName, wouldReplace } from './show-model.ts';
 
 function counter(): () => string {
   let n = 0;
@@ -89,6 +89,21 @@ test('a browser view is named Browser, with its host once it has a page (M9 fix 
   assert.equal(viewName({ kind: 'browser', url: 'http://localhost:3000/x' }), 'Browser · localhost:3000');
   // M9 fix 897: a page from the disk is named by its file.
   assert.equal(viewName({ kind: 'browser', url: 'emerald-file://0f1e2d3c-4b5a-4968-8776-655443322110/site/page.html', root: 'C:\\w' }), 'Browser · page.html');
+});
+
+test('an activity view is named with its scope in words, and its hover says the same (M9 fix 1217)', () => {
+  const w = '2026-11-16';
+  assert.equal(viewName({ kind: 'activity', window: w }), 'Activity · 2026-11-16 · every session');
+  assert.equal(viewName({ kind: 'activity', window: w, scope: 'folder', folder: 'C:\\code\\emerald' }), 'Activity · 2026-11-16 · emerald');
+  assert.equal(viewName({ kind: 'activity', window: w, scope: 'panes' }), 'Activity · 2026-11-16 · on the panes');
+  assert.equal(viewName({ kind: 'activity', window: w, scope: 'here' }), 'Activity · 2026-11-16 · on this tab');
+  assert.equal(viewName({ kind: 'activity', window: w, scope: 'folder' }), 'Activity · 2026-11-16 · every session');
+  assert.equal(activityPaneHover({ kind: 'activity', window: w }), 'The activity of every session in this window');
+  assert.equal(activityPaneHover({ kind: 'activity', window: w, scope: 'folder', folder: 'C:\\code\\emerald' }), 'The activity of the sessions in C:\\code\\emerald');
+  assert.equal(activityPaneHover({ kind: 'activity', window: w, scope: 'panes' }), 'The activity of the sessions on the panes');
+  assert.equal(activityPaneHover({ kind: 'activity', window: w, scope: 'here' }), 'The activity of the sessions on this tab');
+  assert.equal(activityPaneHover({ kind: 'activity', window: w, scope: 'folder' }), 'The activity of every session in this window');
+  assert.equal(activityPaneHover({ kind: 'commits', folder: 'C:\\x' }), 'The activity of every session in this window');
 });
 
 test('a context view is named Context (M9 fix 1040)', () => {

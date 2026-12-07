@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EMPTY_CONFLICTS, findPane, splitPane } from '@emerald/shared';
 import type { Layout, LayoutNode, RemoteHost } from '@emerald/shared';
 import type { DaemonInfo } from '../../preload/api.ts';
-import { applyHostChanged, applyHostSetup, applyRemoteHosts, daemonFor, dropHostSessions, effectiveState, focusedHost, hostOfPane, hostOutdatedText, hostState, outdatedHosts, paneHost, splitPaneOnHost, withPaneHosts } from './hosts-model.ts';
+import { applyHostChanged, applyHostSetup, applyRemoteHosts, daemonFor, dropHostSessions, effectiveState, focusedHost, hostOfPane, hostOutdatedText, hostShellLabel, hostState, outdatedHosts, paneHost, splitPaneOnHost, withPaneHosts } from './hosts-model.ts';
 import type { HostState } from './hosts-model.ts';
 import type { State } from './store.ts';
 import { aSession } from './test-support.ts';
@@ -259,4 +259,11 @@ test('outdatedHosts names an up host whose daemon is not its record\'s kit, by n
     hostOutdatedText(rows[0]!),
     'emmerd on a runs the 0.1.1157 kit, and this app ships 0.1.1158. Restart it to get the new features; running sessions on a come back as exited and can be resumed.',
   );
+});
+
+test('hostShellLabel names cmd alone (M9 fix 1205)', () => {
+  assert.equal(hostShellLabel('cmd'), 'PowerShell (through cmd)');
+  assert.equal(hostShellLabel('powershell'), null);
+  assert.equal(hostShellLabel('sh'), null);
+  assert.equal(hostShellLabel(undefined), null);
 });

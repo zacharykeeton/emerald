@@ -1,5 +1,5 @@
 import { currentTab, findPane, setPaneHost, splitPane, tabHolding } from '@emerald/shared';
-import type { Layout, LayoutNode, PaneTree, RemoteHost, SessionInfo, SessionState, SplitDirection, SplitPlace } from '@emerald/shared';
+import type { Layout, LayoutNode, PaneTree, RemoteHost, RemoteShell, SessionInfo, SessionState, SplitDirection, SplitPlace } from '@emerald/shared';
 import type { DaemonInfo, RendererPush } from '../../preload/api.ts';
 import type { State } from './store.ts';
 
@@ -85,6 +85,11 @@ export function outdatedHosts(hosts: ReadonlyMap<string, HostState>): OutdatedHo
 
 export function hostOutdatedText(h: OutdatedHost): string {
   return `emmerd on ${h.name} runs the ${h.running} kit, and this app ships ${h.ships}. Restart it to get the new features; running sessions on ${h.name} come back as exited and can be resumed.`;
+}
+
+// M9 fix 1205: what New session's On row says of a host's ssh shell: only the shell a person would not expect, so a host that behaves differently says why.
+export function hostShellLabel(shell: RemoteShell | undefined): string | null {
+  return shell === 'cmd' ? 'PowerShell (through cmd)' : null;
 }
 
 export function hostState(state: State, host: string | undefined): HostState | null {

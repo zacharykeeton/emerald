@@ -740,6 +740,25 @@ test('an outside track joined to a pane\'s record keeps its asked stretch and it
   assert.deepEqual(rows[1]?.spans, [{ from: T0 + 2 * MIN, to: T0 + 4 * MIN, prompt: null }]);
 });
 
+test('an unhosted conversation\'s agent takes the track\'s folder in the view and the totals (M9 fix 1213)', () => {
+  const log = new ActivityLog();
+  const conv = 'conv-unhosted';
+  const out = (at: number, payload: Record<string, unknown>, result: { from?: string; to?: string }) => log.recordHook(conv, { session_id: conv, cwd: 'C:/code/x', ...payload } as never, at, result, true);
+  out(T0 + 1 * MIN, { hook_event_name: 'UserPromptSubmit' }, { from: 'idle', to: 'working' });
+  out(T0 + 2 * MIN, { hook_event_name: 'SubagentStart', agent_id: 'ag1', agent_type: 'Explore' }, {});
+  out(T0 + 4 * MIN, { hook_event_name: 'SubagentStop', agent_id: 'ag1', agent_type: 'Explore' }, {});
+  out(T0 + 6 * MIN, { hook_event_name: 'Stop' }, { from: 'working', to: 'done' });
+  const now = T0 + 10 * MIN;
+  for (const placed of [false, true]) {
+    const agent = log.spans(T0, now, now, [], null, [], placed).find((r) => r.kind === 'agent');
+    assert.ok(agent, `an agent row with placed ${placed}`);
+    assert.equal(agent.cwd, 'C:/code/x', `the agent's folder with placed ${placed}`);
+    assert.equal(agent.groupCwd, 'C:/code/x', `the agent's group folder with placed ${placed}`);
+  }
+  // The parent's five minutes and the agent's two.
+  assert.equal(log.totals('C:/code/x', null, null, now, []).total.agentMs, 7 * MIN);
+});
+
 test('the load streams the rotated generation then the current file, and rotates a file past the threshold first (M9 fix 377)', async () => {
   const dir = mkTemp('emerald-activity-');
   const file = path.join(dir, 'hooks.jsonl');

@@ -236,6 +236,44 @@ export function rcOf(rows: readonly string[]): RcMark | null {
   return null;
 }
 
+// M9 fix 1211: the rows Claude Code 2.1.337 draws between its prompt box
+// and its mode row: each mod's $.ui.status line, which the engine heads
+// `⚠ <plugin>: `, and any notice of its own drawn there. The band's top is
+// the row after the box's bottom rule (the first rule under the prompt
+// row, so a blank row inside a multi-line input is never the end), or the
+// row after the prompt row when it has no top rule (a stub shell); its
+// bottom is the last mode row below that top. No prompt row, no bottom
+// rule, or no mode row below it (an ask dialog, a menu that takes the
+// footer's place, an alternate-screen program) reads as no band. Rows
+// blank once trimmed (a no-break space included) and rule rows are not
+// notices; at most NOTICE_ROWS_MAX are kept, from the top.
+export const NOTICE_ROWS_MAX = 4;
+export function noticeRowsOf(rows: readonly string[]): string[] {
+  const y = promptRowAt(rows);
+  if (y < 0) return [];
+  let top = y + 1;
+  if (y > 0 && rows[y - 1]!.trimStart().startsWith('─')) {
+    let rule = -1;
+    for (let i = y + 1; i < rows.length; i++) {
+      if (rows[i]!.trimStart().startsWith('─')) {
+        rule = i;
+        break;
+      }
+    }
+    if (rule < 0) return [];
+    top = rule + 1;
+  }
+  let mode = -1;
+  for (let i = rows.length - 1; i >= top; i--) {
+    if (MODE_ROW.test(rows[i]!)) {
+      mode = i;
+      break;
+    }
+  }
+  if (mode < 0) return [];
+  return rows.slice(top, mode).map((r) => r.trim()).filter((r) => r !== '' && !r.startsWith('─')).slice(0, NOTICE_ROWS_MAX);
+}
+
 // M9 fix 889: the link of the latest remote control line in the turns, the rc chip's title and its click.
 export function rcUrlOf(turns: readonly StepTurn[]): string | null {
   for (let t = turns.length - 1; t >= 0; t -= 1) {

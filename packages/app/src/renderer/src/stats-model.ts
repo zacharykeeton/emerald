@@ -181,6 +181,18 @@ export function agentsText(agentsFrom: number | undefined, start: number | null,
   return `The agents' requests and tokens are counted from ${dayText(agentsFrom, now)}; before it, the sessions' own alone`;
 }
 
+// The Stats panel's folder row (M9 fix 1216): the path cut before its last
+// segment, so the row draws the rest dim and the name strong. Either
+// separator counts (a Mac path, a Windows one, a UNC share); one trailing
+// separator is dropped; a drive root or / is all name, fix 366's rule for
+// pathLabel, since "C:" alone reads as a truncated word.
+export function folderPathParts(folder: string): { rest: string; last: string } {
+  if (/^([A-Za-z]:)?[\\/]$/.test(folder)) return { rest: '', last: folder };
+  const trimmed = folder.length > 1 && /[\\/]$/.test(folder) ? folder.slice(0, -1) : folder;
+  const cut = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  return cut < 0 ? { rest: '', last: trimmed } : { rest: trimmed.slice(0, cut + 1), last: trimmed.slice(cut + 1) };
+}
+
 // The former folders the figures count (M9 fix 1191), under the history
 // line; null with none.
 export function formerText(former: readonly string[] | undefined): string | null {

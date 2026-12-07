@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { failedToast } from './toast-store.ts';
 import type { LayoutTab, SessionInfo } from '@emerald/shared';
 import { describeState, findPane, markKind, workingMotion } from '@emerald/shared';
-import { closeLayoutTab, moveTabToNewWindow, newTab, renameLayoutTab, showLayoutTab } from './actions.ts';
+import { closeLayoutTab, dropOnLayoutTab, moveTabToNewWindow, newTab, renameLayoutTab, showLayoutTab } from './actions.ts';
+import { closeMovedFileTab } from './file-tab-move.ts';
 import { shadeablePanes } from './shade-model.ts';
 import { editKey, layoutSwitchKeys, plainKeyFor, prefixedKeyFor } from './keys-model.ts';
 import { usePrefixText } from './keys.ts';
@@ -19,7 +20,7 @@ import { startDrag } from './pane-drag.ts';
 import { describeEntry, entryAlive, stepHistory } from './focus-history.ts';
 import { nextStop } from './focus-history-model.ts';
 import { useStore } from './store.ts';
-import { PANES, commitsFolder, dirtyMark, isDocument, isPreview, isTranscript, isWhatsNew, statsFolder, tabName } from './tabs-model.ts';
+import { PANES, commitsFolder, dirtyMark, isDocument, isPreview, isTranscript, isWhatsNew, statsFolder, tabName, tabQuery } from './tabs-model.ts';
 import { useEditStates } from './file-edits.ts';
 import { useRunningShells } from './rates-store.ts';
 import { clearZoom, closeAllTabs, closeFileTab, closeOtherTabs, liftPanes, moveTabKey, pinFileTab, revealInFiles, shadePanes, showTab, tabOrderFor, useUi } from './ui.ts';
@@ -71,8 +72,10 @@ export function TabStrip() {
   // the reorder drag hands the pointer over once it has left the strip,
   // and the pane drag starts from the strip's edge so it is under way at
   // once rather than four pixels later (its own threshold is measured
-  // from the press it is given).
-  const pickUp = (ev: React.MouseEvent<HTMLDivElement>, key: string, name: string, filePath: string | null = null) => {
+  // from the press it is given). Since M9 fix 1218 the middle half of a
+  // layout tab takes the file as a pane at its far right, the tab on show
+  // included, and the file tab closes; the window stays on what it showed.
+  const pickUp =(ev: React.MouseEvent<HTMLDivElement>, key: string, name: string, filePath: string | null = null) => {
     ev.preventDefault();
     draggedTab.current = null;
     // The × and the rename box are the tab's own controls, not handles.
@@ -83,9 +86,18 @@ export function TabStrip() {
         ? undefined
         : (from: MouseEvent) => {
             const edge = new MouseEvent('mousedown', { clientX: from.clientX, clientY: strip.getBoundingClientRect().bottom, button: 0 });
-            startDrag({ kind: 'view', view: { kind: 'file', path: filePath } }, edge, () => {
-              draggedTab.current = filePath;
-            });
+            startDrag(
+              { kind: 'view', view: { kind: 'file', path: filePath } },
+              edge,
+              () => {
+                draggedTab.current = filePath;
+              },
+              null,
+              null,
+              null,
+              null,
+              filePath,
+            );
             window.dispatchEvent(new MouseEvent('mousemove', { clientX: from.clientX, clientY: from.clientY }));
           };
     // A tab dragged anywhere is one the person means to keep (M9 fix 203).
@@ -108,6 +120,12 @@ export function TabStrip() {
             pin();
             onLeave(from);
           },
+      filePath === null
+        ? undefined
+        : (tabId) =>
+            void dropOnLayoutTab({ sessionId: null, view: { kind: 'file', path: filePath } }, tabId, null, undefined, true)
+              .then((landed) => closeMovedFileTab(filePath, landed))
+              .catch(warn('move the file into the tab')),
     );
   };
 
@@ -260,7 +278,7 @@ export function TabStrip() {
     // A folder review (M9 fix 199) is named for its folder, with no
     // session's mark or colour.
     const reviewedFolder = reviewFolder(path);
-    const name = reviewOf !== null ? `Review · ${reviewed?.name ?? reviewOf}` : reviewedFolder !== null ? `Review · ${folderName(reviewedFolder)}` : tabName(path, tabTitles);
+    const name = reviewOf !== null ? `Review · ${reviewed?.name ?? reviewOf}` : reviewedFolder !== null ? `Review · ${folderName(reviewedFolder)}` : tabName(path, tabTitles, tabQuery(tabs, path));
     const mark = dirtyMark(path, dirty);
     return (
       <div

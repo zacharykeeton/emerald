@@ -104,9 +104,10 @@ export async function openFolder(p: string, log?: (msg: string) => void): Promis
 }
 
 // A link out of a rendered markdown file, or a URL Ctrl+clicked in a
-// terminal (M9 fix 204). Only http and https go to the browser; anything
-// else (file, mailto, a custom scheme) could run a program, so it is
-// refused rather than handed to the shell. EMERALD_OPEN_LOG names a file
+// terminal (M9 fix 204). Only http, https and mailto (M9 fix 1209, the
+// system's mail app) go out; anything else (file, a custom scheme) could
+// run a program, so it is refused rather than handed to the shell.
+// EMERALD_OPEN_LOG names a file
 // that gets one line per URL instead, for the verify script, whose bridge
 // is sealed against a stub; and with none set a window on a private
 // EMERALD_HOME (a harness, never the person's own) writes the URL to the
@@ -119,7 +120,9 @@ export async function openExternal(url: string, log?: (msg: string) => void): Pr
   } catch {
     throw new Error(`Not a URL: ${url}`);
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error(`Refused to open ${parsed.protocol} link`);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'mailto:') throw new Error(`Refused to open ${parsed.protocol} link`);
+  // M9 fix 1209: a mail app may cut a long mailto: short (Windows' handlers are said to cap one near 2,000 characters for some apps), so its length is in the log for the install's read.
+  if (parsed.protocol === 'mailto:') log?.(`mailto link of ${parsed.href.length} characters`);
   const logFile = process.env['EMERALD_OPEN_LOG'];
   if (logFile !== undefined) {
     fs.appendFileSync(logFile, `${parsed.href}\n`);

@@ -2225,7 +2225,9 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
 // font inline on every update and never touches transform, so the shift
 // survives its updates; the observers re-run the check after each of them
 // and after the view grows. The textarea under the view keeps xterm's own
-// place, since it is what the IME's candidate window is anchored to.
+// place, since it is what the IME's candidate window is anchored to. It also
+// caps the view's width at the room to the screen's right edge, the view
+// being as wide as its text (M9 fix 1203).
 function liftComposition(element: HTMLElement | undefined): { disconnect: () => void } {
   const view = element?.querySelector<HTMLElement>('.composition-view') ?? null;
   const screen = element?.querySelector<HTMLElement>('.xterm-screen') ?? null;
@@ -2235,6 +2237,8 @@ function liftComposition(element: HTMLElement | undefined): { disconnect: () => 
       if (view.style.transform !== '') view.style.transform = '';
       return;
     }
+    const room = `${Math.max(screen.getBoundingClientRect().right - view.getBoundingClientRect().left, 0)}px`;
+    if (view.style.maxWidth !== room) view.style.maxWidth = room;
     const overflow = view.offsetTop + view.offsetHeight - screen.offsetHeight;
     const next = overflow > 0 ? `translateY(${-Math.min(overflow, view.offsetTop)}px)` : '';
     if (view.style.transform !== next) view.style.transform = next;

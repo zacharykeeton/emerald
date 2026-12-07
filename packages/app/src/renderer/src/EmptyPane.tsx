@@ -902,8 +902,9 @@ Double-click to start here`}
                 In a tab ⇧⏎
               </button>
             )}
+            {/* M9 fix 1205: the host picked on the On row rides along to the dialog, as fix 1087's plan meant. */}
             {kind === 'claude' && tilePick === null && (
-              <button className="empty-more" onClick={() => openNewSession(paneId, { folder: selected?.folder ?? '', split: false, opensOn: true })}>
+              <button className="empty-more" onClick={() => openNewSession(paneId, { folder: selected?.folder ?? '', split: false, opensOn: true, ...(remote === undefined ? {} : { host: remote }) })}>
                 More…
               </button>
             )}

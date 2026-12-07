@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { isLocalPageUrl, localPageOf } from '@emerald/shared';
-import type { BrowserPaneView, PaneView } from '@emerald/shared';
+import { isLocalPageUrl, localPageOf, viewportFits } from '@emerald/shared';
+import type { BrowserPaneView, BrowserViewport, PaneView } from '@emerald/shared';
 
 // The browser layer's model (M9 fix 669). Every browser pane's page lives
 // in one window-level layer (BrowserLayer.tsx) rather than inside its
@@ -116,6 +116,51 @@ export function frameRect(slot: DOMRectReadOnly, host: DOMRectReadOnly): FrameBo
     width: Math.max(0, slot.width - 2 * RING_PX),
     height: Math.max(0, slot.height - RING_PX),
   };
+}
+
+// M9 fix 1206: where the held page sits inside its frame's scroll box, room being the box's client size (its scrollbars taken off): centred across, at the top, never left of 0; a width alone takes the room's height. null is Fit, the page filling the frame as before.
+export function pageBox(viewport: BrowserViewport | undefined, room: { width: number; height: number }): FrameBox | null {
+  if (viewport === undefined) return null;
+  return { left: Math.max(0, Math.round((room.width - viewport.width) / 2)), top: 0, width: viewport.width, height: viewport.height ?? room.height };
+}
+
+// M9 fix 1207: the toolbar's size chip. Its text and its title for a held
+// size, or for the pane's own (Fit); a width alone has the pane's height.
+export function viewportLabel(v: BrowserViewport | undefined): string {
+  if (v === undefined) return 'Fit';
+  return `${v.width} × ${v.height ?? 'fill'}`;
+}
+
+export function viewportTitle(v: BrowserViewport | undefined): string {
+  if (v === undefined) return "The page's size: the pane's own";
+  if (v.height === undefined) return `The page's size: ${v.width} CSS pixels wide, the pane's height`;
+  return `The page's size: ${v.width} by ${v.height} CSS pixels, apart from the pane`;
+}
+
+// The chip's card offers these, in this order; Fit writes no size.
+export const VIEWPORT_PRESETS: readonly { label: string; size: BrowserViewport | undefined }[] = [
+  { label: 'Fit to the pane', size: undefined },
+  { label: 'Phone 390 × 844', size: { width: 390, height: 844 } },
+  { label: 'Tablet 820 × 1180', size: { width: 820, height: 1180 } },
+  { label: 'Laptop 1280 × 800', size: { width: 1280, height: 800 } },
+];
+
+// Whether two held sizes are the same, Fit matching only Fit.
+export function sameViewport(a: BrowserViewport | undefined, b: BrowserViewport | undefined): boolean {
+  return a === undefined || b === undefined ? a === b : a.width === b.width && a.height === b.height;
+}
+
+// The card's typed pair: the size it holds, or which field is wrong. The
+// width is whole digits, the height empty (the pane's) or whole digits,
+// and each within VIEWPORT_MIN to VIEWPORT_MAX.
+export function typedViewport(width: string, height: string): BrowserViewport | 'width' | 'height' {
+  const w = width.trim();
+  const h = height.trim();
+  if (!/^\d{1,5}$/.test(w) || !viewportFits({ width: Number(w) })) return 'width';
+  if (h === '') return { width: Number(w) };
+  if (!/^\d{1,5}$/.test(h)) return 'height';
+  const v = { width: Number(w), height: Number(h) };
+  return viewportFits(v) ? v : 'height';
 }
 
 // Which frame each browser pane gets after a layout change: pane id to

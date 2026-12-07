@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressShown, addressUrl, BROWSER_PARTITION, browserUrl, guestNavigationAllowed, isLocalPageUrl, localPageOf, localPageUrl, looksLikeUrl, pageLabel, paneUrl, SEARCH_URL, zoomKeptAcross } from './browser-url.ts';
+import { addressShown, addressUrl, BROWSER_PARTITION, browserUrl, guestNavigationAllowed, isLocalPageUrl, linkOutOf, localPageOf, localPageUrl, looksLikeUrl, MAILTO_PRESS_MS, mailtoHandedOver, pageLabel, paneUrl, SEARCH_URL, zoomKeptAcross } from './browser-url.ts';
 
 test("a page from the disk shows as its path in the bar and its file's name as its label; a web page its host (M9 fix 897)", () => {
   const local = 'emerald-file://0f1e2d3c-4b5a-4968-8776-655443322110/site/my%20page.html';
@@ -136,6 +136,25 @@ test('a guest navigates on the web alone, the rule main and the pane share (M9 f
   assert.equal(guestNavigationAllowed('file:///C:/Windows/win.ini'), false);
   assert.equal(guestNavigationAllowed('javascript:alert(1)'), false);
   assert.equal(guestNavigationAllowed('data:text/html,hi'), false);
+});
+
+test('a mailto link goes to the mail app only within MAILTO_PRESS_MS of a press in the page (M9 fix 1209)', () => {
+  assert.equal(MAILTO_PRESS_MS, 2000);
+  assert.equal(mailtoHandedOver('mailto:x@example.test', 1000, 3000), true, 'exactly MAILTO_PRESS_MS');
+  assert.equal(mailtoHandedOver('mailto:x@example.test', 1000, 3001), false, 'past MAILTO_PRESS_MS');
+  assert.equal(mailtoHandedOver('mailto:x@example.test', undefined, 3000), false, 'no press heard');
+  assert.equal(mailtoHandedOver('MAILTO:x@example.test', 1000, 1500), true, 'the scheme in capitals');
+  assert.equal(mailtoHandedOver('mailto:?bcc=a@b.c&subject=x', 1000, 1500), true, 'no address before the query');
+  assert.equal(mailtoHandedOver('https://example.com/', 1000, 1500), false, 'not a mailto');
+  assert.equal(mailtoHandedOver('mailto:x@example.test', 3000, 2000), false, 'a clock that stepped back');
+});
+
+test('linkOutOf sends the web to the browser, mailto to the mail app and anything else nowhere (M9 fix 1209)', () => {
+  assert.equal(linkOutOf('https://a.test/'), 'web');
+  assert.equal(linkOutOf('HTTP://a.test'), 'web');
+  assert.equal(linkOutOf('mailto:a@b.c'), 'mail');
+  assert.equal(linkOutOf('mailto:?bcc=a@b.c'), 'mail');
+  for (const href of ['file:///C:/x', 'javascript:alert(1)', 'vscode://x', '#top', 'docs/PLAN.md']) assert.equal(linkOutOf(href), null, href);
 });
 
 test('addressShown drops the scheme and a lone trailing slash (M9 fix 667)', () => {

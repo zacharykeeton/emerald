@@ -738,6 +738,22 @@ test('validateLayout reads a view, fills null for a pane without one and rejects
     const dropped = validateLayout(mutate((root) => (paneA(root)['view'] = { kind: 'browser', url: 'http://localhost:3000/', zoom })));
     assert.deepEqual((dropped.tabs[0]!.root as { first: { view: unknown } }).first.view, { kind: 'browser', url: 'http://localhost:3000/' });
   }
+  // M9 fix 1206: a held size is kept beside a profile as { width } or { width, height }, a null height leaves the width alone, and anything else is dropped, never refused.
+  const keptViewports: [unknown, unknown][] = [
+    [{ width: 390, height: 844 }, { width: 390, height: 844 }],
+    [{ width: 390 }, { width: 390 }],
+    [{ width: 200, height: 3840 }, { width: 200, height: 3840 }],
+    [{ width: 390, height: null }, { width: 390 }],
+    [{ width: 390, height: 844, scale: 2 }, { width: 390, height: 844 }],
+  ];
+  for (const [viewport, kept] of keptViewports) {
+    const held = validateLayout(mutate((root) => (paneA(root)['view'] = { kind: 'browser', url: 'http://localhost:3000/', profile: 'b', viewport })));
+    assert.deepEqual((held.tabs[0]!.root as { first: { view: unknown } }).first.view, { kind: 'browser', url: 'http://localhost:3000/', profile: 'b', viewport: kept }, JSON.stringify(viewport));
+  }
+  for (const viewport of [{ width: 199 }, { width: 3841 }, { width: 390.5 }, { width: '390' }, { width: 390, height: 100 }, { height: 844 }, '390x844', null, true]) {
+    const dropped = validateLayout(mutate((root) => (paneA(root)['view'] = { kind: 'browser', url: 'http://localhost:3000/', viewport })));
+    assert.deepEqual((dropped.tabs[0]!.root as { first: { view: unknown } }).first.view, { kind: 'browser', url: 'http://localhost:3000/' }, JSON.stringify(viewport));
+  }
   // M9 fix 896: a page from the disk is kept whole with its root, refused
   // without an absolute one, and a root beside a web url is dropped.
   const localUrl = 'emerald-file://0f1e2d3c-4b5a-4968-8776-655443322110/site/page.html';

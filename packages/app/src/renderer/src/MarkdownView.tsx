@@ -2,6 +2,7 @@ import MarkdownIt from 'markdown-it';
 import type { Token } from 'markdown-it';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { MouseEvent } from 'react';
+import { linkOutOf } from '@emerald/shared';
 import { openBeside } from './actions.ts';
 import { browserViewSupported } from './daemon-model.ts';
 import { parentPath } from './files-model.ts';
@@ -136,8 +137,9 @@ export function MarkdownView({ path, text, foldOlder = false, diagramTheme = 'da
     if (host !== null) viewState(path).scrollTop = host.scrollTop;
   };
 
-  // Links go out to the browser, never inside the window; the main
-  // process turns away anything but http and https. A click on a folding
+  // Links go out to the browser, and a mailto: link to the mail app (M9
+  // fix 1209), never inside the window; the main process turns away
+  // anything else. A click on a folding
   // heading toggles its section in place; the html memo is not remade,
   // since the DOM already shows the fold and the next render from a
   // change on disk reads the set. A Ctrl+click opens one in a browser
@@ -145,7 +147,12 @@ export function MarkdownView({ path, text, foldOlder = false, diagramTheme = 'da
   // a file tab (M9 fix 863).
   const openLink = (a: HTMLAnchorElement, beside: boolean) => {
     const href = a.getAttribute('href');
-    if (href === null || !/^https?:/i.test(href)) return;
+    const out = href === null ? null : linkOutOf(href);
+    if (href === null || out === null) return;
+    if (out === 'mail') {
+      void window.emerald.files.openExternal(href).catch((err: unknown) => console.warn('[emerald] open mail link failed', err));
+      return;
+    }
     if (beside && browserViewSupported(getState().daemon)) void openBeside({ kind: 'browser', url: href }, paneId ?? null).catch((err: unknown) => console.warn('[emerald] open link beside failed', err));
     else void window.emerald.files.openExternal(href).catch((err: unknown) => console.warn('[emerald] open link failed', err));
   };

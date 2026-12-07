@@ -99,6 +99,73 @@ test('the scanner writes one line per agent file with a new count, and a second 
   assert.equal(lines.length, 2);
 });
 
+// M9 fix 1214: an old agent file (every response before the count began)
+// reads null and was read whole again at every Stop. `since` moving back
+// to 0 is a lever only, to make a second open visible as a written line;
+// in the daemon it never moves back.
+function oldAgentFixture(): { transcript: string; agentFile: string } {
+  const dir = mkTemp('emerald-agent-unchanged-');
+  const transcript = path.join(dir, 'conv-1.jsonl');
+  fs.writeFileSync(transcript, userLine + '\n');
+  const sub = path.join(dir, 'conv-1', 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  const agentFile = path.join(sub, 'agent-a1.jsonl');
+  fs.writeFileSync(agentFile, [assistant('msg_a', T + 1000, [3, 1000, 2000], 50), assistant('msg_b', T + 5000, [2, 0, 3000], 40)].join('\n') + '\n');
+  return { transcript, agentFile };
+}
+
+function scannerOn(reads: Map<string, AgentRead>, lines: AgentUsageLine[], since: () => number): AgentUsageScanner {
+  return new AgentUsageScanner({
+    known: (s, a) => reads.get(`${s}/${a}`) ?? null,
+    since,
+    write: (l) => {
+      lines.push(l);
+      reads.set(`${l.agentUsage.sessionId}/${l.agentUsage.agentId}`, { upTo: l.agentUsage.upTo, lastId: l.agentUsage.lastId, lastOutput: l.agentUsage.lastOutput, at: l.at });
+    },
+    log: quiet,
+  });
+}
+
+test('the scanner remembers a file whose read found nothing and opens it again only when its size changes (M9 fix 1214)', async () => {
+  const { transcript, agentFile } = oldAgentFixture();
+  const reads = new Map<string, AgentRead>();
+  const lines: AgentUsageLine[] = [];
+  let since = T + 3_600_000;
+  const scanner = scannerOn(reads, lines, () => since);
+  await scanner.scan('track-1', transcript, T + 10_000);
+  assert.equal(lines.length, 0, 'every response predates the count');
+  since = 0;
+  await scanner.scan('track-1', transcript, T + 11_000);
+  assert.equal(lines.length, 0, 'the size is unchanged, so the file is not opened');
+  fs.appendFileSync(agentFile, assistant('msg_c', T + 20_000, [1, 0, 3100], 30) + '\n');
+  await scanner.scan('track-1', transcript, T + 21_000);
+  assert.deepEqual(lines.map((l) => [l.agentUsage.agentId, l.agentUsage.requests]), [['a1', 3]], 'a grown file is read whole from 0');
+});
+
+test('forget drops a session\'s memory once its scans are done, and a new scanner reads an old file once (M9 fix 1214)', async () => {
+  const { transcript } = oldAgentFixture();
+  const reads = new Map<string, AgentRead>();
+  const lines: AgentUsageLine[] = [];
+  let since = T + 3_600_000;
+  const scanner = scannerOn(reads, lines, () => since);
+  await scanner.scan('track-1', transcript, T + 10_000);
+  assert.equal(lines.length, 0);
+  await scanner.forget('track-1');
+  since = 0;
+  await scanner.scan('track-1', transcript, T + 11_000);
+  assert.deepEqual(lines.map((l) => [l.agentUsage.agentId, l.agentUsage.requests]), [['a1', 2]], 'forgotten, the file is read again');
+  // A daemon restart: a new scanner, its memory empty, on a file no line covers.
+  const reads2 = new Map<string, AgentRead>();
+  const lines2: AgentUsageLine[] = [];
+  since = T + 3_600_000;
+  const restarted = scannerOn(reads2, lines2, () => since);
+  await restarted.scan('track-1', transcript, T + 12_000);
+  assert.equal(lines2.length, 0, 'read once, nothing new');
+  since = 0;
+  await restarted.scan('track-1', transcript, T + 13_000);
+  assert.equal(lines2.length, 0, 'remembered from the first read');
+});
+
 // M9 fix 1201: the one-time recount over two roots, Claude Code's own
 // projects folder first and the drop folder second.
 test('recountAgents counts each known agent once from the first root that holds it, inside [since, until), and skips the unknown and the covered (M9 fix 1201)', async () => {

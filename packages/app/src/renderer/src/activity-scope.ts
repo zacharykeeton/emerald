@@ -52,6 +52,12 @@ export function scopeWords(scope: ActivityScope, folder: string | null, folderNa
   return null;
 }
 
+// The words an Activity view's head and a pane's title say after the
+// window (M9 fix 1217): what the view counts, every scope in words.
+export function scopeHead(scope: ActivityScope, folder: string | null, folderName: (f: string) => string, tabName: string | null = null): string {
+  return scopeWords(scope, folder, folderName, tabName) ?? 'every session';
+}
+
 // The pill's cycle (M9 fix 250): all, the folder, the panes, (M9 fix
 // 261) this tab, and round; the folder step is skipped while the view
 // has no folder, the panes step while the caller cannot keep it (a pane

@@ -104,7 +104,7 @@ test('isHostRecord: a good record, then each bad field named (M9 fix 1080)', () 
     [{ ...good, destination: '' }, 'destination'],
     [{ ...good, destination: 'a b' }, 'destination'],
     [{ ...good, os: 'beos' }, 'os'],
-    [{ ...good, shell: 'cmd' }, 'shell'],
+    [{ ...good, shell: 'bash' }, 'shell'],
     [{ ...good, arch: '' }, 'arch'],
     [{ ...good, home: 3 }, 'home'],
     [{ ...good, nodeVersion: '' }, 'nodeVersion'],
@@ -117,4 +117,18 @@ test('isHostRecord: a good record, then each bad field named (M9 fix 1080)', () 
     assert.equal(hostRecordProblem(rec), field);
   }
   assert.equal(hostRecordProblem(null), 'not an object');
+  assert.equal(isHostRecord({ ...good, shell: 'cmd' }), true);
+});
+
+test('the cmd shell takes the PowerShell spellings (M9 fix 1204)', () => {
+  const ps = { ...win, nodeVersion: '24.20.0', kitVersion: '0.1.1079' };
+  const cmd = { ...ps, shell: 'cmd' as const };
+  assert.deepEqual(relayCommand(cmd), relayCommand(ps));
+  assert.equal(remoteHomeOf(cmd), remoteHomeOf(ps));
+  assert.equal(kitDirOf(cmd, '0.1.1079'), kitDirOf(ps, '0.1.1079'));
+  assert.equal(nodeDirOf(cmd, '24.20.0'), nodeDirOf(ps, '24.20.0'));
+  assert.equal(mkdirCommand(cmd, 'C:\\x'), mkdirCommand(ps, 'C:\\x'));
+  assert.equal(removeCommand(cmd, 'C:\\x'), removeCommand(ps, 'C:\\x'));
+  assert.equal(hostFolder('~\\src', cmd), hostFolder('~\\src', ps));
+  assert.equal(hostFolder('~\\src', cmd), 'C:\\Users\\zacha\\src');
 });

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { contextWords, describeState, effortFold, effortState, folderName, forkAgentIds, formatDuration, markKind, queueFold, queueList, queueState, resultText, stepFold, stepState, teamCounts } from '@emerald/shared';
 import type { EffortState, QueueState, SessionInfo, SessionState, Step, StepState, StepTurn } from '@emerald/shared';
 import { ackIfDone, sendCtrlC, sendPrompt, typeInto } from './actions.ts';
@@ -8,7 +8,7 @@ import { CHAT_MODES, CHAT_MODE_WORDS, CHAT_REREAD_MS, CHIP_SETTLE_MS, EFFORT_LEV
 import { shellWords } from './chat-model.ts';
 import { LEARNED_ALIASES, MODEL_LEARN_MS, modelToLearn } from './chat-model.ts';
 import { loadModelNames, rememberModelName } from './model-names.ts';
-import { rcOf, rcUrlOf } from './chat-model.ts';
+import { noticeRowsOf, rcOf, rcUrlOf } from './chat-model.ts';
 // M9 fix 1170, the /code-review findings card.
 import { findingPlace, findingsHead, findingsOf, fixPrompt, isReviewPrompt } from './chat-findings.ts';
 import type { Finding, FindingsReply } from './chat-findings.ts';
@@ -286,6 +286,8 @@ export function ChatView({ paneId, session, focused, shaded }: { paneId: string;
   const mode = screen === null ? null : modeOf(screen.rows);
   // M9 fix 889: remote control's pill, off the same screen read.
   const rc = screen === null ? null : rcOf(screen.rows);
+  // M9 fix 1211: the band between Claude's prompt box and its mode row, off the same screen read; none while an ask is up or once the process has ended.
+  const noticeText = screen === null || asking || session.state === 'exited' ? '' : noticeRowsOf(screen.rows).join('\n');
   const rcUrl = useMemo(() => rcUrlOf(turns), [turns]);
   const askScreen = screen !== null && screen.sentAt >= askFrom.current ? screen : null;
 
@@ -1838,6 +1840,7 @@ export function ChatView({ paneId, session, focused, shaded }: { paneId: string;
               ]}
             />
           )}
+          {noticeText !== '' && <ChatNotices text={noticeText} />}
           <div className="chat-foot">
             <button type="button" className="chat-attach" title="Attach a file" aria-label="Attach a file" disabled={asking} onClick={() => void attach()}>
               <PaperclipIcon />
@@ -1985,6 +1988,21 @@ interface Screen {
 // Since fix 922 every tab but the current one is a button that moves the
 // dialog there, and the card keeps the tab it moved to as current while the
 // dialog draws its question.
+// M9 fix 1211: the band's rows under the box, as Claude Code draws them
+// under its prompt. A memo on the joined text, so the once-a-second screen
+// read redraws nothing while the rows hold.
+const ChatNotices = memo(function ChatNotices({ text }: { text: string }) {
+  return (
+    <div className="chat-notices">
+      {text.split('\n').map((row, i) => (
+        <div key={i} className="chat-notice" data-warn={row.startsWith('⚠') ? '' : undefined}>
+          {row}
+        </div>
+      ))}
+    </div>
+  );
+});
+
 function AskCard({ session, screen, rootRef, paneId, edit, plan }: { session: SessionInfo; screen: (Screen & { sentAt: number }) | null; rootRef: React.RefObject<HTMLDivElement | null>; paneId: string; edit: PendingEdit | null; plan: PendingPlan | null }) {
   // M9 fix 717: a permission for the Edit the transcript wrote last is the
   // edit card, its file a path link like any other.

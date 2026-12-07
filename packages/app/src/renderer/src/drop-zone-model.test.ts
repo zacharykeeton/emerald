@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EDGE_BAND, paneDragKind, paneDropLight, paneDropWord, pastEdge, tabDropTarget, zoneAt, zoneToSplit } from './drop-zone-model.ts';
+import { EDGE_BAND, TAB_REORDER_BAND, paneDragKind, paneDropLight, paneDropWord, pastEdge, tabDropIn, tabDropTarget, zoneAt, zoneToSplit } from './drop-zone-model.ts';
 
 const box = { left: 100, top: 50, width: 400, height: 200 };
 
@@ -58,6 +58,32 @@ test('tabDropTarget: another tab, the +, and never the tab on show (M9 fix 651)'
   assert.equal(tabDropTarget('t2', false, null), null, 'no layout yet');
   assert.equal(tabDropTarget(null, true, null), null);
   assert.equal(tabDropTarget('t1', false, null), null);
+});
+
+test('tabDropTarget: a drag from a file tab takes the tab on show too (M9 fix 1218)', () => {
+  assert.deepEqual(tabDropTarget('t1', false, 't1', true), { tabId: 't1' });
+  assert.deepEqual(tabDropTarget('t2', false, 't1', true), { tabId: 't2' });
+  assert.deepEqual(tabDropTarget(null, true, 't1', true), { newTab: true });
+  assert.equal(tabDropTarget('t1', false, null, true), null, 'no layout yet');
+  assert.equal(tabDropTarget('t1', false, 't1', false), null, 'any other drag still skips the tab on show');
+});
+
+test('tabDropIn: the middle half of a layout tab, its quarters left to the reorder (M9 fix 1218)', () => {
+  assert.equal(TAB_REORDER_BAND, 0.25);
+  const slots = [
+    { tabId: 't1', left: 100, right: 200 },
+    { tabId: 't2', left: 200, right: 280 },
+  ];
+  assert.equal(tabDropIn(slots, 150), 't1');
+  assert.equal(tabDropIn(slots, 125), 't1', 'the quarter edge counts as the middle');
+  assert.equal(tabDropIn(slots, 175), 't1');
+  assert.equal(tabDropIn(slots, 124.9), null, 'the left quarter reorders');
+  assert.equal(tabDropIn(slots, 175.1), null, 'the right quarter reorders');
+  assert.equal(tabDropIn(slots, 240), 't2');
+  assert.equal(tabDropIn(slots, 219.9), null);
+  assert.equal(tabDropIn(slots, 99), null);
+  assert.equal(tabDropIn(slots, 300), null);
+  assert.equal(tabDropIn([{ tabId: 't3', left: 50, right: 50 }], 50), null, 'a tab with no width takes nothing');
 });
 
 test('pastEdge: the window\'s own box is in, from 0 to a pixel short of its size (M9 fix 927)', () => {

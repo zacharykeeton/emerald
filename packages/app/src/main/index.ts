@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ClipboardItem, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, powerMonitor, protocol, screen, session, shell, webContents } from 'electron';
 import type { WebContents } from 'electron';
-import { BROWSER_PARTITION, FIRST_WINDOW_ID, frontWindow, HOSTS_LEVEL, hostNameOf, isLocalPageUrl, LOCAL_PAGE_SCHEME, mergeRemoteHosts, paneShowingIn, sshConfigHosts, windowHolding, windowsOf } from '@emerald/shared';
+import { BROWSER_PARTITION, FIRST_WINDOW_ID, frontWindow, HOSTS_LEVEL, hostNameOf, isLocalPageUrl, LOCAL_PAGE_SCHEME, mailtoHandedOver, mergeRemoteHosts, paneShowingIn, sshConfigHosts, windowHolding, windowsOf } from '@emerald/shared';
 import type { HostRecord, RemoteHost, SessionInfo } from '@emerald/shared';
 import { HostClient } from './host-client.ts';
 import { cancelSetup, pruneOldKits, restartsUnasked, setupHost, setupRunning, spawnRunner } from './host-setup.ts';
@@ -1494,6 +1494,8 @@ async function readClipboardText(): Promise<string> {
 // a held clipboard gets the selection's text, which the guest's own copy
 // would put on the person's clipboard instead.
 const guestMenus = new Map<number, { selection: string; menu: GuestMenu }>();
+// M9 fix 1209: when each browser page last heard a press or a key from the person, for the mailto gate (MAILTO_PRESS_MS).
+const guestPressAt = new Map<number, number>();
 // M9 fix 1193: each window's last misspelt word under a right-click, so Add to dictionary takes only the word the menu showed.
 const windowSpells = new Map<number, string>();
 ipcMain.handle('emerald:spell-add-word', (event, word: string) => {
@@ -1537,8 +1539,7 @@ ipcMain.handle('emerald:guest-menu-act', async (event, webContentsId: number, ac
         // reaches the guest's field from the menu (the held Paste reads
         // it), where replaceMisspelling did nothing on the person's window.
         // With no such selection, today's call, so no text goes in at a
-        // bare caret. No harness page is spellchecked, so this is the
-        // install's read.
+        // bare caret. verify:browser's (c1) reads it since fix 1210.
         if (kept.selection !== '' && kept.selection === kept.menu.misspelled) await contents.insertText(step.word);
         else contents.replaceMisspelling(step.word);
         break;
@@ -1940,7 +1941,7 @@ function denyWindows(contents: WebContents, onAttempt?: (url: string) => void, s
         };
       }
     }
-    if (/^https?:/i.test(url)) void openExternal(url, log).catch((err: unknown) => log(`open ${url} failed: ${err instanceof Error ? err.message : String(err)}`));
+    if (/^https?:/i.test(url) || mailtoHandedOver(url, guestPressAt.get(contents.id), Date.now())) void openExternal(url, log).catch((err: unknown) => log(`open ${url} failed: ${err instanceof Error ? err.message : String(err)}`));
     else log(`window.open refused: ${url}`);
     return { action: 'deny' };
   });
@@ -2068,6 +2069,11 @@ app.on('web-contents-created', (_event, contents) => {
       // M9 fix 896: a page's own history.back() raises will-navigate too, from the web page it leaves, so a page from the disk already in this guest's history (exactly that URL) is let back in.
       if (isLocalPageUrl(url) && contents.navigationHistory.getAllEntries().some((entry) => entry.url === url)) return;
       e.preventDefault();
+      // M9 fix 1209: a mailto: link the person just pressed or typed into goes to the system's mail app with no error line; one a page's script opens alone falls through to the refusal, today's line.
+      if (mailtoHandedOver(url, guestPressAt.get(contents.id), Date.now())) {
+        void openExternal(url, log).catch((err: unknown) => log(`open ${url} failed: ${err instanceof Error ? err.message : String(err)}`));
+        return;
+      }
       log(`browser: navigation refused: ${url}`);
       // M9 fix 967: the pane's error line says it, from the one rule that refuses, since only main reads the guest's live history.
       const host = contents.hostWebContents;
@@ -2090,11 +2096,13 @@ app.on('web-contents-created', (_event, contents) => {
     // focuses the page's pane. Mouse moves are left out.
     contents.on('input-event', (_e, input) => {
       const kind = input.type === 'mouseDown' ? 'mouse' : input.type === 'keyDown' || input.type === 'rawKeyDown' ? 'key' : null;
-      const host = contents.hostWebContents;
-      if (kind === null || host === null || host === undefined || host.isDestroyed()) return;
+      if (kind === null) return;
       // emmer browser's own click or key (M9 fix 672) is not the person:
-      // it must not focus the page's pane or count as presence.
+      // it must not focus the page's pane or count as presence, nor does it open the person's mail app (M9 fix 1209).
       if (browserDriver.dispatching(contents)) return;
+      guestPressAt.set(contents.id, Date.now());
+      const host = contents.hostWebContents;
+      if (host === null || host === undefined || host.isDestroyed()) return;
       host.send('emerald:guest-input', { webContentsId: contents.id, kind });
     });
     // M9 fix 1178: a right-click in the page opens the window's own menu;
@@ -2107,7 +2115,10 @@ app.on('web-contents-created', (_event, contents) => {
       guestMenus.set(contents.id, { selection: params.selectionText, menu });
       host.send('emerald:guest-menu', menu);
     });
-    contents.once('destroyed', () => guestMenus.delete(contents.id));
+    contents.once('destroyed', () => {
+      guestMenus.delete(contents.id);
+      guestPressAt.delete(contents.id);
+    });
     return;
   }
   // A sign-in window (M9 fix 894) follows links on the web as a guest does; it is added to the set at did-create-window, before any navigation its page makes, and the set is read at each navigation.

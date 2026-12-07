@@ -74,7 +74,7 @@ const BLOCKS = [
   { name: 'm39', fixes: ['m39', 'fix-86', 'fix-535', 'm40', 'fix-59', 'fix-34', 'fix-158', 'm73'], needs: ['m33'] },
   { name: 'm32', fixes: ['m32', 'm40', 'fix-69', 'fix-189', 'm73', 'fix-27', 'fix-51', 'm61', 'fix-64'], needs: [] },
   { name: 'fix-75', fixes: ['fix-75', 'fix-193', 'fix-345'], needs: [] },
-  { name: 'm38', fixes: ['m38', 'fix-43', 'fix-22', 'fix-23', 'fix-24', 'fix-19', 'fix-20', 'fix-21', 'fix-57', 'fix-36', 'fix-37'], needs: ['m32'] },
+  { name: 'm38', fixes: ['m38', 'fix-43', 'fix-22', 'fix-23', 'fix-24', 'fix-19', 'fix-20', 'fix-21', 'fix-57', 'fix-1202', 'fix-1203', 'fix-36', 'fix-37'], needs: ['m32'] },
   { name: 'm43', fixes: ['m43', 'fix-88', 'm73', 'fix-91', 'fix-578', 'fix-95'], needs: [] },
   { name: 'fix-93', fixes: ['fix-93', 'fix-143', 'fix-146', 'fix-154', 'fix-221', 'fix-155', 'fix-153', 'fix-156'], needs: [] },
   { name: 'fix-204', fixes: ['fix-204', 'fix-355', 'fix-1128', 'fix-356'], needs: [] },
@@ -2690,6 +2690,43 @@ try {
     await compose('compositionend', '');
     await s.waitFor(`!document.querySelector(${JSON.stringify(`${holderSel} .composition-view.active`)})`, 'the short composition closed');
     step(`M9 fix 57: a long composition low in the pane is lifted to stay inside (${JSON.stringify({ cursorY: lifted.cursorY, rows: lifted.rows, height: lifted.height, screen: lifted.screen, transform: lifted.transform })}), a short one is not`);
+
+    // M9 fix 1202: xterm's helper box spans the screen from its own edges,
+    // so the composition view and the textarea start on the cursor's cell.
+    await compose('compositionstart', '');
+    await compose('compositionupdate', 'hello');
+    await s.waitFor(`document.querySelector(${JSON.stringify(`${holderSel} .composition-view.active`)})?.textContent === 'hello'`, 'the composition for fix 1202 shows');
+    await sleep(200);
+    const anchor1202 = await s.evalJs(
+      `(() => { const t = ${termOf}; const screen = document.querySelector(${JSON.stringify(`${holderSel} .xterm-screen`)}); const v = document.querySelector(${JSON.stringify(`${holderSel} .composition-view`)}); const ta = document.querySelector(${JSON.stringify(`${holderSel} .xterm-helper-textarea`)}); const cell = t._core._renderService.dimensions.css.cell.width; const x = Math.min(t.buffer.active.cursorX, t.cols - 1); const want = screen.getBoundingClientRect().left + x * cell; return { cursorX: x, cell, want, view: v.getBoundingClientRect().left, area: ta.getBoundingClientRect().left }; })()`,
+    );
+    expect(Math.abs(anchor1202.view - anchor1202.want) <= 0.5, `the composition view starts on the cursor's cell, got ${JSON.stringify(anchor1202)}`);
+    expect(Math.abs(anchor1202.area - anchor1202.want) <= 0.5, `the textarea the IME anchors to starts on the cursor's cell, got ${JSON.stringify(anchor1202)}`);
+    await compose('compositionend', '');
+    await s.waitFor(`!document.querySelector(${JSON.stringify(`${holderSel} .composition-view.active`)})`, 'the fix 1202 composition closed');
+    step(`M9 fix 1202: the composition view and the textarea sit on the cursor's cell (${JSON.stringify(anchor1202)})`);
+
+    // M9 fix 1203: a short composition is as wide as its text, so the rest
+    // of the cursor's row still shows beside it.
+    const row1203 = `(() => { const t = ${termOf}; const b = t.buffer.active; return { x: b.cursorX, cols: t.cols, text: b.getLine(b.baseY + b.cursorY)?.translateToString(true) ?? '' }; })()`;
+    const start1203 = await s.evalJs(row1203);
+    expect(start1203.x + 11 < start1203.cols, `room on the prompt row for the fix 1203 text, got ${JSON.stringify(start1203)}`);
+    await s.evalJs(`window.emerald.send({ type: 'pty.input', sessionId: ${JSON.stringify(holderShell.id)}, data: ${JSON.stringify('# 1203 tail' + '\x1b[D'.repeat(4))} })`);
+    await s.waitFor(`(() => { const r = ${row1203}; return r.text.includes('# 1203 tail') && r.x === ${start1203.x + 7}; })()`, 'the cursor sits before "tail" on the prompt row', 8000);
+    await compose('compositionstart', '');
+    await compose('compositionupdate', 'L');
+    await s.waitFor(`document.querySelector(${JSON.stringify(`${holderSel} .composition-view.active`)})?.textContent === 'L'`, 'the one-letter composition shows');
+    await sleep(200);
+    const narrow1203 = await s.evalJs(
+      `(() => { const t = ${termOf}; const b = t.buffer.active; const v = document.querySelector(${JSON.stringify(`${holderSel} .composition-view`)}); const r = v.getBoundingClientRect(); const cell = t._core._renderService.dimensions.css.cell.width; const text = b.getLine(b.baseY + b.cursorY)?.translateToString(true) ?? ''; return { width: r.width, cell, cursorX: b.cursorX, right: text.slice(b.cursorX, b.cursorX + 4), maxWidth: v.style.maxWidth }; })()`,
+    );
+    expect(narrow1203.right === 'tail', `the row has text right of the cursor, got ${JSON.stringify(narrow1203)}`);
+    expect(narrow1203.width > 0 && narrow1203.width <= 2 * narrow1203.cell + 0.5, `a one-letter composition is no wider than two cells, so the rest of the row shows, got ${JSON.stringify(narrow1203)}`);
+    await compose('compositionend', '');
+    await s.waitFor(`!document.querySelector(${JSON.stringify(`${holderSel} .composition-view.active`)})`, 'the one-letter composition closed');
+    await s.evalJs(`window.emerald.send({ type: 'pty.input', sessionId: ${JSON.stringify(holderShell.id)}, data: String.fromCharCode(3) })`);
+    await s.waitFor(`(() => { const r = ${row1203}; return !r.text.includes('# 1203 tail'); })()`, 'the prompt row cleared for the steps after', 8000);
+    step(`M9 fix 1203: a one-letter composition is as wide as its text and the rest of the row shows (${JSON.stringify(narrow1203)})`);
 
     // M9 fix 36: a split re-mounted the pane it split, and the new xterm
     // attached, replayed and drew no cursor until focused. The terminal is

@@ -141,6 +141,7 @@ const { block, blocksRun, partial } = blockRunner([
   { name: 'copy', fixes: ['806', '849', '882', '1047'], needs: ['notes'] },
   { name: 'trust', fixes: ['808', '847', '881'], needs: [] },
   { name: 'remote', fixes: ['889', '890', '923'], needs: [] },
+  { name: 'notices', fixes: ['1211'], needs: [] },
   { name: 'narrow', fixes: ['1147'], needs: [] },
   // Restarts the daemon; the blocks after it start their own sessions on the new one.
   { name: 'exited', fixes: ['804', '846'], needs: [] },
@@ -374,6 +375,7 @@ let trustId = null;
 let trustDir = null;
 // M9 fixes 889 and 890: the remote block's stub.
 let remoteId = null;
+let noticesId = null;
 // M9 fix 1147: the narrow block's stub.
 let narrowId = null;
 // M9 fix 1169: the plan-doc block's stub and its real Claude.
@@ -613,9 +615,13 @@ try {
     // it that ended with hooks landed reads as Claude leaving the shell, so
     // the pane is a plain shell until a hook lands at the prompt (a Stop,
     // as the ask block posts), and then it is put back on the chat face,
-    // as the footer block's backOnChat does. The stub's simId is no
-    // session id shape, so no SessionStart binds it (fix 508) and its
-    // claudeSessionId is null throughout.
+    // as the footer block's backOnChat does. The stub does bind: its simId
+    // passes isSessionId (packages/shared/src/session.ts), its SessionStart
+    // lands, and its claudeSessionId reads sim-chat-689. What drops the id
+    // is leave (packages/shared/src/state-machine.ts), fired when a typed
+    // command returns to the prompt after a hook landed; a shell with no
+    // claude process meets that whatever the id's shape, so a uuid simId
+    // would change nothing.
     const onChat1199 = async () => {
       if ((await s.evalJs(`${q(paneSel(stubPane))}.dataset.face ?? null`)) === 'chat') return;
       await post({ hook_event_name: 'Stop', stop_hook_active: false });
@@ -4035,14 +4041,29 @@ try {
       await s.key('Escape', 'Escape', 27);
       await s.waitFor(`!document.querySelector('.chat-box-menu')`, 'fix 1193: Escape closed the box menu', 3000);
     };
+    // Fix 1210: Blink marks a typed word only when an insertion ends on the
+    // word's boundary and the page has a moment before the next one, and
+    // never a value set by the setter, so the text goes in as one insert per
+    // word, each but the last ending on its space with a second after it,
+    // as a person's keys put it in (back to back, recieve was missed three
+    // runs of four); Windows' checker answers within the 2 s after.
+    const typeSpelt = async (text, caret) => {
+      await s.evalJs(`${q(boxSel)}.focus()`);
+      await setBoxText('');
+      const words = text.split(/(?<= )/);
+      for (const [i, word] of words.entries()) {
+        await s.type(word);
+        if (i < words.length - 1) await sleep(1000);
+      }
+      await sleep(2000);
+      await caretAt(caret);
+    };
     const spellMenu = async (text, caret) => {
       let labels = await boxRightClick();
       if (!labels.includes('receive')) {
-        console.log(`[verify] note: fix 1193: no suggestion on the first right-click (${JSON.stringify(labels)}); again after 2 s`);
+        console.log(`[verify] note: fix 1193: no suggestion on the first right-click (${JSON.stringify(labels)}); typed again`);
         await escBoxMenu();
-        await sleep(2000);
-        await setBoxText(text);
-        await caretAt(caret);
+        await typeSpelt(text, caret);
         labels = await boxRightClick();
       }
       return labels;
@@ -4050,19 +4071,16 @@ try {
     const mainLog1193 = path.join(emeraldHome, 'logs', 'main.log');
     await s.evalJs(`${q(boxSel)}.focus()`);
     await s.waitFor(`document.activeElement === ${q(boxSel)}`, 'fix 1193: the box holds the keyboard', 3000);
-    await setBoxText('');
-    await s.type('recieve then');
-    await sleep(1000);
-    await caretAt(12);
-    // A harness window was not spellchecked at the batch of fixes 1186 to
-    // 1201: no squiggle drew under recieve (the box's spellcheck property
-    // true) and main's params read spellcheckEnabled false with no
-    // misspelt word, as a browser page's did. So the spelling rows are an
-    // expect where a suggestion shows and a logged read where none does;
-    // the uncancelled contextmenu still reaching main and the plain menu
-    // are read either way, and the person's window is the install's read.
+    await typeSpelt('recieve then', 12);
+    // Fix 1210 found why no harness window spellchecked at the batch of
+    // fixes 1186 to 1201 (the words went in as one insert ending mid-word,
+    // which Blink never marks; typeSpelt types them as a person's keys do),
+    // so the spelling rows are an expect; the uncancelled contextmenu still
+    // reaching main is read on the same right-click. Main's params read
+    // spellcheckEnabled false on every right-click, marked word or not.
     const labels1193 = await spellMenu('recieve then', 12);
-    if (labels1193.includes('receive')) {
+    expect(labels1193.includes('receive'), `fix 1193: the box menu offers receive for recieve, got ${JSON.stringify(labels1193)}`);
+    {
       const addAt = labels1193.indexOf('Add to dictionary');
       expect(
         labels1193.indexOf('receive') < addAt && labels1193[addAt + 1] === 'Cut' && labels1193.slice(-3).join() === 'Cut,Copy,Paste',
@@ -4070,8 +4088,7 @@ try {
       );
       await s.evalJs(`[...document.querySelectorAll('.chat-box-menu .menu-item')].find((b) => b.querySelector('.menu-label').textContent === 'receive').click()`);
       await s.waitFor(`${q(boxSel)}.value === 'receive then' && ${q(boxSel)}.selectionStart === 7`, 'fix 1193: the pick replaced the misspelt word, the caret after it', 3000);
-      await setBoxText('recieve then');
-      await caretAt(12);
+      await typeSpelt('recieve then', 12);
       const labelsAdd = await spellMenu('recieve then', 12);
       expect(labelsAdd.includes('Add to dictionary'), `fix 1193: Add to dictionary on the second right-click, got ${JSON.stringify(labelsAdd)}`);
       await s.evalJs(`[...document.querySelectorAll('.chat-box-menu .menu-item')].find((b) => b.querySelector('.menu-label').textContent === 'Add to dictionary').click()`);
@@ -4082,12 +4099,9 @@ try {
         while (Date.now() < until && held() === 0) await sleep(100);
         expect(held() === 1, `fix 1193: one held dictionary line for recieve in main.log, got ${held()}`);
       }
+      // The word is taken once: the map entry went with Add to dictionary.
+      expect((await s.evalJs(`window.emerald.spell.addWord('recieve')`)) === false, 'fix 1193: Add to dictionary takes a word once, the menu that showed it gone');
       expect((await s.evalJs(`${q(boxSel)}.value`)) === 'recieve then', 'fix 1193: Add to dictionary left the box text as it was');
-    } else {
-      console.log(`[1193] no misspelling reached the box's menu in this harness (${JSON.stringify(labels1193)}, spellcheck property ${await s.evalJs(`${q(boxSel)}.spellcheck`)}); the spelling rows are the install's read`);
-      expect(JSON.stringify(labels1193) === '["Cut","Copy","Paste"]', `fix 1193: with no misspelling the menu is Cut, Copy and Paste, got ${JSON.stringify(labels1193)}`);
-      await escBoxMenu();
-      expect((await s.evalJs(`window.emerald.spell.addWord('recieve')`)) === false, 'fix 1193: Add to dictionary refuses a word no menu showed');
     }
     expect((await s.evalJs(`document.activeElement === ${q(boxSel)}`)) === true, 'fix 1193: the box kept the keyboard through the right-click and its menu');
     {
@@ -5586,6 +5600,83 @@ try {
     await waitRecord(remoteId, (r) => r.command?.state !== 'running', 'the remote stub\'s command ended at the prompt', 10000);
   });
 
+  await block('notices', async () => {
+    // M9 fix 1211: the rows Claude Code draws between its prompt box and its
+    // mode row show under the chat box. A stub of its own, rebound into the
+    // first pane as the remote block does.
+    const noticesDir = path.join(emeraldHome, 'chat-1211');
+    fs.mkdirSync(noticesDir, { recursive: true });
+    const noticesFixture = path.join(noticesDir, 'fixture.jsonl');
+    fs.writeFileSync(noticesFixture, [userLine('show the notices', 0), asstLine([{ type: 'text', text: 'Shown.' }], 1)].join('\n') + '\n');
+    const spawned1211 = await zreq(s, 'session.spawn', { kind: 'shell', cwd: noticesDir, cols: 120, rows: 30 });
+    noticesId = spawned1211.session.id;
+    const noticesPane = leaves(await getLayout(s))[0].id;
+    await bindPane(noticesPane, noticesId);
+    await s.waitFor(`!!${q(paneSel(noticesPane) + ' .term-host')}`, 'the notices stub in the first pane', 10000);
+    const post1211 = hookPoster(noticesId, { simId: 'sim-chat-1211', cwd: noticesDir, transcript: noticesFixture });
+    await startStub(post1211, noticesId, 'show the notices');
+    await s.waitFor(`!!${q(paneSel(noticesPane) + ' .pane-face-toggle')}`, 'the face button on the notices stub', 10000);
+    await toChat(noticesPane);
+    const NP = paneSel(noticesPane);
+    const shown1211 = async () => (await screen(noticesId)).rows.filter((r) => r.trim() !== '').slice(-6);
+    const rows1211 = () => s.evalJs(`[...document.querySelectorAll(${JSON.stringify(NP + ' .chat-notices .chat-notice')})].map((n) => ({ text: n.textContent, warn: n.dataset.warn !== undefined }))`);
+    const waitRows = async (want, what) => {
+      try {
+        await s.waitFor(`JSON.stringify([...document.querySelectorAll(${JSON.stringify(NP + ' .chat-notices .chat-notice')})].map((n) => ({ text: n.textContent, warn: n.dataset.warn !== undefined }))) === ${JSON.stringify(JSON.stringify(want))}`, what, 5000);
+      } catch (err) {
+        throw new Error(`${err.message}: rows ${JSON.stringify(await rows1211())}, screen ${JSON.stringify(await shown1211())}`);
+      }
+    };
+    // The colour of a probe span inside .chat-notices set to a CSS value.
+    const probe1211 = (value) => s.evalJs(`(() => { const p = document.createElement('span'); p.textContent = 'x'; p.style.color = ${JSON.stringify(value)}; document.querySelector(${JSON.stringify(NP + ' .chat-notices')}).appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; })()`);
+    const color1211 = (i) => s.evalJs(`getComputedStyle(document.querySelectorAll(${JSON.stringify(NP + ' .chat-notices .chat-notice')})[${i}]).color`);
+
+    await typeRaw(
+      noticesId,
+      `$r = [string][char]0x2500 * 40; $p = [string][char]0x276F; $w = [string][char]0x26A0; $m = ('  ' + [char]0x23F5 + [char]0x23F5 + ' auto mode on (shift+tab to cycle)'); cls; Write-Host 'done'; Write-Host $r; Write-Host $p; Write-Host $r; Write-Host ('  ' + $w + ' demo-mod: sent 10:30'); Write-Host ''; Write-Host $m; $null = [Console]::ReadKey($true); cls; Write-Host 'done'; Write-Host $r; Write-Host $p; Write-Host $r; Write-Host ('  ' + $w + ' demo-mod: sent 10:30'); Write-Host '  Plain notice'; Write-Host ''; Write-Host $m; $null = [Console]::ReadKey($true); cls; Write-Host 'done'; Write-Host $r; Write-Host $p; Write-Host $r; Write-Host ''; Write-Host $m; Read-Host | Out-Null\r`,
+    );
+    // (a) The mod's row, in the warning colour, and a same-rows read changes nothing.
+    await waitRows([{ text: '⚠ demo-mod: sent 10:30', warn: true }], 'fix 1211 (a): the mod\'s row under the chat box');
+    expect(await s.evalJs(`document.querySelector(${JSON.stringify(NP + ' .chat-notices')})?.nextElementSibling?.classList.contains('chat-foot') === true`), 'fix 1211 (a): the notices sit right before the foot');
+    {
+      const warn = await color1211(0);
+      const accent = await probe1211('var(--notice-warn)');
+      const dim = await probe1211('var(--muted)');
+      expect(warn === accent && warn !== dim, `fix 1211 (a): the ⚠ row takes --notice-warn, not --muted, got ${JSON.stringify({ warn, accent, dim })}`);
+    }
+    await s.evalJs(`(() => { const el = document.querySelector(${JSON.stringify(NP + ' .chat-notices')}); window.__notices1211 = { el, mutations: 0 }; new MutationObserver((l) => { window.__notices1211.mutations += l.length; }).observe(el, { childList: true, subtree: true, characterData: true, attributes: true }); })()`);
+    await sleep(2500);
+    {
+      const r = await s.evalJs(`({ mutations: window.__notices1211.mutations, same: window.__notices1211.el === document.querySelector(${JSON.stringify(NP + ' .chat-notices')}) && document.contains(window.__notices1211.el) })`);
+      expect(r.mutations === 0 && r.same, `fix 1211 (a): two reads with the same rows changed nothing and kept the element, got ${JSON.stringify(r)}`);
+    }
+    step('fix 1211 (a): a mod\'s row under the prompt box shows under the chat box in the warning colour, and a read with the same rows changes nothing');
+
+    // (b) A second row, plain and dim.
+    await typeRaw(noticesId, ' ');
+    await waitRows([{ text: '⚠ demo-mod: sent 10:30', warn: true }, { text: 'Plain notice', warn: false }], 'fix 1211 (b): two rows in screen order');
+    {
+      const plain = await color1211(1);
+      const dim = await probe1211('var(--muted)');
+      expect(plain === dim, `fix 1211 (b): the plain row is dim, got ${JSON.stringify({ plain, dim })}`);
+    }
+    await s.screenshot('m9-chat-fix1211-notices.png');
+    step('fix 1211 (b): two rows in the band show in order, the plain one dim');
+
+    // (c) The band clears.
+    await typeRaw(noticesId, ' ');
+    try {
+      await s.waitFor(`!document.querySelector(${JSON.stringify(NP + ' .chat-notices')})`, 'fix 1211 (c): the notices gone', 5000);
+    } catch (err) {
+      throw new Error(`${err.message}: rows ${JSON.stringify(await rows1211())}, screen ${JSON.stringify(await shown1211())}`);
+    }
+    step('fix 1211 (c): the band cleared, the rows go');
+
+    // (d) The stub's command ends at its prompt.
+    await typeRaw(noticesId, '\r');
+    await waitRecord(noticesId, (r) => r.command?.state !== 'running', 'the notices stub\'s command ended at the prompt', 10000);
+  });
+
   await block('narrow', async () => {
     // M9 fix 1147: a chat pane narrower than its foot row. A stub in the
     // left pane of a split, an empty pane beside it, the width set by the
@@ -6529,6 +6620,7 @@ try {
   if (exitedId !== null) await zreq(s, 'session.kill', { sessionId: exitedId }).catch(() => {});
   if (trustId !== null) await zreq(s, 'session.kill', { sessionId: trustId }).catch(() => {});
   if (remoteId !== null) await zreq(s, 'session.kill', { sessionId: remoteId }).catch(() => {});
+  if (noticesId !== null) await zreq(s, 'session.kill', { sessionId: noticesId }).catch(() => {});
   if (narrowId !== null) await zreq(s, 'session.kill', { sessionId: narrowId }).catch(() => {});
   if (planId !== null) await zreq(s, 'session.kill', { sessionId: planId }).catch(() => {});
   if (planRealId !== null) await zreq(s, 'session.kill', { sessionId: planRealId }).catch(() => {});

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { allPanes, browserPartition, findPane, focusPane, guestNavigationAllowed, isLocalPageUrl, paneUrl, setPaneView } from '@emerald/shared';
-import type { BrowserPaneView } from '@emerald/shared';
-import { adoptFrames, allBrowserSlots, browserSlot, dropPageState, framePageState, frameRect, LIVE_RELOAD_MS, paneOfWebContents, patchPageState, refusalLine, refusedFrame, refusedLink, rememberLocalRoot, setFrameElement, setPaneFrames, subscribeSlots, useFramePage, withPageUrl, withPageZoom, ZOOM_WRITE_MS, zoomToKeep } from './browser-layer.ts';
+import type { BrowserPaneView, BrowserViewport } from '@emerald/shared';
+import { adoptFrames, allBrowserSlots, browserSlot, dropPageState, framePageState, frameRect, LIVE_RELOAD_MS, pageBox, paneOfWebContents, patchPageState, refusalLine, refusedFrame, refusedLink, rememberLocalRoot, setFrameElement, setPaneFrames, subscribeSlots, useFramePage, withPageUrl, withPageZoom, ZOOM_WRITE_MS, zoomToKeep } from './browser-layer.ts';
 import type { WebviewLike } from './browser-layer.ts';
 import { browserZoomKept } from './daemon-model.ts';
 import { localPageFolders, normalizePath } from './files-model.ts';
@@ -43,7 +43,7 @@ export function BrowserLayer() {
   const panes =
     layout === null
       ? []
-      : allPanes(layout).flatMap((p) => (p.view?.kind === 'browser' && p.view.url !== '' ? [{ id: p.id, url: p.view.url, profile: p.view.profile, root: p.view.root, zoom: p.view.zoom }] : []));
+      : allPanes(layout).flatMap((p) => (p.view?.kind === 'browser' && p.view.url !== '' ? [{ id: p.id, url: p.view.url, profile: p.view.profile, root: p.view.root, zoom: p.view.zoom, viewport: p.view.viewport }] : []));
   // M9 fix 896: each page from the disk's folder, for Back onto it once
   // its record has linked out to the web and dropped the root.
   if (layout !== null) for (const p of allPanes(layout)) if (p.view?.kind === 'browser') rememberLocalRoot(p.view);
@@ -65,6 +65,8 @@ export function BrowserLayer() {
   const profileOf = new Map(panes.map((p) => [p.id, p.profile]));
   const rootOf = new Map(panes.map((p) => [p.id, p.root]));
   const zoomOf = new Map(panes.map((p) => [p.id, p.zoom]));
+  // M9 fix 1206: each page's held size, read by place and by the frame's data-held.
+  const viewportOf = new Map(panes.map((p) => [p.id, p.viewport]));
   const frameKey = [...frames].map(([p, f]) => `${p}=${f}`).join(',');
 
   useLayoutEffect(() => {
@@ -90,6 +92,33 @@ export function BrowserLayer() {
       el.style.top = `${r.top}px`;
       el.style.width = `${r.width}px`;
       el.style.height = `${r.height}px`;
+      // M9 fix 1206: the host inside the frame's scroll box, the frame's
+      // whole box at Fit, else the held size centred at the top. A
+      // scrollbar the held size brings takes room off the box, so the box
+      // is read once more after the first write and the page placed again
+      // in what is left; both passes are synchronous, never on a frame.
+      const scroll = el.firstElementChild as HTMLElement | null;
+      const page = scroll?.firstElementChild as HTMLElement | null | undefined;
+      if (scroll === null || page === null || page === undefined) continue;
+      const viewport = viewportOf.get(paneId!);
+      const box = pageBox(viewport, { width: r.width, height: r.height });
+      if (box === null) {
+        for (const side of ['left', 'top', 'width', 'height', 'right', 'bottom'] as const) if (page.style[side] !== '') page.style[side] = '';
+        if (scroll.scrollLeft !== 0) scroll.scrollLeft = 0;
+        if (scroll.scrollTop !== 0) scroll.scrollTop = 0;
+        continue;
+      }
+      const write = (b: { left: number; top: number; width: number; height: number }) => {
+        page.style.right = 'auto';
+        page.style.bottom = 'auto';
+        page.style.left = `${b.left}px`;
+        page.style.top = `${b.top}px`;
+        page.style.width = `${b.width}px`;
+        page.style.height = `${b.height}px`;
+      };
+      write(box);
+      const room = { width: scroll.clientWidth, height: scroll.clientHeight };
+      if (room.width !== r.width || room.height !== r.height) write(pageBox(viewport, room)!);
     }
   };
   const placeRef = useRef(place);
@@ -160,7 +189,7 @@ export function BrowserLayer() {
         const paneId = paneOf.get(frameId)!;
         // M9 fix 1162: the zone and the words a drop here would take.
         const drop = paneDropLight(sessionDrag, paneId, false);
-        return <Frame key={frameId} frameId={frameId} paneId={paneId} url={urlOf.get(paneId) ?? ''} root={rootOf.get(paneId)} profile={profileOf.get(paneId)} zoom={zoomOf.get(paneId)} dropZone={drop?.zone ?? null} dropWord={drop?.word ?? null} />;
+        return <Frame key={frameId} frameId={frameId} paneId={paneId} url={urlOf.get(paneId) ?? ''} root={rootOf.get(paneId)} profile={profileOf.get(paneId)} zoom={zoomOf.get(paneId)} viewport={viewportOf.get(paneId)} dropZone={drop?.zone ?? null} dropWord={drop?.word ?? null} />;
       })}
       {guestMenu !== null && (
         <Menu
@@ -200,6 +229,9 @@ interface FrameProps {
   // M9 fix 986: the page's own zoom kept on the record, put back at the
   // page's first dom-ready.
   zoom: number | undefined;
+  // M9 fix 1206: the page's held size, marked on the frame as data-held;
+  // the layer's place writes the box.
+  viewport: BrowserViewport | undefined;
   dropZone: string | null;
   // M9 fix 1162: what a drop on the lit part does, drawn over the page.
   dropWord: string | null;
@@ -210,7 +242,7 @@ interface FrameProps {
 // never reloads it, as a React-managed src would. The main process holds
 // the element to its partition and strips node and a preload from it
 // (browser-guard.ts); a page's new window goes to the system browser.
-function Frame({ frameId, paneId, url, root, profile, zoom, dropZone, dropWord }: FrameProps) {
+function Frame({ frameId, paneId, url, root, profile, zoom, viewport, dropZone, dropWord }: FrameProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<WebviewLike | null>(null);
   const profileRef = useRef(profile);
@@ -421,10 +453,15 @@ function Frame({ frameId, paneId, url, root, profile, zoom, dropZone, dropWord }
   }, [frameId]);
 
   return (
-    <div className="browser-frame" data-browser-pane={paneId} data-frame-id={frameId}>
-      {/* The webview is appended here by hand; React keeps no children
-          in this box, so it never reorders around the page. */}
-      <div className="browser-host" ref={hostRef} />
+    <div className="browser-frame" data-browser-pane={paneId} data-frame-id={frameId} data-held={viewport === undefined ? undefined : ''}>
+      {/* M9 fix 1206: the scroll box is drawn on every frame, held or not,
+          never conditionally, since the webview inside the host must never
+          be re-parented after its mount. */}
+      <div className="browser-scroll">
+        {/* The webview is appended here by hand; React keeps no children
+            in this box, so it never reorders around the page. */}
+        <div className="browser-host" ref={hostRef} />
+      </div>
       {error !== null && <div className="browser-error">{error}</div>}
       {dropZone !== null && <div className="drop-overlay" data-drop-zone={dropZone} data-drop-word={dropWord ?? undefined} />}
     </div>

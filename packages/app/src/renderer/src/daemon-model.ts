@@ -286,6 +286,13 @@ export function browserZoomKept(daemon: DaemonInfo | null): boolean {
   return daemon !== null && daemonLevel(daemon) >= BROWSER_ZOOM_LEVEL;
 }
 
+// The level at which the daemon keeps a browser view's viewport (M9 fix 1206); an older daemon's validator drops the field, so a pane on one offers no size chip.
+export const BROWSER_VIEWPORT_LEVEL = 86;
+
+export function browserViewportKept(daemon: DaemonInfo | null): boolean {
+  return daemon !== null && daemonLevel(daemon) >= BROWSER_VIEWPORT_LEVEL;
+}
+
 // The level at which the daemon holds windows on the layout and answers window.open, window.close and window.front (M9 fix 865); an older one offers no New window and no Move to new window.
 export const WINDOWS_LEVEL = 73;
 

@@ -1,9 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { GitProjectCounts } from '../../preload/api.ts';
-import { activityStart, agentsText, asOfText, formerText, historyDay, historyText, monthName, projectStart, releasesOf, releasesSince, spanNoteText, spanText, spanTitle, tokensText, usdText, yieldText } from './stats-model.ts';
+import { activityStart, agentsText, asOfText, folderPathParts, formerText, historyDay, historyText, monthName, projectStart, releasesOf, releasesSince, spanNoteText, spanText, spanTitle, tokensText, usdText, yieldText } from './stats-model.ts';
 
 const counts = (over: Partial<GitProjectCounts>): GitProjectCounts => ({ root: 'C:\\code\\x', branch: 'main', commits: 10, firstCommitAt: null, tags: 0, bumps: 0, bumpsFile: null, ...over });
+
+test('folderPathParts cuts before the last segment (M9 fix 1216)', () => {
+  const win = { rest: 'C:\\Users\\Z\\code\\', last: 'emerald' };
+  const mac = { rest: '/Users/z/code/', last: 'emerald' };
+  assert.deepEqual(folderPathParts('C:\\Users\\Z\\code\\emerald'), win);
+  assert.deepEqual(folderPathParts('/Users/z/code/emerald'), mac);
+  assert.deepEqual(folderPathParts('C:\\Users\\Z\\code\\emerald\\'), win);
+  assert.deepEqual(folderPathParts('/Users/z/code/emerald/'), mac);
+  assert.deepEqual(folderPathParts('C:\\'), { rest: '', last: 'C:\\' });
+  assert.deepEqual(folderPathParts('/'), { rest: '', last: '/' });
+  assert.deepEqual(folderPathParts('\\\\server\\share\\proj'), { rest: '\\\\server\\share\\', last: 'proj' });
+  assert.deepEqual(folderPathParts('emerald'), { rest: '', last: 'emerald' });
+});
 
 test('releasesOf counts the tags on the default branch, else the version bumps, and says which (M9 fix 837)', () => {
   assert.deepEqual(releasesOf(counts({ tags: 3, bumps: 26, bumpsFile: 'packages/app/package.json' })), { count: 3, note: 'tags on main' });

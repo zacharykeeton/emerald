@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RING_PX, adoptFrames, frameRect, refusalLine, refusedFrame, toolbarShown, withPageUrl, withPageZoom, withToolbar, zoomToKeep } from './browser-layer.ts';
+import { viewportFits } from '@emerald/shared';
+import { RING_PX, VIEWPORT_PRESETS, adoptFrames, frameRect, pageBox, sameViewport, typedViewport, viewportLabel, viewportTitle, refusalLine, refusedFrame, toolbarShown, withPageUrl, withPageZoom, withToolbar, zoomToKeep } from './browser-layer.ts';
 
 // M9 fix 669: which frame a browser pane gets across a layout change, and
 // where a frame sits over its slot.
@@ -114,6 +115,42 @@ test("the page's own zoom is kept when it differs from the window's and is not 0
   assert.deepEqual(cleared, v);
   assert.equal('zoom' in cleared, false);
   assert.deepEqual(withPageUrl({ kind: 'browser', url: 'http://a/', zoom: 3 }, 'http://b/'), { kind: 'browser', url: 'http://b/', zoom: 3 });
+});
+
+test('a held page sits centred at the top of its scroll box, never left of 0, a width alone taking the room\'s height (M9 fix 1206)', () => {
+  assert.equal(pageBox(undefined, { width: 1000, height: 600 }), null);
+  assert.deepEqual(pageBox({ width: 390, height: 844 }, { width: 1000, height: 600 }), { left: 305, top: 0, width: 390, height: 844 });
+  assert.deepEqual(pageBox({ width: 390 }, { width: 300, height: 600 }), { left: 0, top: 0, width: 390, height: 600 });
+  assert.equal(pageBox({ width: 391 }, { width: 1000, height: 600 })!.left, 305);
+  assert.deepEqual(withPageUrl({ kind: 'browser', url: 'http://a/', viewport: { width: 390, height: 844 } }, 'http://b/'), { kind: 'browser', url: 'http://b/', viewport: { width: 390, height: 844 } });
+});
+
+test("the size chip's text, title, presets and typed pair (M9 fix 1207)", () => {
+  assert.equal(viewportLabel(undefined), 'Fit');
+  assert.equal(viewportLabel({ width: 390, height: 844 }), '390 × 844');
+  assert.equal(viewportLabel({ width: 390 }), '390 × fill');
+  assert.equal(viewportTitle(undefined), "The page's size: the pane's own");
+  assert.equal(viewportTitle({ width: 390, height: 844 }), "The page's size: 390 by 844 CSS pixels, apart from the pane");
+  assert.equal(viewportTitle({ width: 390 }), "The page's size: 390 CSS pixels wide, the pane's height");
+  assert.deepEqual(
+    VIEWPORT_PRESETS.map((p) => p.label),
+    ['Fit to the pane', 'Phone 390 × 844', 'Tablet 820 × 1180', 'Laptop 1280 × 800'],
+  );
+  assert.deepEqual(
+    VIEWPORT_PRESETS.map((p) => p.size),
+    [undefined, { width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1280, height: 800 }],
+  );
+  for (const p of VIEWPORT_PRESETS) if (p.size !== undefined) assert.equal(viewportFits(p.size), true, p.label);
+  assert.deepEqual(typedViewport('390', ''), { width: 390 });
+  assert.deepEqual(typedViewport(' 390 ', '844'), { width: 390, height: 844 });
+  assert.equal(typedViewport('199', ''), 'width');
+  assert.equal(typedViewport('', ''), 'width');
+  assert.equal(typedViewport('390', '100'), 'height');
+  assert.equal(typedViewport('390', 'fill'), 'height');
+  assert.deepEqual(typedViewport('3840', '3840'), { width: 3840, height: 3840 });
+  assert.equal(sameViewport(undefined, undefined), true);
+  assert.equal(sameViewport({ width: 390 }, { width: 390, height: 844 }), false);
+  assert.equal(sameViewport({ width: 390, height: 844 }, { width: 390, height: 844 }), true);
 });
 
 test('a navigation keeps the root for a page from the disk and drops it for a web page (M9 fix 896)', () => {

@@ -2146,22 +2146,26 @@ img.sidebar-group-icon {
 }
 
 /* Text an IME is still composing (Windows voice typing, Win+H) has not
-   reached the PTY, so the progr
-/* Text an IME is still composing (Windows voice typing, Win+H) has not
    reached the PTY, so the program cannot lay it out; xterm shows it in a
    div at the cursor that its stock stylesheet keeps on one line, black on
    white, and nothing clipped, so a long sentence ran over the pane beside
    it (M9 fix 21). The host clips whatever xterm draws; the view wraps at
    the pane's edge (continuation lines start under the cursor's column) in
    the theme's colours. xterm sets the view's height inline to one cell on
-   every update, which only an important rule can lift. The view's right
-   edge needs a containing block as wide as the terminal, and xterm's
-   helper box has no width of its own, so it spans the content box (the
-   4px is the .xterm padding above) without catching the pointer, which
-   would take clicks from the screen under it. */
+   every update, which only an important rule can lift. xterm 6 puts its
+   helper box inside .xterm-screen, which is the box's containing block, so
+   the box spans the screen from its own edges (left and right 0); the
+   .xterm padding is already outside the screen, and the 4px inset this
+   rule once had put the composition view and the textarea half a cell
+   right of the cursor (M9 fix 1202). The box does not catch the pointer,
+   which would take clicks from the screen under it. The view is as wide as
+   its text, so the rest of the cursor's row still shows beside a short
+   composition, and its max-width, the room from its left to the screen's
+   right edge, is set inline by liftComposition in Pane.tsx, since xterm
+   writes left inline on every update (M9 fix 1203). */
 .term-host .xterm-helpers {
-  left: 4px;
-  right: 4px;
+  left: 0;
+  right: 0;
   pointer-events: none;
 }
 
@@ -2171,7 +2175,7 @@ img.sidebar-group-icon {
 
 .term-host .composition-view {
   white-space: pre-wrap;
-  right: 0;
+  width: max-content;
   height: auto !important;
   background: var(--bg);
   color: var(--fg);
@@ -12252,7 +12256,8 @@ button.files-root {
    stay. */
 @container browser-view (width < 260px) {
   .browser-forward,
-  .browser-devtools {
+  .browser-devtools,
+  .browser-size {
     display: none;
   }
 }
@@ -16451,4 +16456,157 @@ div.rail-context-head-row:hover {
 .stats-former {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* M9 fix 1216: the Stats panel names its folder in full, the rest dim and
+   the last segment strong, wrapping at rail width (a path has no spaces,
+   so anywhere), so a screenshot carries which folder it counts. */
+.stats-folder {
+  margin-bottom: 8px;
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.stats-folder-name {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* M9 fix 1217: the scope after the activity tab's title; the title gives
+   up its flex so the words sit beside it, and both shrink together. */
+.activity-view-title {
+  flex: 0 1 auto;
+}
+.activity-view-scope {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/* M9 fix 1211: the rows Claude Code draws between its prompt box and its
+   mode row (a mod's pinned status, the engine's own notices), dim under
+   the box. A row that starts with ⚠ takes the warning amber: --working
+   under the Classic skin, --blocked (the needs-input gold) under the
+   Emerald one, where --working is green; the light blocks carry both. */
+.chat-notices {
+  --notice-warn: var(--working);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted);
+}
+
+:root[data-skin="emerald"] .chat-notices {
+  --notice-warn: var(--blocked);
+}
+
+.chat-notice {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-notice[data-warn] {
+  color: var(--notice-warn);
+}
+
+/* M9 fix 1218: a file tab slid over the middle half of a layout tab, lit as fix 651 lights a tab under a pane drag, since the release puts the file there as a pane. tab-drag.ts sets data-drop="in" in place of the insertion line, so the two never show together. */
+.tab-panes[data-drop="in"] {
+  background: var(--drop-fill);
+  box-shadow: inset 0 0 0 2px var(--path);
+  color: var(--fg);
+}
+
+/* M9 fix 1219: a file tab's header picks the file up; its buttons and its path's text keep their own pointer. */
+.file-header[data-draggable] {
+  cursor: grab;
+}
+.file-header[data-draggable] :is(button, .file-path-folder, .file-path-name, .file-view-switch) {
+  cursor: auto;
+}
+
+/* M9 fix 1206: a browser page held at a size of its own sits in a scroll box inside its frame: centred, top aligned, on the window's own ground with a hairline at its edge, the pane's slot scrolling over it when the pane is the smaller. */
+.browser-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.browser-frame[data-held] .browser-scroll {
+  overflow: auto;
+  background: var(--bg);
+}
+
+.browser-frame[data-held] .browser-host {
+  outline: 1px solid var(--line-strong);
+}
+
+/* M9 fix 1207: the browser toolbar's size chip and its card. */
+.browser-size {
+  flex: none;
+  margin: 0 2px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.browser-size[data-held] {
+  border-color: var(--focus);
+  color: var(--focus);
+}
+
+.browser-size-card {
+  position: fixed;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 2px 0;
+  font-size: 12px;
+  background: var(--title-bg);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 4px 12px var(--shadow-ink);
+}
+
+.browser-size-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 4px;
+  color: var(--muted);
+}
+
+.browser-size-field {
+  width: 6ch;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line-strong);
+  padding: 3px 6px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  outline: none;
+}
+
+.browser-size-field:focus {
+  border-color: var(--focus);
+}
+
+.browser-size-field[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.browser-size-error {
+  max-width: 220px;
+  padding: 2px 12px 6px;
+  color: var(--error);
 }

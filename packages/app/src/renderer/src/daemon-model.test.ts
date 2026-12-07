@@ -4,6 +4,7 @@ import type { SessionInfo, ShellOption } from '@emerald/shared';
 import { BROWSER_TOOLBAR_LEVEL, BROWSER_VIEW_LEVEL, CRASHED_TEXT, LEGACY_TAB_ID, TABS_LEVEL, USAGE_FLAG_LEVEL, VIEWS_LEVEL, browserToolbarSupported, browserViewSupported, crashedTitle, daemonLevel, daemonOutdated, layoutForWire, normalizeLayout, normalizeSession, otherHomeText, installedShells, otherShells, outdatedText, tabsSupported, usageFlagSupported, viewsSupported } from './daemon-model.ts';
 import { CONTEXT_LEVEL, STATS_LEVEL, contextSupported, statsSupported } from './daemon-model.ts';
 import { BROWSER_ZOOM_LEVEL, browserZoomKept } from './daemon-model.ts';
+import { BROWSER_VIEWPORT_LEVEL, browserViewportKept } from './daemon-model.ts';
 
 test('a daemon with no feature level is level 1 and counts as outdated against 2', () => {
   const old = { pid: 7, version: '0.1.0', featureLevel: null, otherHome: null };
@@ -162,6 +163,14 @@ test("a browser page's zoom is kept on the record from level 77 on (M9 fix 986)"
   assert.equal(browserZoomKept(older), false);
   assert.equal(browserZoomKept({ ...older, featureLevel: 77 }), true);
   assert.equal(browserZoomKept(null), false);
+});
+
+test("a browser page's held size is kept on the record from level 86 on (M9 fix 1206)", () => {
+  const older = { pid: 7, version: '0.1.0', featureLevel: 85, otherHome: null };
+  assert.equal(BROWSER_VIEWPORT_LEVEL, 86);
+  assert.equal(browserViewportKept(older), false);
+  assert.equal(browserViewportKept({ ...older, featureLevel: 86 }), true);
+  assert.equal(browserViewportKept(null), false);
 });
 
 test('the installed shells are all the reported ones, on a daemon at level 61 alone (M9 fix 647)', () => {

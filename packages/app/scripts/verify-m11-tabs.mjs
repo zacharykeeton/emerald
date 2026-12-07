@@ -835,6 +835,169 @@ try {
   await s.waitFor(`document.querySelector('.tab.tab-panes[data-current]')?.dataset.tabId === ${JSON.stringify(secondTabId)}`, 'the second tab on show again');
   step('fix 182: tabs drag along the strip, a file tab between layout tabs, the + last, the order kept across a reload and walked by the keys');
 
+  // M9 fix 1218: a file tab slid onto the middle half of a layout tab (the
+  // one on show included) moves into it as a pane at its far right, its
+  // outer quarters still reordering; carried below the strip and dropped
+  // on a layout tab, the same. Either way the file tab closes and the
+  // window stays where it was. Starts where fix 182 leaves the window: the
+  // strip [firstKey, secondKey], no file tab, the second tab on show.
+  const t1218 = await getTabs(s);
+  const count1218 = (l, id) => {
+    const n = (x) => (x.kind === 'pane' ? 1 : n(x.first) + n(x.second));
+    return n(l.tabs.find((t) => t.id === id).root);
+  };
+  const focus1218 = t1218.tabs.find((t) => t.id === secondTabId).focusedPaneId;
+  // The leaf the tab's focus is on, which is where dropAtRight put the file.
+  const focusedLeaf1218 = (l, id) => {
+    const tab = l.tabs.find((t) => t.id === id);
+    return leaves(tab).find((p) => p.id === tab.focusedPaneId);
+  };
+  const samePath1218 = (a, b) => typeof a === 'string' && a.toLowerCase().replace(/\//g, '\\') === b.toLowerCase().replace(/\//g, '\\');
+  const fileTabs1218 = () => s.evalJs(`document.querySelectorAll('.tab-file').length`);
+  const pt1218 = (x, y) => ({ x: Math.round(x), y: Math.round(y) });
+  const hideLanded1218 = async (tabId, paneId, before) => {
+    await s.evalJs(`document.querySelector('[data-pane-id=' + ${JSON.stringify(JSON.stringify(paneId))} + '] .pane-hide').click()`);
+    await s.waitFor(`(async () => { const l = (await window.emerald.request('layout.get', {})).layout; const n = (x) => (x.kind === 'pane' ? 1 : n(x.first) + n(x.second)); return n(l.tabs.find((t) => t.id === ${JSON.stringify(tabId)}).root) === ${before}; })()`, 'the landed pane hidden, the tab back to its count');
+  };
+  expect(t1218.currentTabId === secondTabId && (await fileTabs1218()) === 0, 'fix 1218 starts on the second tab with no file tab');
+
+  // Step 1: hello.json, a preview in front, slid onto the first layout tab.
+  await clickRow(s, hello);
+  await s.waitFor(`document.querySelector('.tab-strip').dataset.activeTab === ${JSON.stringify(hello)}`, 'hello.json in front');
+  expect(JSON.stringify(await previews(s)) === JSON.stringify([hello]), `hello.json is the preview tab: ${JSON.stringify(await previews(s))}`);
+  let hb1218 = await boxOf(keySel(hello));
+  let fb = await boxOf(keySel(firstKey));
+  await s.mouse('mousePressed', Math.round(hb1218.cx), Math.round(hb1218.cy));
+  await move(pt1218(hb1218.cx - 8, hb1218.cy));
+  await move(pt1218(fb.x + fb.width * 0.5, fb.cy));
+  expect((await s.evalJs(`document.querySelector(${JSON.stringify(keySel(firstKey))}).dataset.drop`)) === 'in', 'the first tab lit as a drop-in at its middle');
+  expect((await s.evalJs(`document.querySelectorAll('.tab[data-drop]').length`)) === 1, 'one mark on the strip');
+  expect((await s.evalJs(`getComputedStyle(document.querySelector(${JSON.stringify(keySel(firstKey))})).boxShadow`)) !== 'none', 'the drop-in draws its ring');
+  await move(pt1218(fb.x + fb.width * 0.2, fb.cy));
+  expect((await s.evalJs(`document.querySelector(${JSON.stringify(keySel(firstKey))}).dataset.drop`)) === 'before' && (await s.evalJs(`document.querySelectorAll('.tab[data-drop="in"]').length`)) === 0, 'the left quarter draws the insertion line before the first tab');
+  await move(pt1218(fb.x + fb.width * 0.8, fb.cy));
+  expect((await s.evalJs(`document.querySelector(${JSON.stringify(keySel(secondKey))}).dataset.drop`)) === 'before' && (await s.evalJs(`document.querySelector(${JSON.stringify(keySel(firstKey))}).dataset.drop ?? null`)) === null, 'the right quarter draws the line before the second tab');
+  await move(pt1218(fb.x + fb.width * 0.5, fb.cy));
+  expect((await s.evalJs(`document.querySelector(${JSON.stringify(keySel(firstKey))}).dataset.drop`)) === 'in' && (await s.evalJs(`document.querySelectorAll('.tab[data-drop]').length`)) === 1, 'back at the middle, the drop-in alone');
+  await s.mouse('mouseReleased', Math.round(fb.x + fb.width * 0.5), Math.round(fb.cy));
+  await s.waitFor(`document.querySelectorAll('.tab-file').length === 0`, 'the file tab closed on the drop-in');
+  let l1218 = await getTabs(s);
+  expect(count1218(l1218, firstTabId) === count1218(t1218, firstTabId) + 1, `the first tab gained a pane (${count1218(l1218, firstTabId)} from ${count1218(t1218, firstTabId)})`);
+  let landed1218 = focusedLeaf1218(l1218, firstTabId);
+  expect(landed1218.view?.kind === 'file' && samePath1218(landed1218.view.path, hello), `the first tab's focused pane holds hello.json, got ${JSON.stringify(landed1218.view)}`);
+  if (landed1218.view.path !== hello) console.log(`[verify] fix 1218: the pane's path differs from the row's in case or separators only: ${landed1218.view.path}`);
+  expect(l1218.currentTabId === secondTabId, 'the window stays on the second tab');
+  expect((await activeTab(s)) === 'panes', 'the hello tab was in front and alone, so the panes come forward');
+  expect((await keys()).join() === [firstKey, secondKey].join(), `nothing reordered: ${await keys()}`);
+  expect((await s.evalJs(`document.querySelectorAll('.tab[data-drop], .tab[data-dragging], .drag-ghost').length`)) === 0 && !(await s.evalJs(`document.body.classList.contains('dragging-tab')`)), 'the drag ended clean');
+  await hideLanded1218(firstTabId, landed1218.id, count1218(t1218, firstTabId));
+  step('M9 fix 1218: a file tab slid onto another layout tab\'s middle half lights it as a drop, its quarters drawing the insertion line, and the release moves the file there as a pane, the tab closed and the window on the second tab');
+
+  // Step 2: index.ts, dirty and not in front, slid onto the tab on show.
+  if (!(await s.evalJs(`!!document.querySelector(${JSON.stringify(rowSel(index))})`))) {
+    await clickRow(s, path.join(seed, 'src'));
+    await s.waitFor(`!!document.querySelector(${JSON.stringify(rowSel(index))})`, 'src expanded');
+  }
+  await openRow(s, index);
+  await s.waitFor(`document.querySelector('.tab-strip').dataset.activeTab === ${JSON.stringify(index)}`, 'index.ts in front');
+  await s.waitFor(`!!document.querySelector('.file-view:not([data-place="pane"]) .file-editor')?.emeraldEditor?.getModel()`, "index.ts's editor");
+  await s.evalJs(`document.querySelector('.file-view:not([data-place="pane"]) .file-editor').emeraldEditor.trigger('verify', 'type', { text: 'zzz' })`);
+  await s.waitFor(`!!document.querySelector('.tab-file[data-dirty]')`, 'index.ts dirty');
+  await s.evalJs(`document.querySelector('.tab.tab-panes[data-tab-id=${JSON.stringify(secondTabId)}]').click()`);
+  await s.waitFor(`document.querySelector('.tab-strip').dataset.activeTab === 'panes'`, 'the panes in front, index.ts behind');
+  expect(await s.evalJs(`document.querySelector(${JSON.stringify(keySel(index))})?.dataset.dirty !== undefined`), 'index.ts still dirty, not in front');
+  const ib1218 = await boxOf(keySel(index));
+  let sb = await boxOf(keySel(secondKey));
+  await s.mouse('mousePressed', Math.round(ib1218.cx), Math.round(ib1218.cy));
+  await move(pt1218(ib1218.cx - 8, ib1218.cy));
+  await move(pt1218(sb.x + sb.width * 0.5, sb.cy));
+  expect((await s.evalJs(`document.querySelector(${JSON.stringify(keySel(secondKey))}).dataset.drop`)) === 'in', 'the tab on show lit as a drop-in');
+  await s.mouse('mouseReleased', Math.round(sb.x + sb.width * 0.5), Math.round(sb.cy));
+  await s.waitFor(`document.querySelectorAll('.tab-file').length === 0`, 'the dirty tab closed on the move');
+  await s.waitFor(`(async () => { const l = (await window.emerald.request('layout.get', {})).layout; const n = (x) => (x.kind === 'pane' ? 1 : n(x.first) + n(x.second)); return n(l.tabs.find((t) => t.id === ${JSON.stringify(secondTabId)}).root) === ${count1218(t1218, secondTabId) + 1}; })()`, 'the second tab gained a pane');
+  l1218 = await getTabs(s);
+  const pid1218 = l1218.tabs.find((t) => t.id === secondTabId).focusedPaneId;
+  const paneFile1218 = `document.querySelector('[data-pane-id=' + ${JSON.stringify(JSON.stringify(pid1218))} + '] .file-view')`;
+  await s.waitFor(`${paneFile1218}?.dataset.dirty === 'true'`, 'the pane shows the file dirty');
+  const value1218 = await s.evalJs(`${paneFile1218}.querySelector('.file-editor').emeraldEditor.getValue()`);
+  expect(value1218.includes('zzz'), `the unsaved edit went with the file: ${JSON.stringify(value1218.slice(0, 60))}`);
+  await s.evalJs(`${paneFile1218}.querySelector('.file-editor').emeraldEditor.trigger('verify', 'undo', null)`);
+  await s.waitFor(`${paneFile1218}?.dataset.dirty === undefined`, 'the undo stack went too: one undo is clean');
+  expect(!fs.readFileSync(index, 'utf8').includes('zzz'), 'nothing reached the disk');
+  expect(l1218.currentTabId === secondTabId && (await activeTab(s)) === 'panes', 'still the second tab, the panes in front');
+  await hideLanded1218(secondTabId, pid1218, count1218(t1218, secondTabId));
+  if (!(await s.evalJs(focusedPaneIs(focus1218)))) {
+    const ft1218 = await s.evalJs(`(() => { const r = document.querySelector('[data-pane-id=' + ${JSON.stringify(JSON.stringify(focus1218))} + '] .pane-title').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await s.mouse('mousePressed', Math.round(ft1218.x), Math.round(ft1218.y));
+    await s.mouse('mouseReleased', Math.round(ft1218.x), Math.round(ft1218.y));
+    await s.waitFor(focusedPaneIs(focus1218), 'the second tab focused back on its own pane');
+  }
+  step('M9 fix 1218: a dirty file tab not in front, slid onto the tab on show, lands there as a pane with its unsaved edits and its undo, the tab closed');
+
+  // Step 3: hello.json carried below the strip and back up onto a layout tab.
+  await s.waitFor(`!!document.querySelector(${JSON.stringify(rowSel(hello))})`, 'the rail on the seed again');
+  await openRow(s, hello);
+  await s.waitFor(`document.querySelector('.tab-strip').dataset.activeTab === ${JSON.stringify(hello)}`, 'hello.json open');
+  await s.evalJs(`document.querySelector('.tab.tab-panes[data-tab-id=${JSON.stringify(secondTabId)}]').click()`);
+  await s.waitFor(`document.querySelector('.tab-strip').dataset.activeTab === 'panes'`, 'the panes in front, hello behind');
+  hb1218 = await boxOf(keySel(hello));
+  sb = await boxOf(keySel(secondKey));
+  fb = await boxOf(keySel(firstKey));
+  const stripBottom1218 = await s.evalJs(`document.querySelector('.tab-strip-scroll').getBoundingClientRect().bottom`);
+  await s.mouse('mousePressed', Math.round(hb1218.cx), Math.round(hb1218.cy));
+  await move(pt1218(hb1218.cx - 8, hb1218.cy));
+  await move(pt1218(hb1218.cx, stripBottom1218 + 40));
+  expect(await s.evalJs(`document.body.classList.contains('dragging-session') && !document.body.classList.contains('dragging-tab')`), 'below the strip the reorder hands over to the pane drag');
+  await move(pt1218(sb.cx, sb.cy));
+  expect((await s.evalJs(`[...document.querySelectorAll('[data-pane-drop]')].map((e) => e.dataset.tabId ?? e.className).join()`)) === secondTabId, `the tab on show lit for a file tab's pane drag: ${await s.evalJs(`[...document.querySelectorAll('[data-pane-drop]')].map((e) => e.dataset.tabId ?? e.className).join()`)}`);
+  await move(pt1218(fb.cx, fb.cy));
+  expect((await s.evalJs(`[...document.querySelectorAll('[data-pane-drop]')].map((e) => e.dataset.tabId ?? e.className).join()`)) === firstTabId, 'the first tab lit alone');
+  expect((await s.evalJs(`document.querySelectorAll('.tab[data-drop]').length`)) === 0, 'no insertion line: the reorder is over');
+  await s.mouse('mouseReleased', Math.round(fb.cx), Math.round(fb.cy));
+  await s.waitFor(`document.querySelectorAll('.tab-file').length === 0`, 'the file tab closed on the drop on a layout tab');
+  l1218 = await getTabs(s);
+  expect(count1218(l1218, firstTabId) === count1218(t1218, firstTabId) + 1, 'the first tab gained a pane');
+  landed1218 = focusedLeaf1218(l1218, firstTabId);
+  expect(landed1218.view?.kind === 'file' && samePath1218(landed1218.view.path, hello), `hello.json in the first tab's focused pane, got ${JSON.stringify(landed1218.view)}`);
+  expect(l1218.currentTabId === secondTabId && (await activeTab(s)) === 'panes', 'the window stays on the second tab, the panes in front');
+  await hideLanded1218(firstTabId, landed1218.id, count1218(t1218, firstTabId));
+  step('M9 fix 1218: a file tab carried below the strip and back lights the tab on show and the other alike, and a drop on a layout tab moves the file, its tab closed');
+
+  // Step 4, M9 fix 1219: the file tab's own header is a handle for the
+  // same move, outside its buttons and its path's text.
+  await openRow(s, hello);
+  await s.waitFor(`document.querySelector('.tab-strip').dataset.activeTab === ${JSON.stringify(hello)}`, 'hello.json in front, the panes hidden');
+  const header1219 = `document.querySelector('.file-view:not([data-place="pane"]) .file-header')`;
+  await s.waitFor(`!!${header1219}`, "the tab's header");
+  expect((await s.evalJs(`${header1219}.dataset.draggable ?? null`)) === '', "the file tab's header is a handle");
+  const nb1219 = await s.evalJs(`(() => { const r = ${header1219}.querySelector('.file-path-name').getBoundingClientRect(); return { x: r.x, y: r.y, height: r.height }; })()`);
+  const ny1219 = Math.round(nb1219.y + nb1219.height / 2);
+  await s.mouse('mousePressed', Math.round(nb1219.x + 2), ny1219);
+  await move(pt1218(nb1219.x + 30, ny1219));
+  expect(!(await s.evalJs(`document.body.classList.contains('dragging-session')`)), "a press on the path's text moves nothing");
+  await s.mouse('mouseReleased', Math.round(nb1219.x + 30), ny1219);
+  const hb1219 = await s.evalJs(`(() => { const r = ${header1219}.getBoundingClientRect(); return { x: r.x, y: r.y, height: r.height }; })()`);
+  const hp1219 = pt1218(hb1219.x + 3, hb1219.y + hb1219.height / 2);
+  const under1219 = await s.evalJs(`(() => { const e = document.elementFromPoint(${hp1219.x}, ${hp1219.y}); return e === null ? null : e.className; })()`);
+  expect(typeof under1219 === 'string' && under1219.split(' ').includes('file-header'), `the header's left padding is the header itself, got ${JSON.stringify(under1219)}`);
+  await s.mouse('mousePressed', hp1219.x, hp1219.y);
+  await move(pt1218(hb1219.x + 13, hp1219.y));
+  expect(await s.evalJs(`document.body.classList.contains('dragging-session') && !!document.querySelector('.drag-ghost')`), "the header's press carries the file as a pane drag");
+  fb = await boxOf(keySel(firstKey));
+  await move(pt1218(fb.cx, fb.cy));
+  expect((await s.evalJs(`[...document.querySelectorAll('[data-pane-drop]')].map((e) => e.dataset.tabId ?? e.className).join()`)) === firstTabId, 'the first tab lit alone');
+  await s.mouse('mouseReleased', Math.round(fb.cx), Math.round(fb.cy));
+  await s.waitFor(`document.querySelectorAll('.tab-file').length === 0`, "the file tab closed on the header's drop");
+  l1218 = await getTabs(s);
+  expect(count1218(l1218, firstTabId) === count1218(t1218, firstTabId) + 1, 'the first tab gained a pane');
+  landed1218 = focusedLeaf1218(l1218, firstTabId);
+  expect(landed1218.view?.kind === 'file' && samePath1218(landed1218.view.path, hello), `hello.json in the first tab's focused pane, got ${JSON.stringify(landed1218.view)}`);
+  expect(l1218.currentTabId === secondTabId && (await activeTab(s)) === 'panes', 'the window stays on the second tab, the panes in front');
+  await s.waitFor(`!!document.querySelector('[data-pane-id=' + ${JSON.stringify(JSON.stringify(landed1218.id))} + '] .file-header')`, "the landed pane's header");
+  expect((await s.evalJs(`document.querySelector('[data-pane-id=' + ${JSON.stringify(JSON.stringify(landed1218.id))} + '] .file-header').dataset.draggable ?? null`)) === null, "a file pane's header is no handle");
+  await hideLanded1218(firstTabId, landed1218.id, count1218(t1218, firstTabId));
+  step("M9 fix 1219: a file tab's header, pressed outside its path's text, carries the file onto a layout tab as a pane and closes the tab; a press on the path's text moves nothing, and a file pane's header is no handle");
+
   // M9 fix 183: a strip wider than its box fades its cut edges (data-cut
   // on the strip: end, start or both), so a tab past the edge shows as a
   // tab half under a fade rather than nothing. Layout tabs are added

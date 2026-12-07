@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isNewerVersion, kitDirOf, mkdirCommand, nodeDirOf, relayCommand, remoteHomeOf, removeCommand, untarCommand } from '@emerald/shared';
-import type { HostRecord, RemoteHost, SessionInfo } from '@emerald/shared';
-import { sshCommand, sshTarget } from './host-client.ts';
+import type { HostRecord, RemoteHost, RemoteShell, SessionInfo } from '@emerald/shared';
+import { plainStderr, sshCommand, sshTarget, throughCmd } from './host-client.ts';
 import type { Runner } from './node-runner.ts';
 import type { DaemonInfo } from './pipe-client.ts';
 import { KIT_NODE_VERSION } from './remote-kit.ts';
@@ -96,14 +96,14 @@ export function spawnRunner(runner: Runner, env: NodeJS.ProcessEnv = process.env
     });
     const done = new Promise<RunOutcome>((resolve) => {
       child.on('error', (err) => resolve({ code: null, stdout, stderrLast: err.message }));
-      child.on('close', (code) => resolve({ code, stdout, stderrLast: lastLine(stderr) }));
+      child.on('close', (code) => resolve({ code, stdout, stderrLast: lastLine(plainStderr(stderr)) }));
     });
     return { done, kill: () => void child.kill() };
   };
 }
 
 export interface ProbeResult {
-  shell: 'sh' | 'powershell';
+  shell: RemoteShell;
   os: 'darwin' | 'linux' | 'win32';
   arch: string;
   home: string;
@@ -136,7 +136,21 @@ export function parsePowerShellProbe(code: number | null, stdout: string): Probe
   return { shell: 'powershell', os: 'win32', arch, home: lines[1]! };
 }
 
-type KitPlace = { home: string; shell: 'powershell' | 'sh'; nodeVersion: string; kitVersion: string };
+// M9 fix 1204: `echo %OS% %PROCESSOR_ARCHITECTURE% %USERPROFILE%`, cmd.exe's
+// one line. PowerShell echoes the three words on three lines and sh on one
+// line starting %OS%, so only cmd's own expansion parses.
+export function parseCmdProbe(code: number | null, stdout: string): ProbeResult | null {
+  if (code !== 0) return null;
+  const lines = probeLines(stdout);
+  if (lines.length !== 1) return null;
+  const m = /^Windows_NT (\S+) ([A-Za-z]:\\.*)$/.exec(lines[0]!);
+  if (m === null) return null;
+  const raw = m[1]!;
+  const arch = raw === 'AMD64' ? 'x64' : raw === 'ARM64' ? 'arm64' : raw;
+  return { shell: 'cmd', os: 'win32', arch, home: m[2]! };
+}
+
+type KitPlace = { home: string; shell: RemoteShell; nodeVersion: string; kitVersion: string };
 
 function quoteWord(w: string): string {
   if (/^[A-Za-z0-9_.:=-]+$/.test(w)) return w;
@@ -145,13 +159,13 @@ function quoteWord(w: string): string {
 }
 
 function remoteFile(h: KitPlace, dir: string, name: string): string {
-  return `${dir}${h.shell === 'powershell' ? '\\' : '/'}${name}`;
+  return `${dir}${h.shell !== 'sh' ? '\\' : '/'}${name}`;
 }
 
 // Whether the kit's Node is on the host already: True on stdout when it is.
 export function nodeCheckCommand(h: KitPlace, nodeVersion: string): string {
   const dir = nodeDirOf(h, nodeVersion);
-  return h.shell === 'powershell'
+  return h.shell !== 'sh'
     ? `Test-Path -LiteralPath "${remoteFile(h, dir, 'node.exe')}"`
     : `if [ -x "${dir}/bin/node" ]; then echo True; else echo False; fi`;
 }
@@ -159,15 +173,15 @@ export function nodeCheckCommand(h: KitPlace, nodeVersion: string): string {
 // The kit's CLI run with its own node, as relayCommand's first words do.
 export function kitCliCommand(h: KitPlace, words: readonly string[]): string {
   const relay = relayCommand(h);
-  const [node, cli] = h.shell === 'powershell' ? [relay[1]!, relay[2]!] : [relay[0]!, relay[1]!];
+  const [node, cli] = h.shell !== 'sh' ? [relay[1]!, relay[2]!] : [relay[0]!, relay[1]!];
   const line = [node, cli, ...words.map(quoteWord)].join(' ');
-  return h.shell === 'powershell' ? `& ${line}` : line;
+  return h.shell !== 'sh' ? `& ${line}` : line;
 }
 
 // Every kit and Node folder under the remote home but the ones named; prints each one it could not remove (M9 fix 1196), since PowerShell's SilentlyContinue leaves the exit and stderr saying nothing.
 export function pruneCommand(h: KitPlace, keepKit: string, keepNode: string): string {
   const home = remoteHomeOf(h);
-  return h.shell === 'powershell'
+  return h.shell !== 'sh'
     ? `$gone = @(Get-ChildItem -Directory -LiteralPath "${home}" | Where-Object { ($_.Name -match '^\\d+\\.\\d+\\.\\d+$' -and $_.Name -ne '${keepKit}') -or ($_.Name -like 'node-*' -and $_.Name -ne 'node-${keepNode}') }); $gone | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; $gone | Where-Object { Test-Path -LiteralPath $_.FullName } | ForEach-Object { $_.Name }`
     : `cd "${home}" && for d in [0-9]*.[0-9]*.[0-9]* node-*; do if [ -d "$d" ] && [ "$d" != "${keepKit}" ] && [ "$d" != "node-${keepNode}" ]; then rm -rf "$d"; [ -d "$d" ] && echo "$d"; fi; done; true`;
 }
@@ -175,9 +189,10 @@ export function pruneCommand(h: KitPlace, keepKit: string, keepNode: string): st
 const SSH_OPTS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'] as const;
 
 // What ssh is given is the host client's sshTarget: a config host's name
-// (ssh resolves its own config), an added host's destination.
-export function sshArgs(host: RemoteHost, command: string): string[] {
-  return [...SSH_OPTS, sshTarget(host), command];
+// (ssh resolves its own config), an added host's destination. A cmd host's
+// command goes through PowerShell (M9 fix 1204); the probes pass no shell.
+export function sshArgs(host: RemoteHost, command: string, shell?: RemoteShell): string[] {
+  return [...SSH_OPTS, sshTarget(host), shell === 'cmd' ? throughCmd(host.name, command) : command];
 }
 
 // A bare file name with the archive's folder as the cwd, so a C:\ path is
@@ -281,12 +296,28 @@ async function runSetup(host: RemoteHost, deps: SetupDeps): Promise<SetupResult>
       if (second.code === 255) refuse(second);
       probe = parsePowerShellProbe(second.code, second.stdout);
     }
+    // M9 fix 1204: the third probe, only when both fail, so a PowerShell or sh host still takes two round trips.
+    let third: RunOutcome | null = null;
     if (probe === null) {
-      const why = (second?.stderrLast ?? '') || sh.stderrLast || 'no output';
-      throw new SetupFailed(`${name} answered neither probe: ${why}`);
+      third = await run('ssh', sshArgs(host, 'echo %OS% %PROCESSOR_ARCHITECTURE% %USERPROFILE%'));
+      if (third.code === 255) refuse(third);
+      probe = parseCmdProbe(third.code, third.stdout);
+    }
+    if (probe === null) {
+      const why = (third?.stderrLast ?? '') || (second?.stderrLast ?? '') || sh.stderrLast || 'no output';
+      throw new SetupFailed(`${name} answered none of the three probes: ${why}`);
     }
     const record: HostRecord = { ...recordOf(host), os: probe.os, arch: probe.arch, shell: probe.shell, home: probe.home };
-    await deps.setRecord(record);
+    try {
+      await deps.setRecord(record);
+    } catch (err) {
+      // M9 fix 1204: a daemon below level 86 refuses shell cmd on hosts.set.
+      const e = err as Error & { code?: string };
+      if (probe.shell === 'cmd' && e.code === 'bad-request' && e.message.endsWith(': shell')) {
+        throw new SetupFailed(`${name} answers ssh in cmd, and this PC's emmerd is too old to keep that on its record; restart emmerd from the banner and set ${name} up again.`);
+      }
+      throw err;
+    }
     if (probe.os === 'linux') throw new SetupFailed(`${name} runs Linux, and a pane there waits for a Linux build of emerald.`);
     if (probe.arch !== 'x64' && probe.arch !== 'arm64') throw new SetupFailed(`${name} runs ${probe.os} on ${probe.arch}, and the kit has no build for it.`);
     const os = probe.os as KitOs;
@@ -296,8 +327,8 @@ async function runSetup(host: RemoteHost, deps: SetupDeps): Promise<SetupResult>
 
     // 2. The copy.
     push('copying');
-    await must('ssh', sshArgs(host, mkdirCommand(h, remoteHome)));
-    const check = await must('ssh', sshArgs(host, nodeCheckCommand(h, KIT_NODE_VERSION)));
+    await must('ssh', sshArgs(host, mkdirCommand(h, remoteHome), h.shell));
+    const check = await must('ssh', sshArgs(host, nodeCheckCommand(h, KIT_NODE_VERSION), h.shell));
     const needNode = !probeLines(check.stdout).includes('True');
     let kit: AssembledKit;
     try {
@@ -318,12 +349,12 @@ async function runSetup(host: RemoteHost, deps: SetupDeps): Promise<SetupResult>
     push('unpacking');
     if (needNode) {
       const nodeDir = nodeDirOf(h, KIT_NODE_VERSION);
-      await must('ssh', sshArgs(host, mkdirCommand(h, nodeDir)));
-      await must('ssh', sshArgs(host, untarCommand(h, remoteFile(h, remoteHome, path.basename(kit.nodeArchive)), nodeDir)));
+      await must('ssh', sshArgs(host, mkdirCommand(h, nodeDir), h.shell));
+      await must('ssh', sshArgs(host, untarCommand(h, remoteFile(h, remoteHome, path.basename(kit.nodeArchive)), nodeDir), h.shell));
     }
     const kitDir = kitDirOf(h, deps.appVersion);
-    await must('ssh', sshArgs(host, mkdirCommand(h, kitDir)));
-    const emeraldUntar = sshArgs(host, untarCommand(h, remoteFile(h, remoteHome, path.basename(kit.emeraldArchive)), kitDir));
+    await must('ssh', sshArgs(host, mkdirCommand(h, kitDir), h.shell));
+    const emeraldUntar = sshArgs(host, untarCommand(h, remoteFile(h, remoteHome, path.basename(kit.emeraldArchive)), kitDir), h.shell);
     for (let tries = 1; ; tries++) {
       const out = await run('ssh', emeraldUntar);
       if (out.code === 0) break;
@@ -331,11 +362,11 @@ async function runSetup(host: RemoteHost, deps: SetupDeps): Promise<SetupResult>
       deps.log(`host ${name}: unpack failed (exit ${out.code}): ${out.stderrLast}; trying again in ${UNPACK_RETRY_MS / 1000} s`);
       await (deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(UNPACK_RETRY_MS);
     }
-    for (const archive of copied) await must('ssh', sshArgs(host, removeCommand(h, remoteFile(h, remoteHome, path.basename(archive)))));
+    for (const archive of copied) await must('ssh', sshArgs(host, removeCommand(h, remoteFile(h, remoteHome, path.basename(archive))), h.shell));
     // A shell pane needs no hooks, and the mod the daemon passes with
     // --plugin-dir carries a hosted Claude's, so a failed install is logged
     // and the setup goes on; an ssh that could not run it at all (255) ends it.
-    const hooks = await run('ssh', sshArgs(host, kitCliCommand(h, ['hooks', 'install', '--home', remoteHome])));
+    const hooks = await run('ssh', sshArgs(host, kitCliCommand(h, ['hooks', 'install', '--home', remoteHome]), h.shell));
     if (hooks.code === 255) throw new SetupFailed(hooks.stderrLast !== '' ? hooks.stderrLast : 'exit 255');
     if (hooks.code !== 0) deps.log(`host ${name}: hooks install failed (exit ${hooks.code}): ${hooks.stderrLast}`);
 
@@ -377,8 +408,17 @@ export async function pruneOldKits(host: RemoteHost, daemon: DaemonInfo, deps: {
   const nodeVersion = host.nodeVersion ?? KIT_NODE_VERSION;
   const h: KitPlace = { home: host.home, shell: host.shell, nodeVersion, kitVersion: host.kitVersion };
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let args: string[];
+  try {
+    args = sshArgs(host, pruneCommand(h, host.kitVersion, nodeVersion), h.shell);
+  } catch (err) {
+    // M9 fix 1205: a cmd host's prune line past cmd's cap; the caller drops the promise, so the throw is logged here.
+    deps.log(`host ${host.name}: old kit removal skipped: ${(err as Error).message}`);
+    pruned.delete(key);
+    return false;
+  }
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const out = await deps.run('ssh', sshArgs(host, pruneCommand(h, host.kitVersion, nodeVersion))).done;
+    const out = await deps.run('ssh', args).done;
     const left = out.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
     if (out.code === 0 && left.length === 0) {
       deps.log(`host ${host.name}: old kits removed`);

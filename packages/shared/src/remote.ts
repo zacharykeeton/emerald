@@ -10,7 +10,8 @@ import type { HostRecord } from './protocol.ts';
 // config winning.
 export type RemoteHost = HostRecord & { source: 'config' | 'added' };
 
-export type RemoteShell = 'powershell' | 'sh';
+// cmd: a Windows host whose sshd runs cmd.exe (M9 fix 1204); its commands are the powershell family's, each sent through cmd as powershell -EncodedCommand.
+export type RemoteShell = 'powershell' | 'sh' | 'cmd';
 
 // The shape every helper below needs of a host: where its home is and how
 // its sshd runs a command.
@@ -27,7 +28,7 @@ function quoted(p: string): string {
 }
 
 function sepOf(h: HostPlace): string {
-  return h.shell === 'powershell' ? '\\' : '/';
+  return h.shell !== 'sh' ? '\\' : '/';
 }
 
 function join(h: HostPlace, ...parts: string[]): string {
@@ -63,22 +64,22 @@ export function nodeDirOf(h: HostPlace, nodeVersion: string): string {
 // part of the words, since ssh joins them with spaces and the host's shell
 // parses the line; & is PowerShell's call operator for a quoted path.
 export function relayCommand(h: HostPlace & { nodeVersion: string; kitVersion: string }): string[] {
-  const node = h.shell === 'powershell'
+  const node = h.shell !== 'sh'
     ? join(h, nodeDirOf(h, h.nodeVersion), 'node.exe')
     : join(h, nodeDirOf(h, h.nodeVersion), 'bin', 'node');
   const cli = join(h, kitDirOf(h, h.kitVersion), 'cli', 'dist', 'main.js');
   const words = [quoted(node), quoted(cli), 'relay', '--home', quoted(remoteHomeOf(h))];
-  return h.shell === 'powershell' ? ['&', ...words] : words;
+  return h.shell !== 'sh' ? ['&', ...words] : words;
 }
 
 export function mkdirCommand(h: HostPlace, dir: string): string {
-  return h.shell === 'powershell'
+  return h.shell !== 'sh'
     ? `New-Item -ItemType Directory -Force -Path ${quoted(dir)} | Out-Null`
     : `mkdir -p ${quoted(dir)}`;
 }
 
 export function removeCommand(h: HostPlace, dir: string): string {
-  return h.shell === 'powershell'
+  return h.shell !== 'sh'
     ? `Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path ${quoted(dir)}`
     : `rm -rf ${quoted(dir)}`;
 }
@@ -154,7 +155,7 @@ export function hostRecordProblem(x: unknown): string | null {
   if (typeof r.name !== 'string' || r.name === '' || /\s/.test(r.name)) return 'name';
   if (typeof r.destination !== 'string' || r.destination === '' || /\s/.test(r.destination)) return 'destination';
   if (r.os !== undefined && r.os !== 'win32' && r.os !== 'darwin' && r.os !== 'linux') return 'os';
-  if (r.shell !== undefined && r.shell !== 'powershell' && r.shell !== 'sh') return 'shell';
+  if (r.shell !== undefined && r.shell !== 'powershell' && r.shell !== 'sh' && r.shell !== 'cmd') return 'shell';
   for (const k of OPTIONAL_STRINGS) {
     if (r[k] !== undefined && (typeof r[k] !== 'string' || r[k] === '')) return k;
   }

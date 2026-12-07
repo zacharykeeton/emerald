@@ -2,6 +2,28 @@
 
 The notes the app opens after an install, newest batch first. Each section is one batch of fixes, written for someone who was not there: an opening line on the batch and whether the daemon needs a restart, then Highlights, the few changes worth trying first and how to try them, and Details, a paragraph for every other change you can see. Click a heading to fold or unfold its section; the older batches open folded. The longer record of every batch, with the measurements and the gotchas, is kept in the working repository and not published; this file is the short version, and the app's What's New tab shows it (Ctrl+Shift+P, then `what`, brings it back once it has been closed).
 
+## Fixes 1202 to 1219, 2026-12-06
+
+Eighteen fixes: a browser page held at a size of its own, a file tab moved into a layout tab as a pane, mailto links opening your mail app, a mod's line under the chat box, the folder named on the Statistics and Activity views, a remote Windows host whose ssh shell is cmd.exe, and dictated text drawn where it lands. Look first at the size chip on a browser pane's toolbar, and drag a file tab onto a layout tab. The daemon goes to level 86; the update stops the old one, so nothing asks for a restart, and your sessions come back through Resume.
+
+### Highlights
+
+**A page at a phone's size.** A browser pane's page can be held at a size of its own: the size chip after the address picks Phone, Tablet, Laptop or a width and height you type, and the pane scrolls over a page bigger than itself. The size is kept with the pane across a restart, and Fit to the pane gives the page the pane again. A session can do the same with `emmer browser viewport 390x844`, so Claude checks a phone layout on the page itself; `emmer browser viewport fit` puts it back.
+
+**A file tab into a layout tab.** Slide a file tab along the strip onto the middle of a layout tab, the one on show included, and the file moves there as a pane at its right; the ends of each tab still reorder as before. A file tab dropped as a pane anywhere in the window is now a move: its tab closes, and your unsaved edits and undo go with the file. The file tab's header picks the file up the same way, from anywhere outside its buttons and its path. The window stays on what it showed.
+
+### Details
+
+**Mail links.** A mailto link in a browser pane, a markdown file or a chat reply opens your mail app.
+
+**A mod's line in the chat.** A line a mod pins under Claude's prompt in the terminal, such as Workflow Studio's `sent 10:36`, now shows under the chat view's box too: a line starting with ⚠ in the warning colour, any other dim.
+
+**Which folder.** The Statistics panel's first row names its folder in full, in the rail and in the tab, so a screenshot says which project it counts. An Activity tab or pane says what it counts after its date, every session, a folder, on the panes or on a tab, and a folder's Activity tab carries the folder's name on the strip. An agent of a Claude conversation run outside Emerald now counts in its parent's folder, in the Statistics figures and under an Activity view's folder scope.
+
+**A Windows host whose ssh shell is cmd.** A remote Windows host whose ssh server runs cmd.exe, Windows' own default, is set up and reached through PowerShell rather than refused with `answered neither probe`, and New session's On row names its shell, PowerShell (through cmd). More… on the empty pane now keeps the host you picked, where before it started the session on this PC.
+
+**Dictation in a terminal.** Text you dictate with Win+H, or compose with an IME, in a terminal pane is drawn on the cell it will land on rather than half a cell to the right, and a short composition covers only itself, so the rest of the row still shows.
+
 ## Fixes 1186 to 1201, 2026-11-20
 
 Sixteen fixes: the Statistics tab counting a project's whole life, its agents' requests and tokens among the figures, Allow once and Deny on a permission ask's notification, the page menu's Copy and the chat box's spelling suggestions, a page a session opens landing beside it, and a sparkle on the taskbar button while sessions work. The daemon goes to level 85; the update stops the old one, so nothing asks for a restart, and your sessions come back through Resume.

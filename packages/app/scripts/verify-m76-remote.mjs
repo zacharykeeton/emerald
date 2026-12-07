@@ -53,7 +53,7 @@ import { pathToFileURL } from 'node:url';
 
 process.env['EMERALD_HOME'] ??= path.join(os.tmpdir(), 'emerald-verify', 'm76-remote-home');
 process.env['EMERALD_PIPE'] ??= '\\\\.\\pipe\\emmerd-verify-m76-remote';
-const { blockRunner, daemonRecord, emeraldHome, expect, freshPort, getTabs, killDaemonIfSame, killTree, launch, leaves, repoRoot, sleep, splitWithShell, startSession, step, stopDaemon, zreq } = await import('./cdp.mjs');
+const { blockRunner, daemonRecord, emeraldHome, expect, freshPort, getTabs, killDaemonIfSame, killTree, launch, leaves, repoRoot, setInput, sleep, splitWithShell, startSession, step, stopDaemon, zreq } = await import('./cdp.mjs');
 
 const { block, blocksRun } = blockRunner([
   { name: 'relay', fixes: ['1079', '1080', '1081', '1082'], needs: [] },
@@ -61,7 +61,7 @@ const { block, blocksRun } = blockRunner([
   { name: 'row', fixes: ['1087', '1088', '1094', '1095'], needs: ['relay'] },
   { name: 'marks', fixes: ['1089', '1090', '1096', '1097'], needs: ['relay'] },
   // Replaces the stub's daemon with the kit's, so it stays last.
-  { name: 'kit', fixes: ['1083', '1084', '1166', '1183'], needs: ['relay'] },
+  { name: 'kit', fixes: ['1083', '1084', '1166', '1183', '1204', '1205'], needs: ['relay'] },
   // Starts where kit ends (the kit's own daemon on R), so it follows it.
   { name: 'restart', fixes: ['1165', '1195', '1196'], needs: ['relay', 'kit'] },
   { name: 'clip', fixes: ['1091'], needs: [] },
@@ -71,11 +71,11 @@ const { block, blocksRun } = blockRunner([
 
 let app = null;
 setTimeout(() => {
-  console.error('[verify] WATCHDOG: run exceeded 600 s');
+  console.error('[verify] WATCHDOG: run exceeded 720 s');
   if (app !== null) killTree(app.child);
   stopDaemon();
   setTimeout(() => process.exit(3), 500);
-}, 600000);
+}, 720000);
 
 const scriptsDir = path.join(repoRoot, 'packages', 'app', 'scripts');
 const cliMain = path.join(repoRoot, 'packages', 'cli', 'dist', 'main.js');
@@ -192,11 +192,12 @@ const termText = (paneId) =>
   s.evalJs(
     `(() => { const t = document.querySelector(${JSON.stringify(paneSel(paneId) + ' .term-host')})?.emeraldTerm; if (!t) return []; const b = t.buffer.active; const lines = []; for (let i = 0; i < b.length; i++) lines.push((b.getLine(i)?.translateToString(true) ?? '').trimEnd()); return lines; })()`,
   );
-// The empty pane split to the right of a pane: a plain click on its split
-// button gives an empty pane (the harness's default).
-const splitEmpty = async (paneId) => {
+// The empty pane split to the right of a pane (or below it, M9 fix 1204,
+// which keeps the width): a plain click on its split button gives an empty
+// pane (the harness's default).
+const splitEmpty = async (paneId, dir = 'right') => {
   const before = (await getTabs(s)).revision;
-  await s.evalJs(`${q(paneSel(paneId) + ' .pane-split-right')}.click()`);
+  await s.evalJs(`${q(paneSel(paneId) + ` .pane-split-${dir}`)}.click()`);
   await s.waitFor(`(async () => (await window.emerald.request('layout.get', {})).layout.revision > ${before})()`, 'the split landed');
   const layout = await getTabs(s);
   const tab = layout.tabs.find((t) => t.id === layout.currentTabId);
@@ -904,13 +905,118 @@ try {
     }
     expect(!(await s.evalJs(`!!${q(L + ' .empty-error-act')}`)), 'the Linux refusal has no button');
     step('fix 1084 (8): a Linux host is refused with no button');
+
+    // 9. M9 fix 1204: a Windows host whose ssh shell is cmd.exe, set up and reached through PowerShell.
+    // A fresh setup unpacks over the folder the kit's daemon (fix 1166's
+    // re-setup) runs from, which Windows will not replace while it runs.
+    const kitRec9 = daemonRecord(R);
+    killDaemonIfSame(kitRec9);
+    await sleep(500);
+    setModes({ stub: 'cmd' });
+    await s.evalJs(`window.emerald.hostForget('stub')`);
+    await zreq(s, 'hosts.set', { host: { name: 'stub', destination: 'stub', home: H, addedAt: Date.now() } });
+    const sshMark = fs.readFileSync(sshLog, 'utf8').trim().split('\n').length;
+    // From the kit's shell pane (linuxPane is an empty pane, which draws no
+    // title row and so no split button), and below it: on a whole run the
+    // row already holds the earlier blocks' panes, and a pane split right
+    // again is two columns wide, where PowerShell draws nothing typed.
+    const cmdPane = await splitEmpty(kitShellPane, 'down');
+    const C = paneSel(cmdPane);
+    await s.evalJs(`${q(C + ' .empty-kind[data-kind="shell"]')}.click()`);
+    await s.evalJs(`${q(C + ' .empty-host[data-host="stub"]')}.click()`);
+    try {
+      // The record first: on a whole run the pane can read no wait for a
+      // moment before the setup starts, so the folders' wait alone passes
+      // too early.
+      const by9 = Date.now() + 120_000;
+      let r9 = null;
+      while (Date.now() < by9) {
+        r9 = (await zreq(s, 'hosts.list', {})).hosts.find((x) => x.name === 'stub');
+        if (r9?.shell === 'cmd' && r9.kitVersion === appVersion) break;
+        await sleep(500);
+      }
+      if (!(r9?.shell === 'cmd' && r9.kitVersion === appVersion)) throw new Error(`the record never said cmd with the kit, last ${JSON.stringify(r9)}`);
+      await s.waitFor(`!${q(C + ' .empty-in-wait')}`, 'the folders once the cmd host answers', 30_000);
+    } catch (err) {
+      const shown = await s.evalJs(`[...document.querySelectorAll(${JSON.stringify(C + ' .empty-error, ' + C + ' .empty-setup-line')})].map((e) => (e.dataset.reason ?? '') + ': ' + e.textContent)`);
+      const tail = fs.readFileSync(sshLog, 'utf8').trim().split('\n').slice(sshMark).map((l) => JSON.parse(l.slice(l.indexOf(' ') + 1)).at(-1).slice(0, 80));
+      throw new Error(`${err.message}: pane ${JSON.stringify(shown)}, ssh since ${JSON.stringify(tail)}`);
+    }
+    const rec9 = (await zreq(s, 'hosts.list', {})).hosts.find((x) => x.name === 'stub');
+    expect(rec9?.shell === 'cmd' && rec9.home === H && rec9.kitVersion === appVersion, `the record says cmd with the kit, got ${JSON.stringify(rec9)}`);
+    const terms9 = await s.evalJs(`document.querySelectorAll('.term-host').length`);
+    await s.waitFor(`${q(C + ' .empty-start')}?.disabled === false`, 'Start ready on the cmd host', 15_000);
+    await s.evalJs(`${q(C + ' .empty-start')}.click()`);
+    await s.waitFor(`document.querySelectorAll('.term-host').length === ${terms9 + 1}`, 'a shell on the cmd host', 15_000);
+    const cmdShell = (await zreq(s, 'session.list', {})).sessions.filter((x) => x.host === 'stub' && x.state !== 'exited').sort((a, b) => b.createdAt - a.createdAt)[0];
+    // On a whole run the kit's pane is a few columns wide and the reply
+    // wraps: read the rows joined, for a figure only PowerShell's reply holds.
+    // The prompt first: PowerShell drops what is typed before it is ready.
+    await screenJoinedHas(cmdShell.id, 'stub-host>', 'the prompt on the cmd host', 20_000);
+    await typeRaw(cmdShell.id, 'echo "cmd-$(1203+1)"\r');
+    await screenJoinedHas(cmdShell.id, 'cmd-1204', 'cmd-1204 through cmd');
+    // The argv the app gave ssh since the mark: the three raw probes, then
+    // every command wrapped, the relay among them.
+    const cmdPrefix = 'powershell -NoProfile -NonInteractive -EncodedCommand ';
+    const lastWords = fs.readFileSync(sshLog, 'utf8').trim().split('\n').slice(sshMark).map((l) => JSON.parse(l.slice(l.indexOf(' ') + 1)).at(-1));
+    expect(
+      lastWords[0] === 'uname -sm; echo $HOME' && lastWords[1] === '$env:PROCESSOR_ARCHITECTURE; $HOME' && lastWords[2] === 'echo %OS% %PROCESSOR_ARCHITECTURE% %USERPROFILE%',
+      `the three probes went raw, got ${JSON.stringify(lastWords.slice(0, 3))}`,
+    );
+    const unwrapped = lastWords.slice(3).filter((w) => !w.startsWith(cmdPrefix));
+    expect(lastWords.length > 3 && unwrapped.length === 0, `every later command went through powershell -EncodedCommand, unwrapped ${JSON.stringify(unwrapped)}`);
+    const decoded = lastWords.slice(3).map((w) => Buffer.from(w.slice(cmdPrefix.length), 'base64').toString('utf16le'));
+    expect(decoded.some((t) => t.includes(' relay --home ')), `a relay among the wrapped commands, got ${JSON.stringify(decoded.map((t) => t.slice(0, 60)))}`);
+    step('fix 1204 (9): a host whose ssh shell is cmd answered the third probe, was set up and reached through powershell -EncodedCommand, its record shell cmd, and its shell pane read back cmd-1204');
+
+    // 10. M9 fix 1205: More… on a cmd host keeps the host, names its shell, and starts there.
+    // Right of cmdPane, which is as wide as the kit's pane; below it the pane
+    // is a row or two high and the reply scrolls off the screen pty.screen reads.
+    const morePane = await splitEmpty(cmdPane);
+    const M = paneSel(morePane);
+    await s.evalJs(`${q(M + ' .empty-host[data-host="stub"]')}.click()`);
+    await s.evalJs(`${q(M + ' .empty-kind[data-kind="claude"]')}.click()`);
+    await s.waitFor(`!!${q(M + ' .empty-more')}`, 'More… with Claude picked on stub', 15_000);
+    await s.evalJs(`${q(M + ' .empty-more')}.click()`);
+    await s.waitFor(`!!${q('.dialog.new-session')}`, 'the New session dialog');
+    const hostName10 = await s.evalJs(`${q('.dialog.new-session .dialog-host[data-host="stub"] .dialog-host-name')}?.textContent ?? null`);
+    const shell10 = await s.evalJs(`${q('.dialog.new-session .dialog-host-shell')}?.textContent ?? null`);
+    expect(hostName10 === 'stub' && shell10 === 'PowerShell (through cmd)', `the On row names stub and PowerShell (through cmd), got ${JSON.stringify([hostName10, shell10])}`);
+    await setInput(s, '.dialog input[name=cwd]', H);
+    await s.evalJs(`document.querySelector('.dialog input[name=kind][value=shell]').click()`);
+    const before10 = new Set((await zreq(s, 'session.list', {})).sessions.map((x) => x.id));
+    await s.evalJs(`[...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Start').click()`);
+    await s.waitFor(`!document.querySelector('.dialog')`, 'the dialog gone after Start', 15_000);
+    let made10 = [];
+    const by10 = Date.now() + 15_000;
+    while (made10.length === 0 && Date.now() < by10) {
+      made10 = (await zreq(s, 'session.list', {})).sessions.filter((x) => !before10.has(x.id));
+      if (made10.length === 0) await sleep(250);
+    }
+    expect(made10.length === 1 && made10[0].host === 'stub' && made10[0].kind === 'shell', `one new shell on stub, got ${JSON.stringify(made10.map((x) => ({ host: x.host, kind: x.kind })))}`);
+    // As step 9's: the pane may be a few columns wide, so the rows joined.
+    // The prompt first: PowerShell drops what is typed before it is ready.
+    await screenJoinedHas(made10[0].id, 'stub-host>', 'the prompt on stub', 20_000);
+    await typeRaw(made10[0].id, 'echo "dialog-$(1204+1)"\r');
+    // The pane's own buffer, scrollback and all: on a whole run this pane is
+    // a row or two high, and the reply scrolls past the screen pty.screen reads.
+    const by10b = Date.now() + 10_000;
+    let buf10 = '';
+    while (Date.now() < by10b) {
+      buf10 = (await termText(morePane)).join('');
+      if (buf10.includes('dialog-1205')) break;
+      await sleep(250);
+    }
+    expect(buf10.includes('dialog-1205'), `dialog-1205 on stub, the buffer joined ${JSON.stringify(buf10.slice(-160))}`);
+    step('fix 1205 (10): More… on stub kept the host, its On row named PowerShell (through cmd), and its Start ran a shell on stub that read back dialog-1205');
   });
 
   await block('restart', async () => {
     // M9 fix 1165: an older kit's daemon on the host, read as a row of the
-    // daemon banner, and its Restart. The window as kit leaves it: stub
-    // forgotten and written back bare, modes { stub: 'linux' }, the kit's
-    // daemon (fix 1166's re-setup started it through WMI) on R's pipe.
+    // daemon banner, and its Restart. The window as kit leaves it: cmdPane
+    // holding a live shell on stub, the record saying cmd, modes
+    // { stub: 'cmd' }, the kit's daemon (started through the cmd relay,
+    // M9 fix 1204) on R's pipe, and step 10's second shell on stub.
     // 1. The old kit beside this one, its daemon started through its own
     // relay, as an older app's first contact would. Steps 1 and 4 both do it
     // (M9 fix 1195), so it is one function.

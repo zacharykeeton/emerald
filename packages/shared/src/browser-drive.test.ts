@@ -1,6 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BROWSER_FILTER_REF, BROWSER_VERBS, browserPartition, dragOffset, pagePoint, isBrowserAnswer, isBrowserPartition } from './browser-drive.ts';
+import { BROWSER_FILTER_REF, BROWSER_VERBS, browserPartition, dragOffset, pagePoint, isBrowserAnswer, isBrowserPartition, viewportFits, viewportOf, withViewport } from './browser-drive.ts';
+
+test('viewportOf reads <w>x<h>, <w> and fit, and viewportFits holds each side to 200 to 3840 whole pixels (M9 fix 1206)', () => {
+  assert.deepEqual(viewportOf('390x844'), { width: 390, height: 844 });
+  assert.deepEqual(viewportOf('390X844'), { width: 390, height: 844 });
+  assert.deepEqual(viewportOf('390'), { width: 390 });
+  assert.equal(viewportOf('fit'), 'fit');
+  assert.equal(viewportOf('FIT'), 'fit');
+  for (const s of ['', 'x844', '390x', '390 x 844', '-390', '390.5', 'wide']) assert.equal(viewportOf(s), null, JSON.stringify(s));
+  assert.equal(viewportFits({ width: 200 }), true);
+  assert.equal(viewportFits({ width: 3840, height: 200 }), true);
+  assert.equal(viewportFits({ width: 390, height: 3840 }), true);
+  for (const n of [199, 3841, 390.5]) {
+    assert.equal(viewportFits({ width: n }), false, `width ${n}`);
+    assert.equal(viewportFits({ width: 390, height: n }), false, `height ${n}`);
+  }
+  const view = { kind: 'browser', url: 'http://a/', profile: 'b', toolbar: false, openedBy: 'abc-1', zoom: 2 } as const;
+  assert.deepEqual(withViewport(view, { width: 390 }), { ...view, viewport: { width: 390 } });
+  const fit = withViewport({ ...view, viewport: { width: 390, height: 844 } }, undefined);
+  assert.deepEqual(fit, view);
+  assert.equal(Object.hasOwn(fit, 'viewport'), false);
+});
 
 test('the verbs are listed in the order the usage names them (M9 fixes 672 and 673)', () => {
   assert.deepEqual([...BROWSER_VERBS], ['snapshot', 'click', 'hover', 'drag', 'fill', 'key', 'eval', 'screenshot', 'wait', 'navigate', 'upload', 'events', 'resume']);

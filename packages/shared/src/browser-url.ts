@@ -58,6 +58,21 @@ export function guestNavigationAllowed(url: string, from = ''): boolean {
   return at !== null && at.rootId === local.rootId;
 }
 
+// M9 fix 1209: how long after a press or a key in a page a mailto: link it opens still goes to the system's mail app; one opened with none that recent (a page's own script) is refused as any other scheme is.
+export const MAILTO_PRESS_MS = 2000;
+
+// M9 fix 1209: whether a mailto: link a page opens goes to the system: only within MAILTO_PRESS_MS of the person's last press or key in that page (pressedAt, undefined when it has heard none).
+export function mailtoHandedOver(url: string, pressedAt: number | undefined, now: number): boolean {
+  return /^mailto:/i.test(url) && pressedAt !== undefined && now >= pressedAt && now - pressedAt <= MAILTO_PRESS_MS;
+}
+
+// M9 fix 1209: where a link clicked in a rendered markdown file or a chat reply goes: the web (the browser, or a browser pane beside), mail (the system's mail app, never a pane), or nowhere.
+export function linkOutOf(href: string): 'web' | 'mail' | null {
+  if (/^https?:/i.test(href)) return 'web';
+  if (/^mailto:/i.test(href)) return 'mail';
+  return null;
+}
+
 // M9 fix 896: a page from the disk, served by main (local-page.ts) from a folder the person opened, never by file:. The host is the root's id, a random UUID the renderer mints and the pane's record keeps beside the folder (BrowserPaneView.root); the path is the file's, relative to that folder, each segment percent-encoded.
 export const LOCAL_PAGE_SCHEME = 'emerald-file';
 

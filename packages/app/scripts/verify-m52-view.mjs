@@ -853,7 +853,8 @@ try {
   expect(fileLeaf.view.view === undefined, `back to no view field on the record, got ${JSON.stringify(fileLeaf.view)}`);
 
   // The pane's menu offers the file as a tab; then a file tab, opened by
-  // a click on the row, is dragged onto the home pane's right band.
+  // a click on the row, is dragged onto the home pane's right band, which
+  // moves it (fix 1218).
   const notesBox = await boxOf(notesPaneId);
   await s.evalJs(`document.querySelector('${notesSel} .pane-title').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: ${Math.round(notesBox.x + notesBox.width / 2)}, clientY: ${Math.round(notesBox.y + notesBox.height / 2)} }))`);
   await s.waitFor(`!!document.querySelector('.pane-menu')`, 'the file pane menu');
@@ -878,11 +879,11 @@ try {
   expect((await zoneOn(homePane)) === 'right', `the home pane's right band previewed for the tab, got ${await zoneOn(homePane)}`);
   await s.mouse('mouseReleased', homeBand.x, homeBand.y);
   await s.waitFor(`document.querySelectorAll('.pane[data-view="file"]').length === 3`, 'a third file pane from the tab');
-  expect((await s.evalJs(`document.querySelectorAll('.tab-file').length`)) === 1, 'the tab stays on the strip');
+  // The close follows the layout edit, so it is waited for rather than read at once.
+  await s.waitFor(`document.querySelectorAll('.tab-file').length === 0`, 'M9 fix 1218: the drop moved the file, its tab closed');
   const thirdLeaf = leaves(await getLayout(s)).find((p) => p.view !== null && p.view.kind === 'file' && p.id !== filePaneId && p.id !== notesPaneId);
   expect(thirdLeaf !== undefined && thirdLeaf.view.path === notesPath, `the third pane holds the tab's file, got ${JSON.stringify(thirdLeaf)}`);
   // Back to four panes and no tab for the steps below.
-  await s.evalJs(`${tabEl180}.querySelector('.tab-close').click()`);
   for (const id of [thirdLeaf.id, notesPaneId, filePaneId]) {
     await s.evalJs(`document.querySelector('[data-pane-id=${JSON.stringify(id)}] .pane-hide').click()`);
     await s.waitFor(`!document.querySelector('[data-pane-id=${JSON.stringify(id)}]')`, 'a file pane closed');
@@ -968,6 +969,7 @@ try {
   expect((await zoneOn(repoPane)) === 'right', `the right band previewed for the tab, got ${await zoneOn(repoPane)}`);
   await s.mouse('mouseReleased', band331.x, band331.y);
   await s.waitFor(`document.querySelectorAll('.pane[data-view="file"]').length === 1`, 'a file pane from the tab');
+  await s.waitFor(`!${twoTabSel}`, 'M9 fix 1218: the tab closed on the drop');
   const twoPaneFile = await s.evalJs(`document.querySelector('.pane[data-view="file"]').dataset.paneId`);
   expect((await getLayout(s)).focusedPaneId === twoPaneFile, 'the file pane is focused');
   await s.waitFor(`document.querySelector('.files-rail')?.dataset.root === ${JSON.stringify(repo2)}`, "the rail on the file pane's repository");

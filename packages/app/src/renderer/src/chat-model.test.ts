@@ -9,6 +9,8 @@ import { answeredElsewhere, askBoxShown } from './chat-model.ts';
 import { freshPaste, pasteChipLabel, pastedMarkers, pastesOnly, promptRowPastes } from './chat-model.ts';
 import { promptInput } from './chat-model.ts';
 import { rcOf, rcUrlOf, sideCloseSends } from './chat-model.ts';
+import { NOTICE_ROWS_MAX, noticeRowsOf } from './chat-model.ts';
+import { answerOptions } from './screen-prompt-model.ts';
 import { modelToLearn, parseModelNames } from './chat-model.ts';
 
 test('chatPanes: the pairs round trip, and a corrupt entry reads as nothing', () => {
@@ -163,6 +165,60 @@ test('rcOf: the pill\'s four words and the bare /rc, on the footer\'s last rows 
   assert.equal(rcOf(['  ⏸ manual mode on    rc']), null);
   assert.equal(rcOf(['C:/rc/x']), null);
   assert.equal(rcOf([]), null);
+});
+
+test('noticeRowsOf: the band between the prompt box and the mode row (M9 fix 1211)', () => {
+  const rule = '─'.repeat(140);
+  const mode = '  ⏵⏵ auto mode on (shift+tab to cycle)';
+  const modWarn = '  ⚠ workflow-studio-sync: sent 10:36';
+  // The mod's row, the real capture.
+  assert.deepEqual(
+    noticeRowsOf(['✻ Waiting for 1 background agent to finish', '', rule, '❯', rule, modWarn, '', '  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent']),
+    ['⚠ workflow-studio-sync: sent 10:36'],
+  );
+  assert.deepEqual(noticeRowsOf([rule, '❯', rule, modWarn, '  ⚠ demo-mod: 2 sessions queued', '', mode]), ['⚠ workflow-studio-sync: sent 10:36', '⚠ demo-mod: 2 sessions queued']);
+  assert.deepEqual(noticeRowsOf([rule, '❯', rule, modWarn, '  Plain notice', '', mode]), ['⚠ workflow-studio-sync: sent 10:36', 'Plain notice']);
+  // The empty band, with rows under the mode row.
+  assert.deepEqual(
+    noticeRowsOf([rule, '❯', rule, '', '  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent · ↓ to manage', '', '  ● main', '  ◯ general-purpose  Reading chat-model.ts screen readers']),
+    [],
+  );
+  // The narrow capture: the engine's update notice sits above the box.
+  assert.deepEqual(
+    noticeRowsOf(['   ✔ Update installed · Restart to upd…', '───────────────────── VCF: next session ─', '❯\u00a0add that note to today\'s focus journal', '─'.repeat(41), '', mode]),
+    [],
+  );
+  // Fix 1059's Teach auto mode screen: its notice is under the mode row.
+  const r81 = '─'.repeat(81);
+  assert.deepEqual(
+    noticeRowsOf([
+      '✻ Baked for 10s · done 7:11 AM', r81, '❯', r81, mode, r81, '  Teach auto mode about your environment?',
+      '  Auto mode works better when it knows your environment. Takes about a minute.', '  ❯ 1. Yes', '    2. Not now', "    3. Don't show again", '  Enter to confirm · Esc to cancel',
+    ]),
+    [],
+  );
+  // A blank row inside a multi-line input is not the end of the box.
+  assert.deepEqual(noticeRowsOf([rule, '❯ first line', '', '  third line', rule, '', mode]), []);
+  // A wrapped input over three rows.
+  assert.deepEqual(noticeRowsOf([rule, '❯ ' + 'x'.repeat(26), '  ' + 'x'.repeat(26), '  ' + 'x'.repeat(18), rule, '  ⚠ demo-mod: sent 10:30', mode]), ['⚠ demo-mod: sent 10:30']);
+  // A stub shell's unboxed prompt.
+  assert.deepEqual(noticeRowsOf(['PS C:\\x> ', '❯', '  ⚠ demo-mod: sent 10:30', mode]), ['⚠ demo-mod: sent 10:30']);
+  // No mode row below the box.
+  assert.deepEqual(noticeRowsOf(['  ⏸ manual mode on', rule, '❯', rule, '  /rename  Rename the conversation']), []);
+  // A boxed prompt with no bottom rule.
+  assert.deepEqual(noticeRowsOf([rule, '❯ typing', '  ⏸ manual mode on']), []);
+  // An ask dialog.
+  assert.deepEqual(noticeRowsOf(['● Bash(rm x)', '╭───', '│ Do you want to proceed?', '│ ❯ 1. Yes', '│   2. No', '╰───', '  ⏸ manual mode on']), []);
+  // An alternate-screen program.
+  assert.deepEqual(noticeRowsOf(['~', '~', '"x.txt" 1L, 2B']), []);
+  // The cap.
+  assert.equal(NOTICE_ROWS_MAX, 4);
+  assert.deepEqual(
+    noticeRowsOf([rule, '❯', rule, ...['a', 'b', 'c', 'd', 'e', 'f'].map((n, i) => `  ⚠ ${n}: ${i + 1}`), '  ⏸ manual mode on']),
+    ['⚠ a: 1', '⚠ b: 2', '⚠ c: 3', '⚠ d: 4'],
+  );
+  // The ask card never takes a band row.
+  assert.deepEqual(answerOptions([rule, '❯', rule, '  ⚠ demo-mod: sent 10:30', '', mode]), []);
 });
 
 test('rcUrlOf: the latest connect line\'s link, else null (M9 fix 889)', () => {

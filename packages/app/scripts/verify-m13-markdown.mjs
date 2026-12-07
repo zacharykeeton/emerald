@@ -58,6 +58,8 @@ const readmeText = [
   '',
   'A refused page for the Ctrl+click: [port nine](http://127.0.0.1:9/863).',
   '',
+  'A mail link: [write](mailto:x@example.test?subject=m13).',
+  '',
 ].join('\n');
 fs.writeFileSync(readme, readmeText);
 fs.writeFileSync(hello, '{\n  "a": 1\n}\n');
@@ -184,6 +186,32 @@ try {
     await s.waitFor(`!!document.querySelector('.markdown-view')`, 'back on the README');
   }
   step('M9 fix 863: a Ctrl+click on a link in a markdown tab opens a browser pane beside the focused pane, the panes in front, and nothing goes to the browser');
+
+  // M9 fix 1209: a mailto link in a markdown tab goes to the mail app
+  // through openExternal, plain click or Ctrl+click, and never opens a
+  // browser pane, which would only refuse it.
+  {
+    const mailUrl = 'mailto:x@example.test?subject=m13';
+    const mailLink = `[...document.querySelectorAll('.markdown a')].find((a) => a.getAttribute('href') === ${JSON.stringify(mailUrl)})`;
+    expect(await s.evalJs(`!!${mailLink}`), 'fix 1209: the mail link keeps its href');
+    for (const ctrlKey of [false, true]) {
+      const what = ctrlKey ? 'a Ctrl+click' : 'a plain click';
+      const heldBefore = heldCount(mailUrl);
+      await s.evalJs(`window.__opened = null`);
+      await s.evalJs(`${mailLink}.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: ${ctrlKey} }))`);
+      if (stubbed) {
+        await s.waitFor(`window.__opened === ${JSON.stringify(mailUrl)}`, `fix 1209: ${what} on the mail link reached openExternal`, 3000);
+      } else {
+        const until = Date.now() + 3000;
+        while (heldCount(mailUrl) === heldBefore && Date.now() < until) await sleep(100);
+        expect(heldCount(mailUrl) === heldBefore + 1, `fix 1209: ${what} on the mail link went to openExternal (${heldCount(mailUrl) - heldBefore} held lines)`);
+      }
+    }
+    await sleep(300);
+    expect(await s.evalJs(`document.querySelectorAll('.pane').length === 1`), `fix 1209: no browser pane opened (${await s.evalJs(`document.querySelectorAll('.pane').length`)} panes)`);
+    expect((await s.evalJs(`location.href`)) === href, 'fix 1209: the window did not navigate');
+  }
+  step('M9 fix 1209: a mailto link in a markdown tab, plain or Ctrl+clicked, goes to openExternal and opens no browser pane');
 
   // A write on disk shows without a refresh, and the place is kept.
   await s.evalJs(`document.querySelector('.markdown-view').scrollTop = 400`);

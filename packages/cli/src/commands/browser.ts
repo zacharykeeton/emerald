@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { BROWSER_ELEMENT_REF, BROWSER_FILTER_CHARS, BROWSER_FILTER_REF, BROWSER_PROFILE, BROWSER_TIMEOUT_MS, browserUrl, closePane, dragOffset, pagePoint, currentTab, findPane, focusPane, paneShowingIn, replaceTab, setPaneView, splitPane } from '@emerald/shared';
-import type { BrowserAnswer, BrowserFilter, BrowserVerb } from '@emerald/shared';
+import { BROWSER_ELEMENT_REF, BROWSER_FILTER_CHARS, BROWSER_FILTER_REF, BROWSER_PROFILE, BROWSER_TIMEOUT_MS, browserUrl, closePane, dragOffset, pagePoint, currentTab, findPane, focusPane, paneShowingIn, replaceTab, setPaneView, splitPane, VIEWPORT_MAX, VIEWPORT_MIN, viewportFits, viewportOf, withViewport } from '@emerald/shared';
+import type { BrowserAnswer, BrowserFilter, BrowserPaneView, BrowserVerb } from '@emerald/shared';
 import { integerOption, parse, positionals, readText } from '../args.ts';
 import { browserTarget } from '../browser-target.ts';
 import { CliError, EXIT, NO_WINDOW, usageError } from '../cli-error.ts';
@@ -42,6 +42,8 @@ const BROWSER_CLICK_POINT_LEVEL = 75;
 const BROWSER_CLOSE_LEVEL = 76;
 // The first daemon and window that take upload --selector (M9 fix 970).
 const BROWSER_UPLOAD_SELECTOR_LEVEL = 76;
+// The first daemon that keeps a browser view's viewport (M9 fix 1206).
+const BROWSER_VIEWPORT_LEVEL = 86;
 
 const USAGE = [
   'emmer browser <verb> [<args>] [--pane <id>] [--json]',
@@ -55,6 +57,7 @@ const USAGE = [
   '  key <key>                     one key: Enter, Escape, Tab, an arrow, a letter, with Ctrl+, Shift+ or Alt+ before it',
   '  eval <js>|--stdin|--file <path>  an expression run in the page; prints its value as JSON',
   "  screenshot                    a PNG of the page under the emerald home; prints its path, the page's size in CSS pixels and the device pixels in one CSS pixel",
+  "  viewport <w>x<h>|<w>|fit      the page held at that size in CSS pixels inside its pane, whatever the pane's size; a width alone takes the pane's height, fit gives the page the pane again",
   '  wait <text|ref> [--timeout <s>]  until the text is on the page, in a field\'s value or an aria-label, or the control is on screen (10 s by default)',
   '  navigate <url> [--timeout <s>]   the page loaded at that URL (http://, https:// or host:port)',
   '  upload <ref>|--selector <css> <path>  a file set on a file input; --selector names the input by CSS, for a hidden one the snapshot does not list',
@@ -66,9 +69,10 @@ const USAGE = [
 ].join('\n');
 
 // Each verb's positionals, under names that make its own messages.
-const ARGS: Record<BrowserVerb | 'open' | 'close', string[]> = {
+const ARGS: Record<BrowserVerb | 'open' | 'close' | 'viewport', string[]> = {
   open: ['url'],
   close: [],
+  viewport: ['size'],
   snapshot: [],
   click: ['ref'],
   hover: ['ref'],
@@ -163,6 +167,12 @@ export async function runBrowser(argv: string[]): Promise<number> {
   if ((verb === 'click' || verb === 'hover') && !/^@?e\d+$/.test(args[0]!) && pagePoint(args[0]!) === null) {
     throw usageError(`${verb} takes a ref or x,y in the page's CSS pixels, such as @e7 or 120,300; got ${JSON.stringify(args[0])}`);
   }
+  // M9 fix 1208: the held size, read before the pipe.
+  const size = verb === 'viewport' ? viewportOf(args[0]!) : null;
+  if (verb === 'viewport') {
+    if (size === null) throw usageError(`viewport takes <w>x<h>, <w> or fit, such as 390x844 or 390; got ${JSON.stringify(args[0])}`);
+    if (size !== 'fit' && !viewportFits(size)) throw usageError(`viewport takes a width and a height of ${VIEWPORT_MIN} to ${VIEWPORT_MAX} CSS pixels; got ${JSON.stringify(args[0])}`);
+  }
   // M9 fix 875: a snapshot's printed rows kept to a name or a region.
   if (v.name !== undefined && verb !== 'snapshot') throw usageError('--name is for snapshot');
   if (v.within !== undefined && verb !== 'snapshot') throw usageError('--within is for snapshot');
@@ -172,8 +182,8 @@ export async function runBrowser(argv: string[]): Promise<number> {
   const filtered = v.name !== undefined || v.within !== undefined;
   const fromPoint = (verb === 'drag' || verb === 'click' || verb === 'hover') && pagePoint(args[0]!) !== null;
   const closing = verb === 'close';
-  const needs = closing ? BROWSER_CLOSE_LEVEL : selector !== undefined ? BROWSER_UPLOAD_SELECTOR_LEVEL : fromPoint ? (verb === 'drag' ? BROWSER_POINT_LEVEL : BROWSER_CLICK_POINT_LEVEL) : verb === 'drag' || filtered ? BROWSER_DRAG_LEVEL : BROWSER_LEVEL;
-  const what = closing ? 'emmer browser close' : selector !== undefined ? 'emmer browser upload --selector' : fromPoint ? `emmer browser ${verb} from a point` : verb === 'drag' ? 'emmer browser drag' : filtered ? 'emmer browser snapshot --name and --within' : 'emmer browser';
+  const needs = verb === 'viewport' ? BROWSER_VIEWPORT_LEVEL : closing ? BROWSER_CLOSE_LEVEL : selector !== undefined ? BROWSER_UPLOAD_SELECTOR_LEVEL : fromPoint ? (verb === 'drag' ? BROWSER_POINT_LEVEL : BROWSER_CLICK_POINT_LEVEL) : verb === 'drag' || filtered ? BROWSER_DRAG_LEVEL : BROWSER_LEVEL;
+  const what = verb === 'viewport' ? 'emmer browser viewport' : closing ? 'emmer browser close' : selector !== undefined ? 'emmer browser upload --selector' : fromPoint ? `emmer browser ${verb} from a point` : verb === 'drag' ? 'emmer browser drag' : filtered ? 'emmer browser snapshot --name and --within' : 'emmer browser';
   const own = process.env['EMERALD_SESSION_ID'];
   // M9 fix 969: close puts away only a pane this session opened, so a
   // caller outside emerald has none.
@@ -202,6 +212,19 @@ export async function runBrowser(argv: string[]): Promise<number> {
       return EXIT.ok;
     }
     const { tab, pane } = browserTarget(layout, own, v.pane);
+    // M9 fix 1208: the held size written to the record, as close edits the
+    // layout itself; the window places the page on the layout push, so this
+    // needs no window and the page takes the size when one opens.
+    if (verb === 'viewport') {
+      const next = size === 'fit' || size === null ? undefined : size;
+      await client.request('layout.set', { layout: replaceTab(layout, setPaneView(tab, pane.id, withViewport(pane.view as BrowserPaneView, next))) });
+      const where = `the page in pane ${shortId(pane.id)} on tab ${tab.name}`;
+      if (v.json) printJson({ pane: pane.id, tab: tab.name, viewport: next ?? null });
+      else if (next === undefined) println(`${where} fits the pane again`);
+      else if (next.height === undefined) println(`${where} is held at ${next.width} wide, its height the pane's`);
+      else println(`${where} is held at ${next.width}x${next.height}`);
+      return EXIT.ok;
+    }
     if (closing) {
       if (pane.view?.kind !== 'browser' || pane.view.openedBy !== own) throw new CliError(`pane ${shortId(pane.id)} was not opened by this session; the person closes it`);
       // The revision read travels with the edit, as open's does.

@@ -35,9 +35,10 @@ test('a reply image resolves against the session folder (M9 fix 716)', () => {
   assert.ok(html.includes('src="file:///C:/repo/img/a.png"'), html);
 });
 
-test('a link with another scheme or an anchor loses its href and gains no path (M9 fix 716)', () => {
-  const { html } = renderReply('[mail](mailto:a@b.c) and [top](#x)', 'C:\\repo', () => undefined);
-  assert.ok(html.includes('<a>mail</a>'), html);
+test('a link with another scheme or an anchor loses its href and gains no path; a mailto keeps its href (M9 fixes 716 and 1209)', () => {
+  const { html } = renderReply('[mail](mailto:a@b.c), [app](vscode://x) and [top](#x)', 'C:\\repo', () => undefined);
+  assert.ok(html.includes('<a href="mailto:a@b.c">mail</a>'), html);
+  assert.ok(html.includes('<a>app</a>'), html);
   assert.ok(html.includes('<a>top</a>'), html);
 });
 

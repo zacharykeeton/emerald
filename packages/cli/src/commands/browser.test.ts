@@ -459,3 +459,57 @@ test('close outside emerald, and close on a daemon older than 76, are refused', 
   assert.equal(err.message, "emmerd fake is older than emmer browser close (level 75, needs 76); restart it from the app's banner");
   assert.deepEqual(sets, []);
 });
+
+// M9 fix 1208: viewport writes the held size to the record, as close does.
+const heldView = (l: Layout) => listPanes(currentTab(l)).find((p) => p.id === BROWSER_PANE)!.view as Record<string, unknown>;
+
+test('viewport holds the page at a size or a width and fit drops it, with no window and no browser.run', async () => {
+  level = 86;
+  layout = freshLayout(true, OWN);
+  let r = await capture(() => runBrowser(['viewport', '390x844']));
+  assert.equal(r.code, EXIT.ok);
+  assert.equal(r.out, "the page in pane bbbbbbbb on tab main is held at 390x844\n");
+  assert.equal(sets.length, 1);
+  assert.deepEqual(heldView(sets[0]!), { kind: 'browser', url: 'http://127.0.0.1:9/', openedBy: OWN, viewport: { width: 390, height: 844 } });
+  assert.equal(sets[0]!.revision, 4);
+  assert.deepEqual(runs, []);
+  r = await capture(() => runBrowser(['viewport', '390']));
+  assert.equal(r.out, "the page in pane bbbbbbbb on tab main is held at 390 wide, its height the pane's\n");
+  assert.deepEqual(heldView(sets[1]!)['viewport'], { width: 390 });
+  layout = sets[0]!;
+  r = await capture(() => runBrowser(['viewport', 'fit']));
+  assert.equal(r.out, 'the page in pane bbbbbbbb on tab main fits the pane again\n');
+  assert.equal(Object.hasOwn(heldView(sets[2]!), 'viewport'), false);
+  assert.equal(heldView(sets[2]!)['openedBy'], OWN);
+  r = await capture(() => runBrowser(['viewport', '390x844', '--json']));
+  assert.deepEqual(JSON.parse(r.out), { pane: BROWSER_PANE, tab: 'main', viewport: { width: 390, height: 844 } });
+  r = await capture(() => runBrowser(['viewport', 'fit', '--json']));
+  assert.deepEqual(JSON.parse(r.out), { pane: BROWSER_PANE, tab: 'main', viewport: null });
+  assert.deepEqual(runs, []);
+});
+
+test('viewport refuses a missing, a malformed and an out-of-bounds size, and a flag of another verb, before the pipe', async () => {
+  level = 86;
+  const cases: [string[], RegExp | string][] = [
+    [['viewport'], /missing size/],
+    [['viewport', 'wide'], 'viewport takes <w>x<h>, <w> or fit, such as 390x844 or 390; got "wide"'],
+    [['viewport', '390x'], 'viewport takes <w>x<h>, <w> or fit, such as 390x844 or 390; got "390x"'],
+    [['viewport', '100'], 'viewport takes a width and a height of 200 to 3840 CSS pixels; got "100"'],
+    [['viewport', '390x5000'], 'viewport takes a width and a height of 200 to 3840 CSS pixels; got "390x5000"'],
+    [['viewport', '390', '--timeout', '5'], '--timeout is for wait and navigate'],
+  ];
+  for (const [argv, want] of cases) {
+    const err = await failure(runBrowser(argv));
+    assert.equal(err.exitCode, EXIT.usage, argv.join(' '));
+    if (typeof want === 'string') assert.equal(err.message, want);
+    else assert.match(err.message, want);
+  }
+  assert.deepEqual(sets, []);
+});
+
+test('viewport on a daemon older than 86 is refused and writes nothing', async () => {
+  level = 85;
+  const err = await failure(runBrowser(['viewport', '390']));
+  assert.equal(err.message, "emmerd fake is older than emmer browser viewport (level 85, needs 86); restart it from the app's banner");
+  assert.deepEqual(sets, []);
+});

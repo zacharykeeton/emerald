@@ -66,10 +66,11 @@ export type TabDropTarget = { tabId: string } | { newTab: true };
 // The tab on show is never a target, for a title (a drop on its own tab
 // is nothing) and for a row alike, since its panes are the targets
 // there; with no layout yet nothing is.
-export function tabDropTarget(tabId: string | null, onAdd: boolean, currentTabId: string | null): TabDropTarget | null {
+// M9 fix 1218: fromFileTab, a drag from a file tab, takes the tab on show too, since the file is not in it.
+export function tabDropTarget(tabId: string | null, onAdd: boolean, currentTabId: string | null, fromFileTab = false): TabDropTarget | null {
   if (currentTabId === null) return null;
   if (onAdd) return { newTab: true };
-  if (tabId !== null && tabId !== currentTabId) return { tabId };
+  if (tabId !== null && (tabId !== currentTabId || fromFileTab)) return { tabId };
   return null;
 }
 
@@ -77,6 +78,23 @@ export function tabDropTarget(tabId: string | null, onAdd: boolean, currentTabId
 // goes to the window under it.
 export function pastEdge(p: Point, width: number, height: number): boolean {
   return p.x < 0 || p.y < 0 || p.x >= width || p.y >= height;
+}
+
+// M9 fix 1218: the share of a layout tab, from each side, that still
+// reorders when a file tab slides over it on the strip; the middle half
+// between takes the file as a pane. Measured on the .tab-panes box, which
+// is the whole tab.
+export const TAB_REORDER_BAND = 0.25;
+
+// The layout tab whose middle half holds x, or null. The quarter's own
+// edge counts as the middle, as zoneAt's centre does.
+export function tabDropIn(slots: readonly { tabId: string; left: number; right: number }[], x: number): string | null {
+  for (const s of slots) {
+    const w = s.right - s.left;
+    if (w <= 0) continue;
+    if (x >= s.left + w * TAB_REORDER_BAND && x <= s.right - w * TAB_REORDER_BAND) return s.tabId;
+  }
+  return null;
 }
 
 // M9 fix 1162: what a drag carries, as far as a pane's overlay says it:

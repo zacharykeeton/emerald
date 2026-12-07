@@ -144,7 +144,9 @@ export const PROTOCOL_VERSION = 1;
 //  85: M9 fix 1188, activity.totals adds the ledger's months of the generations dropped past the budget, and its historyFrom reaches back to the first of them
 //  85: M9 fix 1189, agent request points on activity.spans (agent and count on a point, read from the subagents' transcripts at each Stop and SubagentStop and kept as the daemon's own agentUsage lines in hooks.jsonl) and agentsFrom on activity.totals, the day the agents' requests and tokens began to be counted
 //  85: M9 fix 1191, former.list and former.set, a folder's former folders (former-folders.json), counted with it by activity.totals, which names them in former
-export const DAEMON_FEATURE_LEVEL = 85;
+//  86: M9 fix 1204, hosts.set and hosts.json take shell 'cmd', a Windows host whose ssh shell is cmd.exe
+//  86: M9 fix 1206, viewport on a browser view, { width, height? } in CSS pixels from 200 to 3840, the page held at that size inside its pane; dropped, never refused, outside those bounds
+export const DAEMON_FEATURE_LEVEL = 86;
 
 // The level at which the daemon keeps the remote hosts record and pushes
 // hosts.changed (M9 fix 1080).
@@ -161,7 +163,7 @@ export interface HostRecord {
   destination: string;                // what ssh is given: a Host of ~/.ssh/config, or user@host
   os?: 'win32' | 'darwin' | 'linux';  // read at first contact, absent until then
   arch?: string;                      // 'x64' | 'arm64', node's spelling
-  shell?: 'powershell' | 'sh';        // what sshd runs the command in, read at first contact
+  shell?: 'powershell' | 'sh' | 'cmd';  // what sshd runs the command in, read at first contact; cmd is PowerShell reached through cmd.exe (M9 fix 1204)
   home?: string;                      // the host's home folder, absolute, in the host's spelling
   nodeVersion?: string;               // the kit's Node on the host, once copied
   kitVersion?: string;                // the emerald version on the host, once copied

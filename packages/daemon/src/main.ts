@@ -158,11 +158,15 @@ async function main(): Promise<void> {
       const result = isUnhosted ? unhosted.apply(sessionId, payload, at) : (manager?.applyHook(sessionId, payload, at) ?? { outcome: 'unknown-session' });
       activity.recordHook(sessionId, payload, at, result, isUnhosted);
       // The agents' transcripts read on at each turn's end and each agent's
-      // (M9 fix 1189), after the load, as the presence lines are.
+      // (M9 fix 1189), after the load, as the presence lines are. An
+      // internal agent's untyped SubagentStop (fix 1215) starts a scan too;
+      // it finds no file of its own, and fix 1214's memory leaves the rest
+      // of the folder unopened.
       const transcript = payload.transcript_path;
       if ((payload.hook_event_name === 'Stop' || payload.hook_event_name === 'SubagentStop') && typeof transcript === 'string' && transcript !== '') {
         void activity.loaded.then(() => agentScanner?.scan(sessionId, transcript, at));
       }
+      if (payload.hook_event_name === 'SessionEnd') void activity.loaded.then(() => agentScanner?.forget(sessionId));
       return result;
     },
     {
