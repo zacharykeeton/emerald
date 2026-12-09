@@ -440,7 +440,6 @@ function SizeCard({ paneId, viewport, onPick, card }: { paneId: string; viewport
           aria-invalid={wrong === 'width' ? 'true' : undefined}
           value={width}
           onChange={(ev) => setWidth(ev.target.value)}
-          onMouseDown={(ev) => ev.stopPropagation()}
           onKeyDown={onKey}
         />
         <span className="browser-size-by"> × </span>
@@ -453,7 +452,6 @@ function SizeCard({ paneId, viewport, onPick, card }: { paneId: string; viewport
           aria-invalid={wrong === 'height' ? 'true' : undefined}
           value={height}
           onChange={(ev) => setHeight(ev.target.value)}
-          onMouseDown={(ev) => ev.stopPropagation()}
           onKeyDown={onKey}
         />
         <button className="files-button browser-size-set" onClick={set}>

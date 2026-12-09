@@ -281,9 +281,6 @@ export function AnswerPopover({ session, anchor, onClose, onEnter, onLeave }: Ca
                 onChange={(ev) => setFree(ev.target.value)}
                 onFocus={() => setFreeFocused(true)}
                 onBlur={() => setFreeFocused(false)}
-                // As the box below: the card's own press handler keeps the
-                // terminal's focus, and the input needs it to take typing.
-                onMouseDown={(ev) => ev.stopPropagation()}
                 onKeyDown={(ev) => {
                   // Escape closes the card, as the box's does.
                   if (ev.key === 'Escape') onClose();
@@ -336,9 +333,6 @@ export function AnswerPopover({ session, anchor, onClose, onEnter, onLeave }: Ca
             placeholder="Type an answer and press Enter"
             value={text}
             onChange={(ev) => setText(ev.target.value)}
-            // The card's own press handler keeps the terminal's focus;
-            // the box needs it to take typing.
-            onMouseDown={(ev) => ev.stopPropagation()}
             onKeyDown={(ev) => {
               if (ev.key === 'Escape') onClose();
               // Enter on the key itself rather than a form's submit, which

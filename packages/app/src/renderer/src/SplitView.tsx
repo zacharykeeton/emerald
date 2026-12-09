@@ -1,10 +1,14 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { LayoutNode, LayoutTab, SplitDirection } from '@emerald/shared';
 import { listPanes, setRatio } from '@emerald/shared';
 import { pullPane, pullSource } from './actions.ts';
 import { Pane } from './Pane.tsx';
 import { ViewPane } from './ViewPane.tsx';
 import { editTab } from './store.ts';
+import { collapsedSide } from './collapse-model.ts';
+import type { CollapsedPanes } from './collapse-model.ts';
+import { expandPane, getUiState, useUi } from './ui.ts';
+import { expandHeld } from './collapse.ts';
 
 interface Props {
   tab: LayoutTab;
@@ -23,9 +27,20 @@ interface Props {
 // behind them keep their size until the pane is visible again.
 export function SplitView({ tab, current, zoomedPaneId }: Props) {
   const zoomPath = zoomedPaneId === null ? null : pathTo(tab.root, zoomedPaneId);
+  const { collapsedPanes } = useUi();
+  // M9 fix 1220, the one expand rule: a collapsed pane never holds the
+  // keyboard. Every "show me this session" path (a sidebar row, a
+  // notification, jump-to-waiting) ends in focusing the pane, so each of
+  // them expands it here; a zoomed pane draws whole and is left alone, and
+  // so is one whose zoom is on its way (M9 fix 1221: the zoom keeps the
+  // collapse for the way back), read live since the zoom lands after the focus.
+  useEffect(() => {
+    const id = tab.focusedPaneId;
+    if (current && collapsedPanes.has(id) && id !== zoomedPaneId && !expandHeld(id) && getUiState().zoomedPaneId !== id) expandPane(id);
+  }, [current, tab.focusedPaneId, collapsedPanes, zoomedPaneId]);
   return (
     <div className={zoomPath === null ? 'splitview' : 'splitview zoomed'} data-tab-id={tab.id} data-zoomed-pane={zoomedPaneId ?? undefined}>
-      <Node node={tab.root} focusedPaneId={current ? tab.focusedPaneId : null} zoomPath={zoomPath} paneCount={listPanes(tab).length} shown={current} />
+      <Node node={tab.root} focusedPaneId={current ? tab.focusedPaneId : null} zoomPath={zoomPath} paneCount={listPanes(tab).length} shown={current} collapsed={collapsedPanes} />
     </div>
   );
 }
@@ -40,7 +55,7 @@ function pathTo(node: LayoutNode, paneId: string): Set<string> | null {
   return below;
 }
 
-function Node({ node, focusedPaneId, zoomPath, paneCount, shown }: { node: LayoutNode; focusedPaneId: string | null; zoomPath: Set<string> | null; paneCount: number; shown: boolean }) {
+function Node({ node, focusedPaneId, zoomPath, paneCount, shown, collapsed }: { node: LayoutNode; focusedPaneId: string | null; zoomPath: Set<string> | null; paneCount: number; shown: boolean; collapsed: CollapsedPanes }) {
   const containerRef = useRef<HTMLDivElement>(null);
   if (node.kind === 'pane') {
     if (node.view !== null) return <ViewPane key={node.id} paneId={node.id} view={node.view} focused={node.id === focusedPaneId} onlyPane={paneCount === 1} shown={shown} />;
@@ -49,14 +64,20 @@ function Node({ node, focusedPaneId, zoomPath, paneCount, shown }: { node: Layou
   const onPath = zoomPath !== null && zoomPath.has(node.id);
   const firstHidden = onPath && !zoomPath.has(node.first.id);
   const secondHidden = onPath && !zoomPath.has(node.second.id);
+  // M9 fix 1220: a collapsed side keeps its own box (the 28 px bar or the
+  // title's height) and the other side takes the rest; the ratio is left
+  // alone, so an expand puts the old sizes back. Under a zoom the
+  // collapse is not drawn.
+  const side = zoomPath === null ? collapsedSide(node, collapsed) : null;
+  const firstStyle = side === 'first' ? { flex: '0 0 auto' } : side === 'second' ? { flex: '1 1 0%' } : { flexBasis: onPath ? '100%' : `${node.ratio * 100}%` };
   return (
     <div className={`split split-${node.direction}`} data-split-id={node.id} ref={containerRef}>
-      <div className="split-first" style={{ flexBasis: onPath ? '100%' : `${node.ratio * 100}%` }} hidden={firstHidden}>
-        <Node key={node.first.id} node={node.first} focusedPaneId={focusedPaneId} zoomPath={zoomPath} paneCount={paneCount} shown={shown} />
+      <div className="split-first" style={firstStyle} hidden={firstHidden} data-collapsed={side === 'first' || undefined}>
+        <Node key={node.first.id} node={node.first} focusedPaneId={focusedPaneId} zoomPath={zoomPath} paneCount={paneCount} shown={shown} collapsed={collapsed} />
       </div>
-      <Gutter splitId={node.id} direction={node.direction} containerRef={containerRef} hidden={onPath} />
-      <div className="split-second" hidden={secondHidden}>
-        <Node key={node.second.id} node={node.second} focusedPaneId={focusedPaneId} zoomPath={zoomPath} paneCount={paneCount} shown={shown} />
+      <Gutter splitId={node.id} direction={node.direction} containerRef={containerRef} hidden={onPath || side !== null} />
+      <div className="split-second" hidden={secondHidden} data-collapsed={side === 'second' || undefined}>
+        <Node key={node.second.id} node={node.second} focusedPaneId={focusedPaneId} zoomPath={zoomPath} paneCount={paneCount} shown={shown} collapsed={collapsed} />
       </div>
     </div>
   );

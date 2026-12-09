@@ -13,12 +13,13 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { CTRL, SHIFT, emeraldHome, expect, freshPort, getLayout, killTree, launch, leaves, sleep, splitWithShell, startSessionByKey, startShellByKey, step, stopDaemon, zreq } from './cdp.mjs';
+import { ALT, CTRL, SHIFT, emeraldHome, expect, freshPort, getLayout, killTree, launch, leaves, sleep, splitWithShell, startSessionByKey, startShellByKey, step, stopDaemon, zreq } from './cdp.mjs';
 
+// 480 s since M9 fix 1220's two real Claudes and their collapse reads.
 setTimeout(() => {
-  console.error('[verify] WATCHDOG: run exceeded 360 s');
+  console.error('[verify] WATCHDOG: run exceeded 480 s');
   process.exit(3);
-}, 360000);
+}, 480000);
 
 const read = async (s, id) => Buffer.from((await zreq(s, 'session.read', { sessionId: id })).data, 'base64').toString();
 
@@ -258,7 +259,7 @@ try {
   await s.waitFor(`!document.querySelector('.pane-menu')`, 'menu closed');
   step('M9 fix 989: a right-click on a shell pastes with no pane menu, and Shift+right-click opens the menu with nothing pasted');
   // Five since M63: split right, split down, the shade, hide and close.
-  expect((await s.evalJs(`document.querySelectorAll('[data-pane-id=${JSON.stringify(p3)}] .pane-title-actions button').length`)) === 6, 'six title bar buttons (the focus button among them since M9 fix 181)');
+  expect((await s.evalJs(`document.querySelectorAll('[data-pane-id=${JSON.stringify(p3)}] .pane-title-actions button').length`)) === 7, 'seven title bar buttons (the focus and collapse buttons among them since M9 fixes 181 and 1220)');
   // M9 fix 589: a half-typed line in a shell under the pane menu is kept
   // when the menu's Escape closes it. The menu is opened by a dispatched
   // Shift+contextmenu on the term-host (fix 989); the expression only evaluates to
@@ -1231,6 +1232,280 @@ try {
   await pickRow768(`.picker-overlay .action-row[data-scope="window"][data-scheme=${JSON.stringify(root768)}]`);
   await s.waitFor(`document.documentElement.dataset.scheme === ${JSON.stringify(root768)}`, 'the window back on its scheme');
   step("M9 fix 768: >colours: lists Terminal colours: <name> with the window's checked and Enter sets the window's scheme; >this session: lists This session: The window's and the schemes, and Enter puts Solarized Dark on the session's record and clears it again");
+
+  // M9 fix 1220: a pane collapses to a bar beside its sibling, or to its
+  // title in a column split, and expands back at the size it had. Two real
+  // Claudes in a row on a tab of their own: W taken to working by its
+  // hooks, Q left at its trust dialog, which the daemon reads as asking.
+  await s.evalJs(`document.querySelector('.tab-add').click()`);
+  await s.waitFor(`!!document.querySelector('.tab.tab-panes[data-current]') && document.querySelectorAll('.layout-tab:not([hidden]) .pane').length >= 1`, 'a fresh tab for the collapse');
+  const sel1220 = (id) => `[data-pane-id=${JSON.stringify(id)}]`;
+  const box1220 = (selector) => s.evalJs(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (el === null) return null; const r = el.getBoundingClientRect(); return { width: r.width, height: r.height }; })()`);
+  const term1220 = (id) => s.evalJs(`(() => { const t = document.querySelector(${JSON.stringify(sel1220(id) + ' .term-host')})?.emeraldTerm; return t ? { cols: t.cols, rows: t.rows } : null; })()`);
+  const focused1220 = async () => (await getLayout(s)).focusedPaneId;
+  const waitFocus1220 = async (id, what) => {
+    for (let i = 0; i < 50 && (await focused1220()) !== id; i++) await sleep(100);
+    expect((await focused1220()) === id, `fix 1220: ${what}, the focused pane is ${await focused1220()}`);
+  };
+  const stored1220 = () => s.evalJs(`localStorage.getItem('emerald.collapsedPanes')`);
+  const paneW = (await getLayout(s)).focusedPaneId;
+  await startSessionByKey(s, { kind: 'claude', cwd: dir1131 });
+  const w1220 = await waitNewSession1131(paneW, null, 'Claude W in the fresh tab');
+  await post1131(w1220, 'SessionStart');
+  await post1131(w1220, 'UserPromptSubmit', { prompt: 'collapse frame' });
+  await s.waitFor(`document.querySelector(${JSON.stringify(row1131(w1220))})?.dataset.state === 'working'`, 'Claude W working', 10000);
+  await s.evalJs(`document.querySelector(${JSON.stringify(sel1220(paneW) + ' .pane-split-right')}).click()`);
+  await s.waitFor(`(async () => { const l = (await window.emerald.request('layout.get', {})).layout; const t = l.tabs.find((x) => x.id === l.currentTabId); return t.root.kind === 'split' && t.focusedPaneId !== ${JSON.stringify(paneW)}; })()`, 'an empty pane beside W');
+  const paneQ = await focused1220();
+  await startSessionByKey(s, { kind: 'claude', cwd: dir1131 });
+  const q1220 = await waitNewSession1131(paneQ, null, 'Claude Q beside W');
+  await s.waitFor(`document.querySelector(${JSON.stringify(row1131(q1220))})?.dataset.state === 'needs-input'`, 'Claude Q asking at its trust dialog', 20000);
+  const qName1220 = await nameOf1131(q1220);
+  let layout1220 = await getLayout(s);
+  const root1220 = layout1220.root.id;
+  const ratio1220 = layout1220.root.ratio;
+  const splitSel1220 = `.split[data-split-id=${JSON.stringify(root1220)}]`;
+  const split1220 = await box1220(splitSel1220);
+  const wBefore1220 = await box1220(sel1220(paneW));
+  const qBefore1220 = await box1220(sel1220(paneQ));
+  await s.waitFor(`(document.querySelector(${JSON.stringify(sel1220(paneQ) + ' .term-host')})?.emeraldTerm?.cols ?? 0) > 20`, "Q's terminal fitted");
+  const qTerm1220 = await term1220(paneQ);
+
+  // (2) Collapse Q by its title's button: focus goes to W, Q is its bar.
+  const qHost1220 = await centerOf(s, sel1220(paneQ) + ' .term-host');
+  await s.click(qHost1220.x, qHost1220.y);
+  await waitFocus1220(paneQ, 'a click on Q focuses it');
+  const qButton1220 = await centerOf(s, sel1220(paneQ) + ' .pane-collapse');
+  await s.click(qButton1220.x, qButton1220.y);
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1220(paneQ))})?.dataset.collapsed === 'row'`, 'Q collapsed to its bar');
+  await waitFocus1220(paneW, 'the collapse moves the focus to W');
+  await sleep(300);
+  const qSide1220 = await box1220(`${splitSel1220} > .split-second`);
+  const wCollapsed1220 = await box1220(sel1220(paneW));
+  expect(Math.abs(qSide1220.width - 28) <= 1, `fix 1220: Q's side is the 28 px bar, got ${JSON.stringify(qSide1220)}`);
+  expect(Math.abs(wCollapsed1220.width - (split1220.width - 28)) <= 1, `fix 1220: W takes the split less the bar, got ${wCollapsed1220.width} of ${split1220.width}`);
+  const barRead1220 = await s.evalJs(`(() => { const bar = document.querySelector(${JSON.stringify(sel1220(paneQ) + ' .pane-collapsed-bar')}); const g = document.querySelector(${JSON.stringify(`.gutter[data-split-id=${JSON.stringify(root1220)}]`)}); const wTitle = document.querySelector(${JSON.stringify(sel1220(paneW) + ' .pane-title')}); return { name: bar?.querySelector('.pane-collapsed-name')?.textContent ?? null, tone: bar?.dataset.tone ?? null, bg: bar === null ? null : getComputedStyle(bar).backgroundColor, wBg: getComputedStyle(wTitle).backgroundColor, gutterHidden: g === null || g.hidden, wrapRects: document.querySelector(${JSON.stringify(sel1220(paneQ) + ' .term-wrap')})?.getClientRects().length ?? -1 }; })()`);
+  expect(barRead1220.name === qName1220 && barRead1220.tone === 'needs-input' && barRead1220.bg !== barRead1220.wBg, `fix 1220: the bar names Q and wears the asking tint, got ${JSON.stringify(barRead1220)} for ${qName1220}`);
+  expect(barRead1220.gutterHidden && barRead1220.wrapRects === 0, `fix 1220: the gutter and Q's terminal are hidden, got ${JSON.stringify(barRead1220)}`);
+  const qTermCollapsed1220 = await term1220(paneQ);
+  expect(JSON.stringify(qTermCollapsed1220) === JSON.stringify(qTerm1220), `fix 1220: Q's PTY keeps its size, ${JSON.stringify(qTerm1220)} then ${JSON.stringify(qTermCollapsed1220)}`);
+  expect((await stored1220()) === JSON.stringify({ [paneQ]: root1220 }), `fix 1220: the collapse is stored by pane and split, got ${await stored1220()}`);
+  expect((await getLayout(s)).root.ratio === ratio1220, 'fix 1220: the ratio is untouched');
+  await s.screenshot('m9-fix1220-row-collapsed.png');
+
+  // (3) A reload finds Q collapsed, from storage.
+  await s.send('Page.reload');
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1220(paneQ))})?.dataset.collapsed === 'row' && Math.abs((document.querySelector(${JSON.stringify(sel1220(paneQ))})?.getBoundingClientRect().width ?? 0) - 28) <= 1`, 'Q still its 28 px bar after a reload', 15000);
+
+  // (4) Q's sidebar row shows Q, which expands it at the old ratio.
+  await s.evalJs(`document.querySelector(${JSON.stringify(row1131(q1220))}).click()`);
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1220(paneQ))})?.dataset.collapsed === undefined`, "Q expanded by its sidebar row");
+  await waitFocus1220(paneQ, 'the sidebar row focuses Q');
+  await s.waitFor(`(() => { const t = document.querySelector(${JSON.stringify(sel1220(paneQ) + ' .term-host')})?.emeraldTerm; return t?.cols === ${qTerm1220.cols} && t?.rows === ${qTerm1220.rows}; })()`, "Q's terminal back at its size");
+  const qAfter1220 = await box1220(sel1220(paneQ));
+  const wAfter1220 = await box1220(sel1220(paneW));
+  expect(Math.abs(qAfter1220.width - qBefore1220.width) <= 2 && Math.abs(wAfter1220.width - wBefore1220.width) <= 2, `fix 1220: Q and W are back at the ratio's widths, Q ${qBefore1220.width} then ${qAfter1220.width}, W ${wBefore1220.width} then ${wAfter1220.width}`);
+
+  // (7) The pane menu's Collapse after Focus, and Expand from the bar's menu.
+  await openMenuOn(s, paneQ);
+  const labels1220 = await menuItems(s);
+  const from1220 = labels1220.indexOf('Split right');
+  expect(JSON.stringify(labels1220.slice(from1220, from1220 + 4)) === JSON.stringify(['Split right', 'Split down', 'Focus', 'Collapse']), `fix 1220: Collapse follows Focus on Q's menu, got ${JSON.stringify(labels1220)}`);
+  await chooseMenu(s, 'Collapse');
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1220(paneQ))})?.dataset.collapsed === 'row'`, "Q collapsed from its menu");
+  await waitFocus1220(paneW, 'the menu collapse moves the focus to W');
+  const qBar1220 = await centerOf(s, sel1220(paneQ) + ' .pane-collapsed-bar');
+  await s.rightClick(qBar1220.x, qBar1220.y);
+  await s.waitFor(`document.querySelector('.pane-menu')?.dataset.paneId === ${JSON.stringify(paneQ)}`, "the menu on Q's bar");
+  const barLabels1220 = await menuItems(s);
+  expect(barLabels1220.includes('Expand') && !barLabels1220.includes('Collapse'), `fix 1220: the bar's menu offers Expand, got ${JSON.stringify(barLabels1220)}`);
+  expect(await s.evalJs(`document.querySelector(${JSON.stringify(sel1220(paneQ))})?.dataset.collapsed === 'row'`), 'fix 1220: a right-click on the bar leaves it collapsed');
+  await chooseMenu(s, 'Expand');
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1220(paneQ))})?.dataset.collapsed === undefined`, "Q expanded from its bar's menu");
+  await waitFocus1220(paneQ, 'Expand focuses Q');
+
+  // (5) A shell S under W; collapsed, it is its title alone, and W cannot go too.
+  await s.evalJs(`document.querySelector(${JSON.stringify(sel1220(paneW) + ' .pane-split-down')}).click()`);
+  await s.waitFor(`(async () => { const l = (await window.emerald.request('layout.get', {})).layout; const t = l.tabs.find((x) => x.id === l.currentTabId); const ids = []; const walk = (n) => (n.kind === 'pane' ? ids.push(n.id) : (walk(n.first), walk(n.second))); walk(t.root); return ids.length === 3 && t.focusedPaneId !== ${JSON.stringify(paneW)} && t.focusedPaneId !== ${JSON.stringify(paneQ)}; })()`, 'an empty pane under W');
+  const paneS = await focused1220();
+  await startShellByKey(s);
+  await s.waitFor(`!!document.querySelector(${JSON.stringify(sel1220(paneS) + ' .pane-collapse')})`, "S's collapse button");
+  layout1220 = await getLayout(s);
+  const colSplit1220 = leaves(layout1220).length === 3 ? (() => { const find = (n) => (n.kind === 'split' ? ((n.first.id === paneS || n.second.id === paneS) ? n : (find(n.first) ?? find(n.second))) : null); return find(layout1220.root); })() : null;
+  expect(colSplit1220 !== null && colSplit1220.direction === 'column', 'fix 1220: S is in a column split under W');
+  const sBefore1220 = await box1220(sel1220(paneS));
+  const sCollapse1220 = await centerOf(s, sel1220(paneS) + ' .pane-collapse');
+  await s.click(sCollapse1220.x, sCollapse1220.y);
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1220(paneS))})?.dataset.collapsed === 'column'`, 'S collapsed to its title');
+  await waitFocus1220(paneW, 'the column collapse moves the focus to W');
+  await sleep(300);
+  const colSel1220 = `.split[data-split-id=${JSON.stringify(colSplit1220.id)}] > .split-second`;
+  const sSide1220 = await box1220(colSel1220);
+  const sRead1220 = await s.evalJs(`(() => { const p = document.querySelector(${JSON.stringify(sel1220(paneS))}); const t = p.querySelector('.pane-title'); const w = document.querySelector(${JSON.stringify(sel1220(paneW) + ' .pane-collapse')}); return { titleShown: t !== null && t.getClientRects().length > 0, name: t?.querySelector('.pane-name')?.textContent ?? null, wrapRects: p.querySelector('.term-wrap')?.getClientRects().length ?? -1, wDisabled: w?.disabled ?? null, wTitle: w?.title ?? null }; })()`);
+  expect(Math.abs(sSide1220.height - 26) <= 1, `fix 1220: S's side is the title's 26 px, got ${JSON.stringify(sSide1220)}`);
+  expect(sRead1220.titleShown && sRead1220.name !== null && sRead1220.name !== '' && sRead1220.wrapRects === 0, `fix 1220: S shows its title alone, got ${JSON.stringify(sRead1220)}`);
+  expect(sRead1220.wDisabled === true && sRead1220.wTitle === 'The last open pane of this split', `fix 1220: W's collapse is refused while S is collapsed, got ${JSON.stringify(sRead1220)}`);
+  await s.screenshot('m9-fix1220-column-collapsed.png');
+  expect((await s.evalJs(`document.querySelector(${JSON.stringify(sel1220(paneS) + ' .pane-collapse')}).title`)) === 'Expand, back to its size', "fix 1220: S's button says Expand");
+  const sExpand1220 = await centerOf(s, sel1220(paneS) + ' .pane-collapse');
+  await s.click(sExpand1220.x, sExpand1220.y);
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1220(paneS))})?.dataset.collapsed === undefined`, 'S expanded by its button');
+  await sleep(300);
+  const sAfter1220 = await box1220(sel1220(paneS));
+  expect(Math.abs(sAfter1220.height - sBefore1220.height) <= 2, `fix 1220: S is back at the column split's ratio, ${sBefore1220.height} then ${sAfter1220.height}`);
+
+  // (6) The collapse goes with its split: S collapsed, W hidden.
+  const sAgain1220 = await centerOf(s, sel1220(paneS) + ' .pane-collapse');
+  await s.click(sAgain1220.x, sAgain1220.y);
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1220(paneS))})?.dataset.collapsed === 'column'`, 'S collapsed again');
+  await s.evalJs(`document.querySelector(${JSON.stringify(sel1220(paneW) + ' .pane-hide')}).click()`);
+  await s.waitFor(`!document.querySelector(${JSON.stringify(sel1220(paneW))})`, 'W hidden');
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1220(paneS))})?.dataset.collapsed === undefined`, 'S whole once its split is gone');
+  await s.waitFor(`!(localStorage.getItem('emerald.collapsedPanes') ?? '').includes(${JSON.stringify(paneS)})`, 'the prune took S out of storage');
+  await s.evalJs(`document.querySelector(${JSON.stringify(sel1220(paneS) + ' .pane-close')}).click()`);
+  await s.waitFor(`!document.querySelector(${JSON.stringify(sel1220(paneS))})`, 'S closed');
+  await s.evalJs(`document.querySelector(${JSON.stringify(sel1220(paneQ) + ' .pane-close')}).click()`);
+  await s.waitFor(`document.querySelectorAll('.layout-tab:not([hidden]) .pane').length === 1 && !!document.querySelector('.layout-tab:not([hidden]) .empty-pane')`, 'the tab back to one empty pane');
+  await zreq(s, 'session.kill', { sessionId: w1220, remove: true });
+  step('M9 fix 1220: a row split\'s pane collapses to its 28 px bar with its name and the waiting tint, the PTY at its size and focus moved to its neighbour, kept over a reload, expanded by its sidebar row at the old ratio; a column split\'s to its title, the last open side refused, the collapse gone with its split');
+
+  // M9 fix 1221: the prefix and X collapse the focused pane, the arrows and
+  // Ctrl+Tab walk past a collapsed one, jump-to-waiting expands what it
+  // reaches, and a zoom of a collapsed pane gives it back collapsed. On
+  // the same tab, three shells in a row: A beside (B beside C).
+  const sel1221 = (id) => `[data-pane-id=${JSON.stringify(id)}]`;
+  const width1221 = (id) => s.evalJs(`document.querySelector(${JSON.stringify(sel1221(id))})?.getBoundingClientRect().width ?? null`);
+  const collapsed1221 = (id) => s.evalJs(`document.querySelector(${JSON.stringify(sel1221(id))})?.dataset.collapsed ?? null`);
+  const focused1221 = async () => (await getLayout(s)).focusedPaneId;
+  const waitFocus1221 = async (id, what) => {
+    for (let i = 0; i < 50 && (await focused1221()) !== id; i++) await sleep(100);
+    expect((await focused1221()) === id, `fix 1221: ${what}, the focused pane is ${await focused1221()}`);
+  };
+  const clickHost1221 = async (id) => {
+    const c = await centerOf(s, sel1221(id) + ' .term-host');
+    await s.click(c.x, c.y);
+    await waitFocus1221(id, `a click focuses ${id.slice(0, 8)}`);
+  };
+  const ratios1221 = async () => {
+    const out = [];
+    const walk = (n) => (n.kind === 'split' ? (out.push(n.ratio), walk(n.first), walk(n.second)) : null);
+    walk((await getLayout(s)).root);
+    return JSON.stringify(out);
+  };
+  const splitRight1221 = async (id, what) => {
+    const before = leaves(await getLayout(s)).length;
+    await s.evalJs(`document.querySelector(${JSON.stringify(sel1221(id) + ' .pane-split-right')}).click()`);
+    for (let i = 0; i < 50 && leaves(await getLayout(s)).length === before; i++) await sleep(100);
+    const now = await focused1221();
+    expect(now !== id && leaves(await getLayout(s)).length === before + 1, `fix 1221: ${what}`);
+    return now;
+  };
+  const prefixX1221 = async () => {
+    await s.key('b', 'KeyB', 66, CTRL);
+    await s.key('x', 'KeyX', 88);
+  };
+  const paneA = await focused1221();
+  await startShellByKey(s);
+  const paneB = await splitRight1221(paneA, 'B beside A');
+  await startShellByKey(s);
+  const paneC = await splitRight1221(paneB, 'C beside B');
+  await startShellByKey(s);
+  await sleep(300);
+  const aW1221 = await width1221(paneA);
+  const bW1221 = await width1221(paneB);
+  const cW1221 = await width1221(paneC);
+  const r1221 = await ratios1221();
+
+  // (1) Ctrl+B X on B: B gives its share to C alone.
+  await clickHost1221(paneB);
+  await prefixX1221();
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1221(paneB))})?.dataset.collapsed === 'row'`, 'B collapsed by Ctrl+B X');
+  await sleep(300);
+  const cW2 = await width1221(paneC);
+  const aW2 = await width1221(paneA);
+  // C takes the inner split's box less the bar (the gutter's width goes with B's).
+  const inner1221 = (await getLayout(s)).root.second.id;
+  const innerW1221 = await s.evalJs(`document.querySelector(${JSON.stringify(`.split[data-split-id=${JSON.stringify(inner1221)}]`)}).getBoundingClientRect().width`);
+  expect(cW2 > cW1221 + bW1221 - 28 - 2 && Math.abs(cW2 - (innerW1221 - 28)) <= 2 && Math.abs(aW2 - aW1221) <= 1, `fix 1221: C took B's width less the bar and A kept its own, A ${aW1221} then ${aW2}, B ${bW1221}, C ${cW1221} then ${cW2} of ${innerW1221}`);
+  expect((await ratios1221()) === r1221, 'fix 1221: no split ratio changed');
+
+  // (2) Alt+Right from A lands on C, and Ctrl+Tab from C on A; B stays a bar.
+  await clickHost1221(paneA);
+  await s.key('ArrowRight', 'ArrowRight', 39, ALT);
+  await waitFocus1221(paneC, 'Alt+Right from A walks past the collapsed B');
+  expect((await collapsed1221(paneB)) === 'row', 'fix 1221: B is still collapsed after Alt+Right');
+  await s.key('Tab', 'Tab', 9, CTRL);
+  await waitFocus1221(paneA, 'Ctrl+Tab from C walks past B to A');
+  expect((await collapsed1221(paneB)) === 'row', 'fix 1221: B is still collapsed after Ctrl+Tab');
+
+  // (3) Ctrl+B X on A collapses A (its sibling is a split); on C it expands B.
+  await prefixX1221();
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1221(paneA))})?.dataset.collapsed === 'row'`, 'A collapsed by Ctrl+B X');
+  await waitFocus1221(paneC, 'the collapse of A moves the focus to C');
+  await prefixX1221();
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1221(paneB))})?.dataset.collapsed === undefined`, "B expanded by Ctrl+B X on its neighbour C");
+  await waitFocus1221(paneB, 'the expand focuses B');
+  await s.evalJs(`document.querySelector(${JSON.stringify(sel1221(paneA) + ' .pane-collapsed-bar')}).click()`);
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1221(paneA))})?.dataset.collapsed === undefined`, 'A expanded by its bar');
+  // A and B go here rather than at the end: a Claude in a fourth pane of
+  // the row is too narrow for the daemon to read its trust dialog.
+  for (const id of [paneA, paneB]) {
+    await s.evalJs(`document.querySelector(${JSON.stringify(sel1221(id) + ' .pane-close')}).click()`);
+    await s.waitFor(`!document.querySelector(${JSON.stringify(sel1221(id))})`, `pane ${id.slice(0, 8)} closed`);
+  }
+
+  // (4) Jump to the waiting Claude Q, collapsed beside C: it expands.
+  await clickHost1221(paneC);
+  const paneQ1221 = await splitRight1221(paneC, 'an empty pane beside C');
+  await startSessionByKey(s, { kind: 'claude', cwd: dir1131 });
+  const q1221 = await waitNewSession1131(paneQ1221, null, 'Claude Q beside C');
+  await s.waitFor(`document.querySelector(${JSON.stringify(row1131(q1221))})?.dataset.state === 'needs-input'`, 'Claude Q asking at its trust dialog', 20000);
+  await clickHost1221(paneC);
+  const qCollapse1221 = await centerOf(s, sel1221(paneQ1221) + ' .pane-collapse');
+  await s.click(qCollapse1221.x, qCollapse1221.y);
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1221(paneQ1221))})?.dataset.collapsed === 'row'`, 'Q collapsed by its button');
+  await waitFocus1221(paneC, "Q's collapse leaves C focused");
+  // Its trust dialog arrived while the dialog's own presses made Q the pane
+  // being answered (fix 701), so it was settled, never wanting. A fresh
+  // question while collapsed and away is news: idle, then a permission ask.
+  await post1131(q1221, 'SessionStart');
+  await s.waitFor(`document.querySelector(${JSON.stringify(row1131(q1221))})?.dataset.state === 'idle'`, 'Claude Q idle', 8000);
+  await post1131(q1221, 'PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'echo collapse' } });
+  await s.waitFor(`document.querySelector(${JSON.stringify(row1131(q1221))})?.dataset.state === 'needs-input' && document.querySelector(${JSON.stringify(row1131(q1221))})?.hasAttribute('data-attention')`, 'Claude Q asking again, its row wanting', 10000);
+  expect((await collapsed1221(paneQ1221)) === 'row', 'fix 1221: a question while collapsed expands nothing (fix 1220)');
+  const qTone1221 = await s.evalJs(`document.querySelector(${JSON.stringify(sel1221(paneQ1221) + ' .pane-collapsed-bar')})?.dataset.tone ?? null`);
+  expect(qTone1221 === 'needs-input', `fix 1220: the asking session marks its bar, got ${qTone1221}`);
+  const asking1221 = await s.evalJs(`[...document.querySelectorAll('.sidebar-row[data-attention]')].filter((r) => r.dataset.state === 'needs-input').map((r) => r.dataset.sessionId)`);
+  expect(JSON.stringify(asking1221) === JSON.stringify([q1221]), `fix 1221: Q is the only session asking before the jump, got ${JSON.stringify(asking1221)}`);
+  await s.key('A', 'KeyA', 65, CTRL | SHIFT);
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1221(paneQ1221))})?.dataset.collapsed === undefined`, 'Q expanded by the jump to the waiting session');
+  await waitFocus1221(paneQ1221, 'the jump focuses Q');
+
+  // (5) A Focus on the collapsed Q shows it alone and whole; Ctrl+Shift+Z gives it back collapsed.
+  const qButton1221 = await centerOf(s, sel1221(paneQ1221) + ' .pane-collapse');
+  await s.click(qButton1221.x, qButton1221.y);
+  await s.waitFor(`document.querySelector(${JSON.stringify(sel1221(paneQ1221))})?.dataset.collapsed === 'row'`, 'Q collapsed again');
+  await waitFocus1221(paneC, "Q's second collapse moves the focus to C");
+  const qBar1221 = await centerOf(s, sel1221(paneQ1221) + ' .pane-collapsed-bar');
+  await s.rightClick(qBar1221.x, qBar1221.y);
+  await s.waitFor(`document.querySelector('.pane-menu')?.dataset.paneId === ${JSON.stringify(paneQ1221)}`, "the menu on Q's bar");
+  await chooseMenu(s, 'Focus');
+  await s.waitFor(`!!document.querySelector('.layout-tab:not([hidden]) .splitview.zoomed') && document.querySelector(${JSON.stringify(sel1221(paneQ1221))})?.dataset.collapsed === undefined`, 'Q zoomed and drawn whole');
+  await waitFocus1221(paneQ1221, 'the Focus row focuses Q');
+  await sleep(300);
+  expect(await s.evalJs(`!!document.querySelector('.layout-tab:not([hidden]) .splitview.zoomed') && document.querySelector(${JSON.stringify(sel1221(paneQ1221))})?.dataset.collapsed === undefined`), 'fix 1221: Q stays zoomed and whole');
+  expect((await s.evalJs(`localStorage.getItem('emerald.collapsedPanes') ?? ''`)).includes(paneQ1221), 'fix 1221: the zoom keeps Q in the collapsed set');
+  await s.key('Z', 'KeyZ', 90, CTRL | SHIFT);
+  await s.waitFor(`!document.querySelector('.layout-tab:not([hidden]) .splitview.zoomed') && document.querySelector(${JSON.stringify(sel1221(paneQ1221))})?.dataset.collapsed === 'row' && Math.abs((document.querySelector(${JSON.stringify(sel1221(paneQ1221))})?.getBoundingClientRect().width ?? 0) - 28) <= 1`, 'Q its 28 px bar again once the zoom is off');
+  await waitFocus1221(paneC, 'the way back focuses C');
+
+  // (6) Close Q and C (A and B went after the third read).
+  for (const id of [paneQ1221, paneC]) {
+    await s.evalJs(`document.querySelector(${JSON.stringify(sel1221(id) + ' .pane-close')}).click()`);
+    if (id !== paneC) await s.waitFor(`!document.querySelector(${JSON.stringify(sel1221(id))})`, `pane ${id.slice(0, 8)} closed`);
+  }
+  await s.waitFor(`document.querySelectorAll('.layout-tab:not([hidden]) .pane').length === 1 && !!document.querySelector('.layout-tab:not([hidden]) .empty-pane')`, 'the tab back to one empty pane');
+  step('M9 fix 1221: Ctrl+B X collapses a row-of-three middle pane into its tree sibling alone, Alt+Right and Ctrl+Tab walk past it, a second press on its neighbour expands it, Ctrl+Shift+A expands the asking Claude it jumps to, and a Focus on a collapsed pane shows it alone and gives it back collapsed');
   step('PASS');
 } catch (err) {
   console.error('[verify] FAIL', err);

@@ -87,9 +87,13 @@ export function hostOutdatedText(h: OutdatedHost): string {
   return `emmerd on ${h.name} runs the ${h.running} kit, and this app ships ${h.ships}. Restart it to get the new features; running sessions on ${h.name} come back as exited and can be resumed.`;
 }
 
-// M9 fix 1205: what New session's On row says of a host's ssh shell: only the shell a person would not expect, so a host that behaves differently says why.
+// M9 fix 1205 and 1228: what New session's On row says of a host's ssh route: only the one a person would not expect, cmd, which the title explains; the panes are PowerShell either way.
 export function hostShellLabel(shell: RemoteShell | undefined): string | null {
-  return shell === 'cmd' ? 'PowerShell (through cmd)' : null;
+  return shell === 'cmd' ? 'ssh in cmd' : null;
+}
+
+export function hostShellTitle(shell: RemoteShell | undefined): string | null {
+  return shell === 'cmd' ? 'This host answers ssh in cmd. Its panes open PowerShell. A command Emerald sends it past 8191 characters is refused.' : null;
 }
 
 export function hostState(state: State, host: string | undefined): HostState | null {

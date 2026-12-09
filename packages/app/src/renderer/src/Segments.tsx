@@ -6,7 +6,9 @@ import type { ReactNode } from 'react';
 // row through its own handler.
 export interface MenuSegments {
   segments: string;
-  options: readonly { word: string; title: string; active: boolean; onPick: () => void }[];
+  // A disabled option (M9 fix 1222: a pick that must wait for the turn)
+  // keeps its title, which says why.
+  options: readonly { word: string; title: string; active: boolean; disabled?: boolean | undefined; onPick: () => void }[];
   separator?: boolean | undefined;
 }
 
@@ -23,6 +25,7 @@ export function Segments({ item }: { item: MenuSegments }): ReactNode {
             data-value={o.word}
             data-active={o.active || undefined}
             title={o.title}
+            {...(o.disabled === true ? { disabled: true } : {})}
             onClick={o.onPick}
             onMouseDown={(ev) => ev.preventDefault()}
           >

@@ -2,6 +2,28 @@
 
 The notes the app opens after an install, newest batch first. Each section is one batch of fixes, written for someone who was not there: an opening line on the batch and whether the daemon needs a restart, then Highlights, the few changes worth trying first and how to try them, and Details, a paragraph for every other change you can see. Click a heading to fold or unfold its section; the older batches open folded. The longer record of every batch, with the measurements and the gotchas, is kept in the working repository and not published; this file is the short version, and the app's What's New tab shows it (Ctrl+Shift+P, then `what`, brings it back once it has been closed).
 
+## Fixes 1220 to 1228, 2026-12-09
+
+Nine fixes: a pane collapsed to a bar beside its neighbour, the model and effort menu on a pane title's model words, an Azure DevOps style `:::mermaid` block drawn as its diagram, a clean file tab moved to another window by a drag past the edge, and a few small ones. Look first at the new collapse button beside the zoom on a pane's title bar, and click the model's words on a Claude pane's title. The daemon stays at level 86, so nothing asks for a restart.
+
+### Highlights
+
+**Collapse a pane.** The button beside the zoom on a pane's title bar, Collapse on the pane menu, or the prefix then `x` folds a pane out of the way. Beside its neighbour it becomes a 28 px bar with the session's mark, its name turned sideways and the session's state as a tint; in a stack it becomes its title bar alone. The neighbour takes the room, and a click anywhere on the bar puts both back at the sizes they had. Clicking the session's row in the sidebar, its notification or jumping to the waiting session (Ctrl+Shift+A) expands it too, while a session that starts asking while collapsed only tints its bar. Alt+arrows and Ctrl+Tab walk past a collapsed pane, Focus shows it whole and gives it back collapsed, and the collapse is kept per window across a reload.
+
+**The model menu on the title.** A click on the model's words in a Claude pane's title (`Opus 5.5 · high`) opens the chat view's model and effort menu under them, and a pick types `/model` or `/effort` into the terminal for you. Hovering the words still opens the context card. If Claude Code's input holds text you have typed, the pick is refused with a note in the pane rather than typed over your draft; while Claude asks for something the rows are disabled; while it works the pick goes in at once, and a model change raises Claude Code's own `Switch model?` question, which wants an answer before the next pick.
+
+### Details
+
+**Mermaid in the wiki's form.** A diagram written as a `:::mermaid` line, the diagram, and a closing `:::` line, as Azure DevOps wikis write them, now draws in the Markdown viewer with the same Code | Diagram toggle as a backtick mermaid fence. A block with no closing line stays text.
+
+**A file tab past the window's edge.** A file tab dragged out of the window onto another window, or released below every window, now moves when the file has no unsaved edits: its tab closes here and the other window shows the file. A file with unsaved edits keeps its tab here with its edits and undo, since those cannot travel to another window.
+
+**Fields in cards.** A press on a field inside any of the app's cards, such as the width and height in a browser pane's size card, focuses it.
+
+**A cmd host's On row.** New session's On row reads `ssh in cmd` for a remote Windows host whose ssh shell is cmd.exe, where it read `PowerShell (through cmd)`, and its hover says the panes open PowerShell and that a command past 8191 characters is refused.
+
+**A launch too early.** A second launch that arrives before the open window has connected to its daemon, or while that connection is down, lifts that window, and the log now says it was not connected yet rather than naming a level check that was never made.
+
 ## Fixes 1202 to 1219, 2026-12-06
 
 Eighteen fixes: a browser page held at a size of its own, a file tab moved into a layout tab as a pane, mailto links opening your mail app, a mod's line under the chat box, the folder named on the Statistics and Activity views, a remote Windows host whose ssh shell is cmd.exe, and dictated text drawn where it lands. Look first at the size chip on a browser pane's toolbar, and drag a file tab onto a layout tab. The daemon goes to level 86; the update stops the old one, so nothing asks for a restart, and your sessions come back through Resume.

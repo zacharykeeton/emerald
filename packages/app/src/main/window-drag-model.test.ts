@@ -1,6 +1,69 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dropWindowBounds, handOut, toClient, toScreen, windowAt } from './window-drag-model.ts';
+import { DropWaits, dropWindowBounds, handOut, landedArg, toClient, toScreen, windowAt } from './window-drag-model.ts';
+
+// A hand-driven timer for DropWaits: fire() runs every timer not cancelled.
+function handTimer() {
+  const timers: { fn: () => void; cancelled: boolean }[] = [];
+  return {
+    start: (fn: () => void) => {
+      const t = { fn, cancelled: false };
+      timers.push(t);
+      return () => {
+        t.cancelled = true;
+      };
+    },
+    fire: () => {
+      for (const t of timers.splice(0)) if (!t.cancelled) t.fn();
+    },
+    live: () => timers.filter((t) => !t.cancelled).length,
+  };
+}
+
+test('DropWaits answers the target\'s pane id, and a second answer changes nothing (M9 fix 1225)', async () => {
+  const timer = handTimer();
+  const waits = new DropWaits(timer.start, 3000);
+  const p = waits.wait(7);
+  assert.equal(waits.answer(7, 'pane-1'), true);
+  assert.equal(waits.answer(7, 'pane-2'), false);
+  waits.gone(7);
+  timer.fire();
+  assert.equal(await p, 'pane-1');
+  assert.equal(timer.live(), 0);
+});
+
+test('DropWaits answers null at the deadline and says so once (M9 fix 1225)', async () => {
+  const timer = handTimer();
+  const late: number[] = [];
+  const waits = new DropWaits(timer.start, 3000, (key) => late.push(key));
+  const p = waits.wait(7);
+  timer.fire();
+  assert.equal(await p, null);
+  assert.deepEqual(late, [7]);
+  assert.equal(waits.answer(7, 'pane-1'), false);
+});
+
+test('DropWaits answers null when the target goes before it answers (M9 fix 1225)', async () => {
+  const timer = handTimer();
+  const late: number[] = [];
+  const waits = new DropWaits(timer.start, 3000, (key) => late.push(key));
+  const p = waits.wait(7);
+  const other = waits.wait(8);
+  waits.gone(7);
+  assert.equal(await p, null);
+  assert.equal(waits.answer(8, 'pane-8'), true);
+  assert.equal(await other, 'pane-8');
+  timer.fire();
+  assert.deepEqual(late, []);
+});
+
+test('landedArg reads a pane id only from a string (M9 fix 1225)', () => {
+  assert.equal(landedArg('p1'), 'p1');
+  assert.equal(landedArg(null), null);
+  assert.equal(landedArg(undefined), null);
+  assert.equal(landedArg(42), null);
+  assert.equal(landedArg({ id: 'p1' }), null);
+});
 
 test('handOut hands a drag\'s files to the OS only with no window under the point, and never a drag that carries none (M9 fix 1122)', () => {
   const payload = { kind: 'view', view: { kind: 'file', path: 'C:\\r\\a.json' } } as const;

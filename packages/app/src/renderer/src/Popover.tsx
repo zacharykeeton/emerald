@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { anchorRect, armsOnMove } from './popover-model.ts';
+import { anchorRect, armsOnMove, FIELD_SELECTOR } from './popover-model.ts';
 import type { Rect } from './popover-model.ts';
 
 // A card that opens off a small reading in a row or a title bar: the
@@ -282,8 +282,16 @@ export function PopoverCard({ id, className, data, anchor, onClose, onEnter, onL
       ref={ref}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
-      // The terminal keeps keyboard focus; the card is for reading.
-      onMouseDown={(ev) => ev.preventDefault()}
+      // The terminal keeps keyboard focus; the card is for reading. A field
+      // in the card is the exception: its press goes no further and is not
+      // prevented, so the field takes the focus and the typing.
+      onMouseDown={(ev) => {
+        if (ev.target instanceof Element && ev.target.closest(FIELD_SELECTOR) !== null) {
+          ev.stopPropagation();
+          return;
+        }
+        ev.preventDefault();
+      }}
     >
       {children}
     </div>,

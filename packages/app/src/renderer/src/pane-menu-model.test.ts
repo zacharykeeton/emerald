@@ -13,7 +13,7 @@ test('a session pane lists the menu in order, the key items naming their binding
   const items = sessionPaneMenu({ session: session(), sessionId: 's1', zoomed: false, onlyPane: false, splitKind: 'shell', atDefaultFontSize: true });
   assert.deepEqual(
     items.map((i) => i.label),
-    ['Split right', 'Split down', 'Focus', 'Reset text size', 'New shell here', 'New Claude session here', 'Rename session', 'Show a session here', 'Find in scrollback', 'Review changes', 'Hide pane', 'Close session'],
+    ['Split right', 'Split down', 'Focus', 'Collapse', 'Reset text size', 'New shell here', 'New Claude session here', 'Rename session', 'Show a session here', 'Find in scrollback', 'Review changes', 'Hide pane', 'Close session'],
   );
   assert.equal(items.find((i) => i.run === 'split-right')?.action, 'split-vertical');
   assert.equal(items.find((i) => i.run === 'split-right')?.title, 'A shell in this folder, beside');
@@ -68,7 +68,7 @@ test('a view pane offers its own items first: the chrome toggle, the file as a t
   const commits = viewPaneMenu({ kind: 'commits', folder: 'C:\\work', zoomed: false, onlyPane: false, chrome: true, stateKept: true, splitKind: 'shell' });
   assert.deepEqual(
     commits.map((i) => i.label),
-    ['Hide the chrome', 'Split right', 'Split down', 'Focus', 'Set folder…', 'Show a session here', 'Close pane'],
+    ['Hide the chrome', 'Split right', 'Split down', 'Focus', 'Collapse', 'Set folder…', 'Show a session here', 'Close pane'],
   );
   assert.equal(commits.find((i) => i.run === 'split-right')?.title, 'A shell in this folder, beside');
   assert.deepEqual(
@@ -87,9 +87,9 @@ test('a view pane offers its own items first: the chrome toggle, the file as a t
   // session pane's way back right after Focus; no other view has it.
   const sized = viewPaneMenu({ kind: 'file', folder: null, zoomed: false, onlyPane: false, chrome: true, stateKept: true, splitKind: 'shell', atDefaultFontSize: false });
   const zoomAt = sized.findIndex((i) => i.run === 'zoom');
-  assert.equal(sized[zoomAt + 1]?.run, 'text-reset');
-  assert.equal(sized[zoomAt + 1]?.disabled, false);
-  assert.equal(sized[zoomAt + 1]?.title, undefined);
+  assert.equal(sized[zoomAt + 2]?.run, 'text-reset');
+  assert.equal(sized[zoomAt + 2]?.disabled, false);
+  assert.equal(sized[zoomAt + 2]?.title, undefined);
   const reset = file.find((i) => i.run === 'text-reset');
   assert.equal(reset?.disabled, true, 'the fact absent reads as at the default');
   assert.equal(reset?.title, 'Already at 14 px');
@@ -129,7 +129,7 @@ test('the Split items say an empty pane on the empty default', () => {
 
 test('a browser pane has no chrome item and no Open as a tab, and its close says the page goes (M9 fix 659)', () => {
   const page = viewPaneMenu({ kind: 'browser', folder: null, zoomed: false, onlyPane: false, chrome: true, stateKept: true, splitKind: 'shell' });
-  assert.deepEqual(page.map((i) => i.label), ['Split right', 'Split down', 'Focus', 'Reset page zoom', 'Show a session here', 'Close pane']);
+  assert.deepEqual(page.map((i) => i.label), ['Split right', 'Split down', 'Focus', 'Collapse', 'Reset page zoom', 'Show a session here', 'Close pane']);
   assert.equal(page.at(-1)!.title, 'Close this pane and its page');
 });
 
@@ -147,8 +147,8 @@ test('others add a New <shell> here item each after New shell here, none without
   const base = { session: session(), sessionId: 's1', zoomed: false, onlyPane: false, splitKind: 'shell', atDefaultFontSize: true } as const;
   const items = sessionPaneMenu({ ...base, others: [gitbash, cmd] });
   const labels = items.map((i) => i.label);
-  assert.deepEqual(labels.slice(4, 8), ['New shell here', 'New Git Bash here', 'New Command Prompt here', 'New Claude session here']);
-  assert.deepEqual(items[5], { run: 'new-shell', shell: 'gitbash', label: 'New Git Bash here', action: null, title: 'Git Bash, bash.exe' });
+  assert.deepEqual(labels.slice(5, 9), ['New shell here', 'New Git Bash here', 'New Command Prompt here', 'New Claude session here']);
+  assert.deepEqual(items[6], { run: 'new-shell', shell: 'gitbash', label: 'New Git Bash here', action: null, title: 'Git Bash, bash.exe' });
   assert.deepEqual(
     paneOnlyItems(items).map((i) => i.run),
     ['new-shell', 'new-shell', 'new-claude', 'rename', 'close-session'],
@@ -160,7 +160,7 @@ test('others add a New <shell> here item each after New shell here, none without
 test('a browser pane on a daemon at level 71 leads with Hide browser chrome, and Show once hidden (M9 fix 839)', () => {
   const facts = { kind: 'browser', folder: null, zoomed: false, onlyPane: false, chrome: true, stateKept: true, splitKind: 'shell' } as const;
   const page = viewPaneMenu({ ...facts, toolbarKept: true });
-  assert.deepEqual(page.map((i) => i.label), ['Hide browser chrome', 'Split right', 'Split down', 'Focus', 'Reset page zoom', 'Show a session here', 'Close pane']);
+  assert.deepEqual(page.map((i) => i.label), ['Hide browser chrome', 'Split right', 'Split down', 'Focus', 'Collapse', 'Reset page zoom', 'Show a session here', 'Close pane']);
   assert.equal(page[0]!.run, 'toggle-toolbar');
   assert.equal(page[0]!.title, "Hide the toolbar row (Back, Forward, Reload, the address and the rest); the pane's header stays");
   assert.ok(paneOnlyItems(page).some((i) => i.run === 'toggle-toolbar'));
@@ -175,14 +175,14 @@ test('a browser pane offers Reset page zoom after Focus, disabled at the default
   const facts = { kind: 'browser', folder: null, zoomed: false, onlyPane: false, chrome: true, stateKept: true, splitKind: 'shell' } as const;
   for (const atDefaultPageZoom of [undefined, true]) {
     const items = viewPaneMenu({ ...facts, atDefaultPageZoom });
-    const reset = items[items.findIndex((i) => i.run === 'zoom') + 1];
+    const reset = items[items.findIndex((i) => i.run === 'zoom') + 2];
     assert.equal(reset?.run, 'page-zoom-reset');
     assert.equal(reset?.disabled, true);
     assert.equal(reset?.title, 'Already at 100%');
     assert.ok(!paneOnlyItems(items).some((i) => i.run === 'page-zoom-reset'), `not in the palette at ${atDefaultPageZoom}`);
   }
   const off = viewPaneMenu({ ...facts, atDefaultPageZoom: false });
-  const reset = off[off.findIndex((i) => i.run === 'zoom') + 1];
+  const reset = off[off.findIndex((i) => i.run === 'zoom') + 2];
   assert.equal(reset?.run, 'page-zoom-reset');
   assert.equal(reset?.label, 'Reset page zoom');
   assert.equal(reset?.disabled, false);
@@ -192,4 +192,21 @@ test('a browser pane offers Reset page zoom after Focus, disabled at the default
     const items = viewPaneMenu({ ...facts, kind, folder: kind === 'commits' ? 'C:/r' : null, atDefaultPageZoom: false });
     assert.ok(!items.some((i) => i.run === 'page-zoom-reset'), `no Reset page zoom on a ${kind} pane`);
   }
+});
+
+// M9 fix 1220: the Collapse row after Focus, Expand while collapsed, and
+// disabled with the reason when the pane cannot collapse; none on an empty pane.
+test('the Collapse row follows Focus and says why it cannot collapse', () => {
+  const base = { session: session(), sessionId: 's1', zoomed: false, onlyPane: false, splitKind: 'shell', atDefaultFontSize: true } as const;
+  const open = sessionPaneMenu(base).find((i) => i.run === 'collapse');
+  assert.deepEqual(open, { run: 'collapse', label: 'Collapse', action: 'toggle-collapse', disabled: false, title: undefined });
+  const blocked = sessionPaneMenu({ ...base, collapse: { collapsed: false, block: 'sibling-collapsed' } }).find((i) => i.run === 'collapse');
+  assert.equal(blocked?.disabled, true);
+  assert.equal(blocked?.title, 'The last open pane of this split');
+  const collapsed = sessionPaneMenu({ ...base, collapse: { collapsed: true, block: 'sibling-collapsed' } }).find((i) => i.run === 'collapse');
+  assert.equal(collapsed?.label, 'Expand');
+  assert.equal(collapsed?.disabled, false);
+  assert.equal(sessionPaneMenu({ ...base, session: undefined, sessionId: null }).some((i) => i.run === 'collapse'), false);
+  const view = viewPaneMenu({ kind: 'commits', folder: 'C:/r', zoomed: false, onlyPane: true, chrome: true, stateKept: true, splitKind: 'shell', collapse: { collapsed: false, block: 'only-pane' } });
+  assert.equal(view.find((i) => i.run === 'collapse')?.title, 'Already the only pane');
 });

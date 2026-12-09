@@ -147,7 +147,7 @@ try {
   await s.waitFor(`document.querySelector('[data-pane-id=${JSON.stringify(viewPane)}] .commits-branch-name')?.textContent === 'main'`, 'the branch off the log');
   await s.waitFor(`document.querySelector('[data-pane-id=${JSON.stringify(viewPane)}]').querySelectorAll('.commits-row').length === ${commitCount}`, 'the commits listed');
   const probe = await viewProbe(viewPane);
-  expect(probe.name === path.basename(repo) && probe.cwd === repo && !probe.term && probe.buttons === 5, `the title names the folder with the five buttons (the focus button among them since M9 fix 181) and no terminal, got ${JSON.stringify(probe)}`);
+  expect(probe.name === path.basename(repo) && probe.cwd === repo && !probe.term && probe.buttons === 6, `the title names the folder with the six buttons (the focus and collapse buttons among them since M9 fixes 181 and 1220) and no terminal, got ${JSON.stringify(probe)}`);
   expect((await s.evalJs(`document.querySelectorAll('.term-host').length`)) === 2, 'the two terminals are untouched');
   const summaryAfter = await s.evalJs(`document.querySelector('.title-bar-summary')?.textContent ?? null`);
   expect(summaryAfter === summary, `the title bar counts terminals only, got ${summaryAfter} against ${summary}`);

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { SessionKind } from '@emerald/shared';
 import { findPane, setPaneHost, setPaneSession, tabHolding } from '@emerald/shared';
 import { closeDroppedShell, removeSession, retireReplaced, roomBesideFocused } from './actions.ts';
-import { hostShellLabel } from './hosts-model.ts';
+import { hostShellLabel, hostShellTitle } from './hosts-model.ts';
 import { closeOldOffer, panesShowing, replacedFate, splitArgs } from './new-session-model.ts';
 import { loadRecent, rememberFolderUsed } from './recent-folders.ts';
 import { editTab, getState, useStore } from './store.ts';
@@ -40,7 +40,9 @@ function Dialog({ paneId, preset, replace }: { paneId: string; preset: NewSessio
   // PC. A host's folder is that machine's, so Browse and this PC's recent
   // list are not offered for it.
   const host = preset?.host ?? currentSession?.host;
-  const shellLabel = host === undefined ? null : hostShellLabel(remoteHosts.find((h) => h.name === host)?.shell);
+  const hostShell = host === undefined ? undefined : remoteHosts.find((h) => h.name === host)?.shell;
+  const shellLabel = hostShellLabel(hostShell);
+  const shellTitle = hostShellTitle(hostShell);
   const [kind, setKind] = useState<SessionKind>('claude');
   const [args, setArgs] = useState('');
   // M56: what the session starts on, handed to claude as its last
@@ -158,7 +160,11 @@ function Dialog({ paneId, preset, replace }: { paneId: string; preset: NewSessio
           <div className="dialog-field dialog-host" data-host={host}>
             <span>On</span>
             <span className="dialog-host-name">{host}</span>
-            {shellLabel !== null && <span className="dialog-host-shell muted">{shellLabel}</span>}
+            {shellLabel !== null && (
+              <span className="dialog-host-shell muted" {...(shellTitle !== null ? { title: shellTitle } : {})}>
+                {shellLabel}
+              </span>
+            )}
           </div>
         )}
         {host === undefined && recent.length > 0 && (

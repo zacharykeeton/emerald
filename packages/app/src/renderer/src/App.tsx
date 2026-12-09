@@ -33,7 +33,7 @@ import { Toast } from './Toast.tsx';
 import { PANES, commitsFolder, isDocument, isWhatsNew, planSessionId, statsFolder } from './tabs-model.ts';
 import { openListenGate, type OpenListenGate } from './open-listen.ts';
 import { SYNC_WAIT_MS, getState, start, useStore } from './store.ts';
-import { adoptWindowTabs, clearZoom, flashCornerNote, openWhatsNewOnStart, pruneChatPanes, pruneFontSizes, pruneShaded, pruneSplitFolders, pruneWindowTabs, useUi } from './ui.ts';
+import { adoptWindowTabs, clearZoom, flashCornerNote, openWhatsNewOnStart, pruneChatPanes, pruneCollapsed, pruneFontSizes, pruneShaded, pruneSplitFolders, pruneWindowTabs, useUi } from './ui.ts';
 import { WhatsNewView } from './WhatsNewView.tsx';
 
 export function App() {
@@ -103,6 +103,7 @@ export function App() {
     const live = new Set(allPanes(allLayout).map((p) => p.id));
     pruneFontSizes(live);
     pruneShaded(live);
+    pruneCollapsed(allLayout.tabs);
     pruneChatPanes(live);
     pruneSplitFolders(new Set(allPanes(allLayout).filter((p) => p.sessionId === null && p.view === null).map((p) => p.id)));
     pruneWindowTabs(new Set(windowsOf(allLayout).map((w) => w.id)));

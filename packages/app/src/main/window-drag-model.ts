@@ -58,6 +58,66 @@ export function dropWindowBounds(p: Point, size: { width: number; height: number
   return { x, y, width: size.width, height: size.height };
 }
 
+// A timer the caller supplies, answering how to cancel it, so node:test
+// drives the deadline by hand.
+export type StartTimer = (fn: () => void, ms: number) => () => void;
+
+// The source's answers waiting on a drop another window makes (M9 fix
+// 1225): the source learns which pane the drop landed on, so a clean file
+// tab carried out can close. Keyed by the target's webContents id; each
+// wait ends exactly once, by the target's answer, by the deadline or by
+// the target going away, the last two answering null.
+export class DropWaits {
+  private readonly waits = new Map<number, { answer: (landed: string | null) => void; cancel: () => void }>();
+
+  private readonly startTimer: StartTimer;
+  private readonly ms: number;
+  private readonly onDeadline: (key: number) => void;
+
+  constructor(startTimer: StartTimer, ms: number, onDeadline: (key: number) => void = () => {}) {
+    this.startTimer = startTimer;
+    this.ms = ms;
+    this.onDeadline = onDeadline;
+  }
+
+  // A second drop on the same window before the first answered ends the
+  // first with null, since the two answers could not be told apart.
+  wait(key: number): Promise<string | null> {
+    this.end(key, null);
+    return new Promise((resolve) => {
+      const cancel = this.startTimer(() => {
+        if (this.end(key, null)) this.onDeadline(key);
+      }, this.ms);
+      this.waits.set(key, { answer: resolve, cancel });
+    });
+  }
+
+  // The target's answer; false when no wait was open for it.
+  answer(key: number, landed: string | null): boolean {
+    return this.end(key, landed);
+  }
+
+  // The target closed before it answered.
+  gone(key: number): void {
+    this.end(key, null);
+  }
+
+  private end(key: number, landed: string | null): boolean {
+    const w = this.waits.get(key);
+    if (w === undefined) return false;
+    this.waits.delete(key);
+    w.cancel();
+    w.answer(landed);
+    return true;
+  }
+}
+
+// The landed argument a target window sends, read as a pane id only when
+// it is a string; anything else from a renderer reads as null.
+export function landedArg(arg: unknown): string | null {
+  return typeof arg === 'string' ? arg : null;
+}
+
 // The paths a drag past its window's edge hands to the OS (M9 fix 1122):
 // only a drag that carries files, and only with no Emerald window under
 // the point, which keeps fix 927's zones for a file crossing another

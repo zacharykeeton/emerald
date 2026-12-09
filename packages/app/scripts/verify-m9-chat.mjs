@@ -102,7 +102,7 @@ import path from 'node:path';
 
 process.env['EMERALD_HOME'] ??= path.join(os.tmpdir(), 'emerald-verify', 'm9-chat-home');
 process.env['EMERALD_PIPE'] ??= '\\\\.\\pipe\\emmerd-verify-m9-chat';
-const { CTRL, SHIFT, blockRunner, clickNewShell, emeraldHome, expect, freshPort, getLayout, getTabs, killTree, launch, leaves, railAtOldWidth, repoRoot, sleep, step, stopDaemon, zreq } = await import('./cdp.mjs');
+const { CTRL, SHIFT, blockRunner, clickNewShell, emeraldHome, expect, freshPort, getLayout, getTabs, hoverForCard, killTree, launch, leaves, railAtOldWidth, repoRoot, sleep, step, stopDaemon, zreq } = await import('./cdp.mjs');
 
 const { block, blocksRun, partial } = blockRunner([
   { name: 'stub', fixes: ['689', '830'], needs: [] },
@@ -135,6 +135,7 @@ const { block, blocksRun, partial } = blockRunner([
   { name: 'send', fixes: ['781', '782', '783', '784', '921', '980', '1002', '1003', '1059', '1060'], needs: [] },
   { name: 'chips', fixes: ['785', '786'], needs: [] },
   { name: 'model-names', fixes: ['1150'], needs: [] },
+  { name: 'pane-model', fixes: ['1222', '1223'], needs: [] },
   { name: 'review-base', fixes: ['790'], needs: [] },
   { name: 'mod-ask', fixes: ['774', '775'], needs: [] },
   { name: 'notes', fixes: ['805'], needs: [] },
@@ -361,6 +362,8 @@ let sendPane = null;
 // M9 fixes 785 and 786: the footer chips stub.
 let chipsId = null;
 let namesId = null;
+// M9 fix 1223: the pane title's model menu stub.
+let paneModelId = null;
 // M9 fix 790: the review-base stub.
 let reviewId790 = null;
 // M9 fixes 774 and 775: the real Claude the mod-ask block asks with.
@@ -4804,6 +4807,205 @@ try {
     if (before !== null) await bindPane(namesPane, before);
   });
 
+  await block('pane-model', async () => {
+    // M9 fixes 1222 and 1223: a click on the pane title's model words opens
+    // the chat's model and effort menu under them, on the terminal face. A
+    // shell playing Claude, as the model-names block's.
+    const lay = await getLayout(s);
+    const pmPane = leaves(lay)[0].id;
+    const before = leaves(lay)[0].sessionId;
+    const pmDir = path.join(emeraldHome, 'chat-1223');
+    fs.mkdirSync(pmDir, { recursive: true });
+    const pmFixture = path.join(pmDir, 'fixture.jsonl');
+    fs.writeFileSync(pmFixture, [userLine('say hello', 0), asstLine([{ type: 'text', text: 'Hello.' }], 1)].join('\n') + '\n');
+    const spawned = await zreq(s, 'session.spawn', { kind: 'shell', cwd: pmDir, cols: 120, rows: 30 });
+    paneModelId = spawned.session.id;
+    const id = paneModelId;
+    await bindPane(pmPane, id);
+    await s.waitFor(`!!${q(paneSel(pmPane) + ' .term-host')}`, 'the 1223 stub in the first pane', 10000);
+    const post = hookPoster(id, { simId: 'sim-chat-1223', cwd: pmDir, transcript: pmFixture });
+    await startStub(post, id, 'say hello');
+    await s.waitFor(`!!${q(paneSel(pmPane) + ' .pane-face-toggle')}`, 'the face button on the 1223 stub', 10000);
+    if ((await s.evalJs(`${q(paneSel(pmPane))}.dataset.face ?? null`)) === 'chat') {
+      await s.evalJs(`${q(paneSel(pmPane) + ' .pane-face-toggle')}.click()`);
+      await s.waitFor(`(${q(paneSel(pmPane))}.dataset.face ?? null) === null`, 'the 1223 stub on the terminal face', 5000);
+    }
+    await s.evalJs(`localStorage.removeItem('emerald.modelNames')`);
+    const words = paneSel(pmPane) + ' .pane-title .pane-context-model';
+    const anchor = paneSel(pmPane) + ' .pane-title .pane-context';
+    const menu = '.menu.pane-model-menu[data-menu="pane-model"]';
+    const note = paneSel(pmPane) + ' .corner-note.in-pane';
+    const wordsText = () => s.evalJs(`${q(words)}?.textContent ?? null`);
+    const waitWords = async (want) => {
+      try {
+        await s.waitFor(`${q(words)}?.textContent === ${JSON.stringify(want)}`, `the title's words ${want}`, 5000);
+      } catch (err) {
+        throw new Error(`${err.message}: got ${JSON.stringify(await wordsText())}`);
+      }
+    };
+    const read = () =>
+      s.evalJs(`(() => {
+        const m = ${q(menu)};
+        if (!m) return null;
+        const label = (b) => b.querySelector('.menu-label')?.textContent.replace(/^✓/, '') ?? '';
+        return {
+          rows: [...m.querySelectorAll('.menu-item')].map((b) => ({ label: label(b), heading: b.classList.contains('menu-heading'), checked: b.dataset.checked ?? null, disabled: b.disabled === true, title: b.title })),
+          segs: [...m.querySelectorAll('.menu-segment')].map((b) => ({ word: b.dataset.value, active: b.dataset.active === 'true', disabled: b.disabled, title: b.title })),
+          top: m.getBoundingClientRect().top,
+        };
+      })()`);
+    const open = async () => {
+      await s.evalJs(`${q(words)}.click()`);
+      await s.waitFor(`!!${q(menu)}`, 'the title model menu', 3000);
+    };
+    const close = async () => {
+      await s.key('Escape', 'Escape', 27);
+      await s.waitFor(`!${q(menu)}`, 'the title model menu gone', 2000);
+    };
+    const pickRow = async (label) => {
+      await s.evalJs(`[...document.querySelectorAll(${JSON.stringify(menu + ' .menu-item')})].find((b) => b.querySelector('.menu-label')?.textContent.replace(/^✓/, '') === ${JSON.stringify(label)}).click()`);
+      await s.waitFor(`!${q(menu)}`, `the menu gone after ${label}`, 3000);
+    };
+    const rowsNow = async () => (await screen(id)).rows;
+    const waitRow = async (prefix, what) => {
+      const until = Date.now() + 5000;
+      while (Date.now() < until && !(await rowsNow()).some((r) => r.startsWith(prefix))) await sleep(200);
+      expect((await rowsNow()).some((r) => r.startsWith(prefix)), `${what}, got ${JSON.stringify((await rowsNow()).filter((r) => r.trim() !== '').slice(-6))}`);
+    };
+
+    // 1. The hover over the words still opens the context card.
+    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' }, effort: { level: 'high' } });
+    await waitWords('Opus 5.5 · high');
+    const card = `.context-popover[data-session-id=${JSON.stringify(id)}]`;
+    await hoverForCard(s, words, card, 'fix 1223: the context card over the words');
+    await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 300 });
+    await s.waitFor(`!document.querySelector('.context-popover')`, 'the card gone after the leave', 3000);
+    step("fix 1223: the hover over the title's model words still opens the context card");
+
+    // 2. A click opens the menu under the words, not the pinned card; a
+    // click on the dial still pins the card.
+    await open();
+    {
+      const r = await read();
+      const spanBottom = await s.evalJs(`${q(words)}.getBoundingClientRect().bottom`);
+      const pinned = await s.evalJs(`${q(anchor)}.dataset.popoverOpen ?? null`);
+      expect(!(await s.evalJs(`!!document.querySelector('.menu.chat-model-menu')`)), 'no chat model menu');
+      expect(pinned !== 'pinned', `the card not pinned by the click on the words, got ${pinned}`);
+      expect(r.top >= spanBottom - 0.5, `the menu under the words, top ${r.top} against the words' bottom ${spanBottom}`);
+      const want = ['Model', 'Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan'];
+      expect(JSON.stringify(r.rows.map((x) => x.label)) === JSON.stringify(want), `the rows, got ${JSON.stringify(r.rows.map((x) => x.label))}`);
+      expect(JSON.stringify(r.rows.filter((x) => x.checked === 'true').map((x) => x.label)) === '["Opus 5.5"]', `Opus 5.5 ticked alone, got ${JSON.stringify(r.rows)}`);
+      expect(JSON.stringify(r.segs.map((x) => x.word)) === JSON.stringify(['low', 'medium', 'high', 'xhigh', 'max']), `the five segments, got ${JSON.stringify(r.segs)}`);
+      expect(JSON.stringify(r.segs.filter((x) => x.active).map((x) => x.word)) === '["high"]', `high alone lit, got ${JSON.stringify(r.segs)}`);
+      expect(r.rows.every((x) => !x.disabled) && r.segs.every((x) => !x.disabled), `nothing disabled, got ${JSON.stringify(r)}`);
+    }
+    await close();
+    // No window is posted, so the reading draws no dial: a click on the
+    // anchor itself (verify:context's openCard) stands for the dial's.
+    await s.evalJs(`${q(anchor)}.click()`);
+    await s.waitFor(`${q(anchor)}?.dataset.popoverOpen === 'pinned'`, 'the card pinned by a click on the reading', 3000);
+    await s.key('Escape', 'Escape', 27);
+    await s.waitFor(`!document.querySelector('.context-popover')`, 'the pinned card closed', 3000);
+    step('fix 1223: a click on the words opens the model and effort menu under them, Opus 5.5 and high lit, and a click on the reading still pins the card');
+
+    // 3. Picks type /model and /effort into the session.
+    await typeRaw(id, "foreach ($i in 1..4) { $l = Read-Host; Write-Host ('got ' + $l) }\r");
+    await sleep(500);
+    await open();
+    await pickRow('Sonnet 5.5');
+    await waitRow('got /model sonnet', 'fix 1223: the Sonnet pick typed');
+    expect(!(await s.evalJs(`!!${q(note)}`)), `no pane note on a clean pick, got ${JSON.stringify(await s.evalJs(`${q(note)}?.textContent ?? null`))}`);
+    await open();
+    await s.evalJs(`${q(menu + ' .menu-segment[data-value="low"]')}.click()`);
+    await s.waitFor(`!${q(menu)}`, 'the menu gone after low', 3000);
+    await waitRow('got /effort low', 'fix 1223: the low pick typed');
+    step('fix 1223: a pick of Sonnet 5.5 and of low from the title type /model sonnet and /effort low into the session');
+
+    // 4. The learned name is shared with the chat (fix 1222's one module).
+    await open();
+    await pickRow('Fable 5.2');
+    await waitRow('got /model fable', 'fix 1223: the Fable pick typed');
+    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-fable-5-3', display_name: 'Fable 5.3' }, effort: { level: 'high' } });
+    await waitWords('Fable 5.3 · high');
+    await open();
+    {
+      const r = await read();
+      expect(r.rows.some((x) => x.label === 'Fable 5.3'), `the fable row renamed, got ${JSON.stringify(r.rows.map((x) => x.label))}`);
+      expect(JSON.stringify(r.rows.filter((x) => x.checked === 'true').map((x) => x.label)) === '["Fable 5.3"]', `Fable 5.3 ticked alone, got ${JSON.stringify(r.rows)}`);
+      const kept = await s.evalJs(`localStorage.getItem('emerald.modelNames')`);
+      expect(kept === '{"fable":"Fable 5.3"}', `the learned name kept, got ${JSON.stringify(kept)}`);
+    }
+    await close();
+    await s.evalJs(`localStorage.removeItem('emerald.modelNames')`);
+    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' }, effort: { level: 'high' } });
+    await waitWords('Opus 5.5 · high');
+    await typeRaw(id, '\x03');
+    await sleep(500);
+    step("fix 1222: the title's Fable pick learns Fable 5.3 off the status line, in the key the chat reads");
+
+    // 5. While the turn works, MID_TURN decides (fix 1222's probe read 'send').
+    await post({ hook_event_name: 'UserPromptSubmit', prompt: 'work a while' });
+    await waitRecord(id, (r) => r.state === 'working', 'the 1223 stub working', 5000);
+    await open();
+    {
+      const r = await read();
+      const items = r.rows.filter((x) => !x.heading);
+      const midTurn = items.every((x) => x.disabled && x.title === 'After this turn') && r.segs.every((x) => x.disabled && x.title === 'After this turn') ? 'after' : items.every((x) => x.label === 'Default' || !x.disabled) && r.segs.every((x) => !x.disabled) ? 'send' : 'mixed';
+      expect(midTurn === 'send', `fix 1222: MID_TURN is send, so nothing is disabled while working, got ${midTurn}: ${JSON.stringify(r)}`);
+    }
+    await close();
+    await post({ hook_event_name: 'Stop', stop_hook_active: false });
+    await waitRecord(id, (r) => ['idle', 'done'].includes(r.state), 'the 1223 stub idle after its Stop', 5000);
+    step('fix 1222: while the turn works the title menu sends (MID_TURN send, the probe of 2.1.340)');
+
+    // 6. Waiting on a person: every row and segment disabled with the reason.
+    await post({ hook_event_name: 'UserPromptSubmit', prompt: 'edit the file' });
+    await post({ hook_event_name: 'PermissionRequest', tool_name: 'Edit', tool_input: { file_path: 'C:/sim/session.ts' } });
+    await waitRecord(id, (r) => r.state === 'needs-input', 'the 1223 stub needs input', 5000);
+    await open();
+    {
+      const r = await read();
+      const items = r.rows.filter((x) => !x.heading);
+      const why = 'Answer what it is waiting on first';
+      expect(items.length > 0 && items.every((x) => x.disabled && x.title === why), `every row disabled with ${why}, got ${JSON.stringify(items)}`);
+      expect(r.segs.every((x) => x.disabled && x.title === why), `every segment disabled with ${why}, got ${JSON.stringify(r.segs)}`);
+    }
+    await close();
+    await post({ hook_event_name: 'Stop', stop_hook_active: false });
+    await waitRecord(id, (r) => ['idle', 'done'].includes(r.state), 'the 1223 stub idle after the ask', 5000);
+    step('fix 1223: a session waiting on a person opens the menu with every row and segment disabled, titled Answer what it is waiting on first');
+
+    // 7. A draft in Claude Code's input refuses with the pane's note.
+    const lastRows = async () => (await rowsNow()).filter((r) => r !== '').slice(-6);
+    const promptText = async () => {
+      const r = await rowsNow();
+      for (let i = r.length - 1; i >= 0; i--) if (r[i].trimStart().startsWith('❯')) return r[i].trimStart().slice(1).trim();
+      return null;
+    };
+    await typeRaw(id, "try { Set-PSReadLineOption -PredictionSource None } catch {}; function prompt { [string][char]0x276F + ' ' }\r");
+    {
+      const promptBy = Date.now() + 10000;
+      while (Date.now() < promptBy && (await lastRows()).at(-1) !== '❯') await sleep(200);
+      expect((await lastRows()).at(-1) === '❯', `the stub shows a bare ❯ prompt, got ${JSON.stringify(await lastRows())}`);
+    }
+    await typeRaw(id, 'draft1223 words');
+    {
+      const typedBy = Date.now() + 5000;
+      while (Date.now() < typedBy && (await promptText()) !== 'draft1223 words') await sleep(200);
+      expect((await promptText()) === 'draft1223 words', `the stub's input holds the draft, got ${JSON.stringify(await lastRows())}`);
+    }
+    await open();
+    await pickRow('Haiku 5.5');
+    await s.waitFor(`${q(note)}?.textContent === ${JSON.stringify("Claude Code's input holds text; send or clear it first")}`, "the pane's note on the refused pick", 3000);
+    await sleep(1500);
+    expect(!(await rowsNow()).some((r) => r.includes('/model haiku')), `nothing typed, got ${JSON.stringify(await lastRows())}`);
+    expect((await promptText()) === 'draft1223 words', `the draft kept, got ${JSON.stringify(await lastRows())}`);
+    await typeRaw(id, '\x1b');
+    step("fix 1223: a pick over a draft in Claude Code's input refuses with the pane's note and types nothing");
+
+    if (before !== null) await bindPane(pmPane, before);
+  });
+
   await block('review-base', async () => {
     // M9 fix 790: a shell playing Claude in a fixture repository. Its
     // session committed an edit and another to a file outside the folder;
@@ -6614,6 +6816,7 @@ try {
   if (sendId !== null) await zreq(s, 'session.kill', { sessionId: sendId }).catch(() => {});
   if (chipsId !== null) await zreq(s, 'session.kill', { sessionId: chipsId }).catch(() => {});
   if (namesId !== null) await zreq(s, 'session.kill', { sessionId: namesId }).catch(() => {});
+  if (paneModelId !== null) await zreq(s, 'session.kill', { sessionId: paneModelId }).catch(() => {});
   if (reviewId790 !== null) await zreq(s, 'session.kill', { sessionId: reviewId790 }).catch(() => {});
   if (askId !== null) await zreq(s, 'session.kill', { sessionId: askId }).catch(() => {});
   if (notesId !== null) await zreq(s, 'session.kill', { sessionId: notesId }).catch(() => {});

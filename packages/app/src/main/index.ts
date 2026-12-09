@@ -11,7 +11,7 @@ import { Readable } from 'node:stream';
 import { answerLocalPage, LOCAL_PAGE_HEADERS, localRequestAllowed, localRootIn } from './local-page.ts';
 import type { Layout } from '@emerald/shared';
 import { PtyBroker } from './pty-broker.ts';
-import { WindowSets, backgroundSpot, cascadeBounds, planWindows } from './window-plan.ts';
+import { WindowSets, backgroundSpot, cascadeBounds, newWindowAnswer, planWindows } from './window-plan.ts';
 import { attachRefusal, chromeUserAgent, forceGuestPreferences, guestNavigationAllowed, signInBounds, signInPopup } from './browser-guard.ts';
 import { GuestKeys } from './guest-keys.ts';
 import type { GuestChord, GuestVerdict } from './guest-keys.ts';
@@ -301,9 +301,15 @@ function freeSpotIndex(): number {
 
 // A new window from New window or a second launch: the daemon opens it
 // on the layout and the reply's layout opens it here.
+// M9 fix 1226: before the first connect the level is unknown, not low, so
+// the line says so; such a launch opens no window later either, since a
+// launch in a window's first second is the same start asked twice.
 async function openNewWindow(how: string): Promise<void> {
-  if (!windowsKept()) {
-    log(`new window from ${how}: emmerd is below level ${WINDOWS_LEVEL}; the open window lifted instead`);
+  const info = client.daemonInfo;
+  // A connected daemon that names no level is an old one, read as level 0.
+  const answer = newWindowAnswer(info === null ? null : (info.featureLevel ?? 0), WINDOWS_LEVEL);
+  if (answer !== 'open') {
+    log(answer === 'not-connected' ? `new window from ${how}: not connected to emmerd yet; the open window lifted instead` : `new window from ${how}: emmerd is below level ${WINDOWS_LEVEL}; the open window lifted instead`);
     liftWindow(frontBrowserWindow());
     return;
   }

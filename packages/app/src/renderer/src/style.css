@@ -16610,3 +16610,126 @@ div.rail-context-head-row:hover {
   padding: 2px 12px 6px;
   color: var(--error);
 }
+
+/* M9 fix 1223: the title's model words open the model and effort menu;
+   the hint is the pointer and a hover colour, never a caret or padding,
+   since verify:context measures the span's width at every squeeze. */
+.pane-context-model {
+  cursor: pointer;
+}
+.pane-context-model:hover {
+  color: var(--fg);
+}
+
+/* M9 fix 1220: a pane collapsed beside its sibling. In a row split it is
+   the 28 px bar (COLLAPSED_BAR_PX in collapse-model.ts), in a column split
+   its title alone; everything else the pane draws is hidden, the terminal
+   staying mounted at no size so the PTY keeps its own. The collapse is a
+   jump: nothing here animates, since a size would repaint the whole split
+   on every frame. */
+.split-second[data-collapsed] {
+  flex: 0 0 auto;
+}
+
+.pane[data-collapsed="row"] {
+  flex: none;
+  width: 28px;
+}
+
+.pane[data-collapsed="row"] > :not(.pane-collapsed-bar),
+.pane[data-collapsed="column"] > :not(.pane-title) {
+  display: none;
+}
+
+.pane-collapsed-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 28px;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 7px 0;
+  background: var(--title-bg);
+  color: var(--idle);
+  font-size: 12px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+/* The gutter's hairline is gone with the gutter, so the bar draws its own
+   seam on the side toward its sibling. */
+.pane-collapsed-bar[data-side="first"] {
+  border-right: 1px solid var(--gutter);
+}
+
+.pane-collapsed-bar[data-side="second"] {
+  border-left: 1px solid var(--gutter);
+}
+
+.pane-collapsed-bar:hover {
+  color: var(--fg);
+}
+
+.pane-collapsed-chevron {
+  flex: none;
+}
+
+.pane-collapsed-bar .pane-collapsed-mark,
+.pane-collapsed-bar .pane-view-icon {
+  flex: none;
+}
+
+.pane-collapsed-name {
+  flex: 0 1 auto;
+  min-height: 0;
+  writing-mode: vertical-rl;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+/* The session's state as the bar's ground, in the colours the state words
+   use; a quiet state (stale, starting, idle, exited) and a plain shell
+   keep the title's ground. No pulse: the tone already calls. */
+.pane-collapsed-bar[data-tone="working"],
+.pane-collapsed-bar[data-tone="waiting"] {
+  background: color-mix(in srgb, var(--working) 18%, var(--title-bg));
+}
+
+.pane-collapsed-bar[data-tone="needs-input"] {
+  background: color-mix(in srgb, var(--blocked) 18%, var(--title-bg));
+}
+
+.pane-collapsed-bar[data-tone="done"] {
+  background: color-mix(in srgb, var(--done) 18%, var(--title-bg));
+}
+
+.pane-collapsed-bar[data-tone="errored"] {
+  background: color-mix(in srgb, var(--error) 18%, var(--title-bg));
+}
+
+/* The title's collapse button, beside the zoom; it gives with the splits
+   at the tenth level, so the mark, the zoom and the shade still never do. */
+.pane-collapse {
+  display: inline-flex;
+  align-items: center;
+}
+
+.pane-collapse[data-active] {
+  color: var(--fg);
+}
+
+.pane-collapse:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pane-collapse-icon {
+  flex: none;
+}
+
+.pane-title[data-squeeze="10"] .pane-collapse {
+  display: none;
+}

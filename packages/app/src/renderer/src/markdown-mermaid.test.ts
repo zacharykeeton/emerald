@@ -96,3 +96,50 @@ test('remember drops the oldest past the limit and moves a re-set key to the new
   assert.equal(cache.has('k0'), true);
   assert.deepEqual([...cache.keys()].slice(-2), ['k0', 'extra']);
 });
+
+const fenced = '```mermaid\ngraph TD\n  A-->B\n```\n';
+
+test('a colon block renders the same as the backtick fence', () => {
+  assert.equal(mdWith().render(':::mermaid\ngraph TD\n  A-->B\n:::\n'), mdWith().render(fenced));
+});
+
+test('a colon block with a space before mermaid renders the same', () => {
+  assert.equal(mdWith().render('::: mermaid\ngraph TD\n  A-->B\n:::\n'), mdWith().render(fenced));
+});
+
+test('a colon block with no closing line stays text', () => {
+  const html = mdWith().render(':::mermaid\ngraph TD\n  A-->B\n');
+  assert.doesNotMatch(html, /md-mermaid/);
+  assert.match(html, /:::mermaid/);
+});
+
+test('other colon blocks and near misses stay text', () => {
+  for (const s of [':::note\nbody\n:::\n', ':::Mermaid\ng\n:::\n', ':::mermaidjs\ng\n:::\n', ':::mermaid x\ng\n:::\n']) {
+    assert.doesNotMatch(mdWith().render(s), /md-mermaid/, s);
+  }
+});
+
+test('boxes of both forms are keyed in document order', () => {
+  const html = mdWith().render(`${fenced}\n:::mermaid\ngraph LR\n:::\n\n${fenced}`);
+  const keys = [...html.matchAll(/data-key="(\d+)"/g)].map((m) => m[1]);
+  assert.deepEqual(keys, ['0', '1', '2']);
+});
+
+test('a colon block right after a paragraph line still renders, and the paragraph stays', () => {
+  const html = mdWith().render('some text\n:::mermaid\ngraph TD\n:::\n');
+  assert.match(html, /<p>some text<\/p>/);
+  assert.match(html, /class="md-mermaid"/);
+});
+
+test('a colon block inside a list item renders inside the li', () => {
+  const html = mdWith().render('- item\n  :::mermaid\n  graph TD\n  :::\n');
+  assert.match(html, /<li>[\s\S]*class="md-mermaid"[\s\S]*<\/li>/);
+});
+
+test('a colon block parses to a fence token with its map and content', () => {
+  const tokens = mdWith().parse(':::mermaid\ngraph TD\n  A-->B\n:::\n', {});
+  const fence = tokens.find((t) => t.type === 'fence')!;
+  assert.deepEqual(fence.map, [0, 4]);
+  assert.equal(fence.content, 'graph TD\n  A-->B\n');
+  assert.equal(fence.info, 'mermaid');
+});

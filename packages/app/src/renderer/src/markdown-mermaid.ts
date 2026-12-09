@@ -3,7 +3,7 @@
 // whose info string starts with the word `mermaid` renders as a box with
 // a Code | Diagram toggle, both sides in the HTML and one hidden; the
 // drawing itself is mermaid-draw.ts's, after the HTML is in the page.
-import type { MarkdownIt } from 'markdown-it';
+import type { MarkdownIt, StateBlock } from 'markdown-it';
 import { isDark } from './monaco-theme-model.ts';
 
 export type MermaidSide = 'code' | 'diagram';
@@ -24,9 +24,56 @@ export function isMermaidInfo(info: string): boolean {
   return info.trim().split(/\s+/)[0] === 'mermaid';
 }
 
+const COLON = 58;
+
+// The Azure DevOps wiki's form of the same block: a line `:::mermaid`, the
+// diagram, and a line of colons. Modelled on markdown-it's own fence rule
+// and answers with a `fence` token whose info is `mermaid`, so the renderer
+// below draws both forms alike. A block with no closing line is not a
+// block: a stray colon line must not take the rest of a document.
+function mermaidColons(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
+  if (state.sCount[startLine]! - state.blkIndent >= 4) return false;
+  const start = state.bMarks[startLine]! + state.tShift[startLine]!;
+  const max = state.eMarks[startLine]!;
+  if (state.src.charCodeAt(start) !== COLON) return false;
+  let pos = state.skipChars(start, COLON);
+  if (pos - start < 3) return false;
+  const markup = state.src.slice(start, pos);
+  pos = state.skipSpaces(pos);
+  if (state.src.slice(pos, max).trimEnd() !== 'mermaid') return false;
+
+  let closeLine = -1;
+  for (let line = startLine + 1; line < endLine; line++) {
+    let p = state.bMarks[line]! + state.tShift[line]!;
+    const m = state.eMarks[line]!;
+    if (p < m && state.sCount[line]! < state.blkIndent) break;
+    if (state.src.charCodeAt(p) !== COLON) continue;
+    if (state.sCount[line]! - state.blkIndent >= 4) continue;
+    const from = p;
+    p = state.skipChars(p, COLON);
+    if (p - from < 3) continue;
+    if (state.skipSpaces(p) < m) continue;
+    closeLine = line;
+    break;
+  }
+  if (closeLine < 0) return false;
+  if (silent) return true;
+
+  state.line = closeLine + 1;
+  const token = state.push('fence', 'code', 0);
+  token.info = 'mermaid';
+  token.markup = markup;
+  token.content = state.getLines(startLine + 1, closeLine, state.sCount[startLine]!, true);
+  token.map = [startLine, state.line];
+  return true;
+}
+
 // Wraps markdown-it's own fence rule; every other fence goes through it
-// unchanged.
+// unchanged. Also registers the colon form, so both draw.
 export function installMermaidFence(md: MarkdownIt): void {
+  md.block.ruler.before('fence', 'mermaid_colons', mermaidColons, {
+    alt: ['paragraph', 'reference', 'blockquote', 'list'],
+  });
   const fence = md.renderer.rules.fence;
   md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     const token = tokens[idx]!;

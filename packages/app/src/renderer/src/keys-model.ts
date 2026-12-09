@@ -43,7 +43,9 @@ export type Action =
   | 'toggle-chat'
   // M9 fix 844: the tab's shades and the focused pane's.
   | 'shade-all'
-  | 'shade-pane';
+  | 'shade-pane'
+  // M9 fix 1220: the focused pane collapsed to a bar, or its collapsed neighbour expanded.
+  | 'toggle-collapse';
 
 // A key with its modifiers. `code` is KeyboardEvent.code so a binding does
 // not depend on Shift changing the key name.
@@ -194,6 +196,9 @@ export const BINDINGS: readonly Binding[] = [
   // which Ctrl+U and Ctrl+K still send.
   { action: 'shade-all', label: 'Shade or lift all', plain: cs('KeyU'), prefixed: chord('KeyU') },
   { action: 'shade-pane', label: 'Shade or lift pane', plain: cs('KeyK'), prefixed: chord('KeyK') },
+  // M9 fix 1220, its chord since M9 fix 1221: the prefix then X, free
+  // after the prefix (Q is kept free by the tests); no plain chord yet.
+  { action: 'toggle-collapse', label: 'Collapse or expand pane', plain: null, prefixed: chord('KeyX') },
 ];
 
 export function chordMatches(c: Chord, ev: KeyLike): boolean {

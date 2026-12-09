@@ -31,7 +31,7 @@ const warn = (what: string) => (err: unknown) => console.warn(`[emerald] ${what}
 // those as panes.
 export function BrowserLayer() {
   const { layout } = useStore('layout');
-  const { zoomedPaneId, tabs, pickerPaneId, sessionDrag } = useUi();
+  const { zoomedPaneId, tabs, pickerPaneId, sessionDrag, collapsedPanes } = useUi();
   const hostRef = useRef<HTMLDivElement>(null);
   const framesRef = useRef<Map<string, string>>(new Map());
   const urlsRef = useRef<Map<string, string>>(new Map());
@@ -126,7 +126,8 @@ export function BrowserLayer() {
 
   useLayoutEffect(() => {
     placeRef.current();
-  }, [layout, zoomedPaneId, tabs.active, pickerPaneId, frameKey]);
+    // M9 fix 1220: a collapse hides the slot as a zoom does, so it places again on the toggle.
+  }, [layout, zoomedPaneId, tabs.active, pickerPaneId, frameKey, collapsedPanes]);
 
   useEffect(() => {
     const host = hostRef.current?.parentElement ?? null;

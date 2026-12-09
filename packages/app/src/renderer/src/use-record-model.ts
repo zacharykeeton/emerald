@@ -14,6 +14,7 @@ export const PANE_USE: Readonly<Record<PaneMenuRun, string>> = {
   'split-right': 'pane-split-right',
   'split-down': 'pane-split-down',
   zoom: 'pane-zoom',
+  collapse: 'pane-collapse',
   'text-reset': 'pane-text-reset',
   'page-zoom-reset': 'pane-page-zoom-reset',
   'new-shell': 'pane-new-shell',

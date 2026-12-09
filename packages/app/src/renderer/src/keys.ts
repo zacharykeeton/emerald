@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { closePane, cycleFocus, findPane, focusPane, neighborPane } from '@emerald/shared';
 import { hostOfPane, splitPaneOnHost } from './hosts-model.ts';
-import type { Direction, SplitDirection, UseFrom } from '@emerald/shared';
+import type { Direction, LayoutTab, SplitDirection, UseFrom } from '@emerald/shared';
 import { cycleLayoutTab, cycleStripTabs, newTab, openFileByDialog, rememberSplitSource, showSession, shownTab, startShellHere } from './actions.ts';
 import { waitingOrder } from './attention-model.ts';
 import { toggleDesignMode } from './design.ts';
@@ -32,7 +32,6 @@ import {
   subscribeUi,
   toggleFiles,
   toggleSidebar,
-  toggleZoom,
   setChatFace,
   liftPanes,
   shadePane,
@@ -42,6 +41,8 @@ import { markKind } from '@emerald/shared';
 import { shadeAllNext, shadeablePanes } from './shade-model.ts';
 import { liftByPerson } from './shade-touch.ts';
 import { faceOf } from './chat-model.ts';
+import { toggleCollapseFocused, zoomHere } from './collapse.ts';
+import { openTree } from './collapse-model.ts';
 
 // Keybindings: the plain chords from M2 to M4 plus a tmux-style prefix.
 // Press the prefix (Ctrl+B unless ~/.emerald/config.json says otherwise) and
@@ -175,12 +176,14 @@ export function runAction(action: Action, from: UseFrom = 'key'): Promise<unknow
       return focusToward('up');
     case 'focus-down':
       return focusToward('down');
+    // M9 fix 1221: the cycle walks what is on screen, past a collapsed pane.
     case 'focus-next':
-      return editTab((t) => cycleFocus(t, 1));
+      return editTab((t) => cycleOpen(t, 1));
     case 'focus-prev':
-      return editTab((t) => cycleFocus(t, -1));
+      return editTab((t) => cycleOpen(t, -1));
+    // M9 fix 1221: a collapsed pane is zoomed whole and given back collapsed.
     case 'toggle-focus':
-      return withFocusedPane(toggleZoom);
+      return withFocusedPane(zoomHere);
     case 'pick-session':
     case 'jump':
       return editTab((t) => {
@@ -306,14 +309,25 @@ export function runAction(action: Action, from: UseFrom = 'key'): Promise<unknow
       }
       return Promise.resolve();
     }
+    // M9 fix 1220: the focused pane collapsed, or its collapsed neighbour back.
+    case 'toggle-collapse':
+      toggleCollapseFocused();
+      return Promise.resolve();
     default:
       return Promise.resolve();
   }
 }
 
+// Ctrl+Tab's step over the panes on screen, focused on the real tab.
+function cycleOpen(t: LayoutTab, step: number): LayoutTab {
+  const id = cycleFocus(openTree(t, getUiState().collapsedPanes), step).focusedPaneId;
+  return id === t.focusedPaneId ? t : focusPane(t, id);
+}
+
 function focusToward(direction: Direction): Promise<unknown> {
+  // M9 fix 1221: from the tree on screen, so a collapsed pane is skipped, never expanded.
   return editTab((t) => {
-    const next = neighborPane(t, t.focusedPaneId, direction);
+    const next = neighborPane(openTree(t, getUiState().collapsedPanes), t.focusedPaneId, direction);
     return next === null ? t : focusPane(t, next.id);
   });
 }

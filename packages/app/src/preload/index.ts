@@ -222,7 +222,7 @@ const api: EmeraldApi = {
       return () => ipcRenderer.off('emerald:window-drag-target', listener);
     },
     open: (tabId, x, y) => ipcRenderer.invoke('emerald:window-drag-open', tabId, x, y),
-    landed: () => ipcRenderer.send('emerald:window-drag-landed'),
+    landed: (paneId) => ipcRenderer.send('emerald:window-drag-landed', paneId),
     // M9 fix 1122: main handed the drag to the OS.
     onHandedOut: (handler) => {
       const listener = () => handler();

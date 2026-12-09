@@ -3,6 +3,15 @@
 // bind, open and close for a layout, where a harness window sits, where a
 // person's next window opens, and the union of what every window watches.
 
+// What a request for a new window gets (M9 fix 1226): level is the
+// daemon's feature level on the current connection, null while the window
+// has not connected (a second launch can reach a window before its first
+// connect), and needed the level that keeps windows.
+export function newWindowAnswer(level: number | null, needed: number): 'open' | 'not-connected' | 'below-level' {
+  if (level === null) return 'not-connected';
+  return level < needed ? 'below-level' : 'open';
+}
+
 export interface WindowPlan {
   // The layout window the startup window takes, while it has none.
   bind: string | null;

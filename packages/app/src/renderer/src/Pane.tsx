@@ -20,6 +20,8 @@ import { useNow } from './use-now.ts';
 import { RenameBox } from './RenameBox.tsx';
 import { EmptyPane } from './EmptyPane.tsx';
 import { ContextReading } from './ContextPopover.tsx';
+// M9 fix 1223, on a line of its own beside the reading it sits in.
+import { PaneModelWords } from './PaneModelMenu.tsx';
 import { useAgentsRunning, useTeamBeat } from './agents-running.ts';
 import { agentOut, runningFigure } from './agents-running-model.ts';
 import type { RunningFigure } from './agents-running-model.ts';
@@ -77,10 +79,13 @@ import { osc52Text } from './osc52-model.ts';
 import type { Fit } from './mirror-model.ts';
 import { PaneNote } from './CheatSheet.tsx';
 import { PANES, fileViewAt } from './tabs-model.ts';
+import { collapseHere, expandHere, usePaneCollapse, zoomHere } from './collapse.ts';
+import { blockTitle } from './collapse-model.ts';
+import type { CollapseBlock } from './collapse-model.ts';
 import { paneInFront, webglBudget } from './webgl-budget.ts';
 import type { WebglMember } from './webgl-budget.ts';
 import { paneDropLight } from './drop-zone-model.ts';
-import { closePicker, FONT_SIZE_DEFAULT, getUiState, liftPanes, openFileTab, openFind, openNewSession, openPicker, openReviewTab, pinFileTab, resetFontSize, revealInPane, setChatFace, setCopyOnSelect, setShadeAfter, setSplitKind, shadePane, shadePanes, toggleZoom, useUi } from './ui.ts';
+import { closePicker, FONT_SIZE_DEFAULT, getUiState, liftPanes, openFileTab, openFind, openNewSession, openPicker, openReviewTab, pinFileTab, resetFontSize, revealInPane, setChatFace, setCopyOnSelect, setShadeAfter, setSplitKind, shadePane, shadePanes, useUi } from './ui.ts';
 
 interface Props {
   paneId: string;
@@ -109,10 +114,14 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
   // This session's output samples alone (M9 fix 354), for the mark.
   const rate = useRates(sessionId);
   const session = sessions.get(sessionId ?? '');
+  // M9 fix 1223: the title's model menu is open, so the context card's hover waits.
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const lost = session !== undefined && effectiveState(session, hosts) === 'unreachable';
   // M9 fix 1085: the session's own daemon, the host's for a remote one.
   const daemon = useDaemonFor(session?.host);
   const { pickerPaneId, zoomedPaneId, sessionDrag, attention, shadedPanes, autoShaded, shadeAfter, splitKind, fontSizes, copyOnSelect, chatPanes } = useUi();
+  // M9 fix 1220: the pane collapsed to its bar or its title.
+  const collapse = usePaneCollapse(paneId);
   // The face (M9 fix 689): a Claude session's pane shows its chat view or
   // its terminal; a shell, an empty pane and an unknown session have only
   // the terminal. A pane shown another session leaves the chat set, so a
@@ -172,6 +181,9 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
     // A press anywhere in the pane counts as a touch for the idle shade.
     touchPane(paneId);
     if (focused) return;
+    // M9 fix 1220: a collapsed pane never takes the keyboard from a press;
+    // its bar's click expands it, and a right-click opens its menu as it is.
+    if (collapse.here) return;
     // The overlay's hush (M9 fix 267) is for a person mid-thought
     // elsewhere, so a press on it leaves the focus where it is: a done
     // pane taking focus would ack its session at once (fix 30's recent
@@ -208,7 +220,10 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
       case 'split-down':
         return splitHere(paneId, 'column');
       case 'zoom':
-        return toggleZoom(paneId);
+        // M9 fix 1221: collapse.ts's path, which zooms a collapsed pane whole and gives it back collapsed.
+        return zoomHere(paneId);
+      case 'collapse':
+        return collapse.collapsed ? expandHere(paneId) : void collapseHere(paneId).catch(warn('collapse'));
       case 'text-reset':
         return resetFontSize(paneId);
       case 'new-shell':
@@ -233,7 +248,7 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
   };
   const zoomed = zoomedPaneId === paneId;
   const atDefaultFontSize = (fontSizes.get(paneId) ?? FONT_SIZE_DEFAULT) === FONT_SIZE_DEFAULT;
-  const menuItems = sessionPaneMenu({ session, sessionId, zoomed, onlyPane, splitKind, atDefaultFontSize, others: otherShells(daemon) });
+  const menuItems = sessionPaneMenu({ session, sessionId, zoomed, onlyPane, splitKind, atDefaultFontSize, others: otherShells(daemon), collapse: { collapsed: collapse.collapsed, block: collapse.block } });
   const menuHandle = useRef({ menuItems, runMenuItem, name: session?.name ?? '' });
   menuHandle.current = { menuItems, runMenuItem, name: session?.name ?? '' };
   useEffect(
@@ -379,10 +394,30 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
       data-flash={flashing || undefined}
       data-shaded={shaded || undefined}
       data-face={face === 'chat' ? 'chat' : undefined}
+      data-collapsed={collapse.here ? (collapse.direction ?? undefined) : undefined}
       style={rootStyle}
       onPointerDownCapture={onPressDown}
       onContextMenu={onContextMenu}
     >
+      {collapse.here && collapse.direction === 'row' && sessionId !== null && (
+        <CollapsedBar
+          paneId={paneId}
+          side={collapse.side}
+          tone={session !== undefined && hasState(session) ? label?.tone : undefined}
+          text={session?.name ?? sessionId}
+          mark={
+            session !== undefined && <SessionMark
+              kind={kindOfMark}
+              tone={kindOfMark === 'claude' ? (label?.tone ?? 'unknown') : undefined}
+              working={kindOfMark === 'claude' ? motion !== null : shellRunning(rate, command)}
+              failed={command?.state === 'failed'}
+              size="row"
+              title={hasState(session) ? markTitle : shellMarkTitle(command, Date.now())}
+              className="pane-collapsed-mark"
+            />
+          }
+        />
+      )}
       {sessionId !== null && (
         <div
           className="pane-title"
@@ -465,14 +500,9 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
           {session !== undefined && session.cwd !== session.groupCwd && <span className="pane-cwd">{session.cwd}</span>}
           {session !== undefined && session.host !== undefined && <HostChip name={session.host} destination={remoteHosts.find((h) => h.name === session.host)?.destination ?? session.host} />}
           {session !== undefined && contextText(session) !== null && (
-            <ContextReading session={session} className="pane-context">
-              {/* The tooltip is the card the reading opens (M9 fix 67). The words in a span of their own, so a short title takes them first and leaves the dial (M9 fix 50); the dial (M9 fix 44) sits right before the percent it pictures, "Opus 5 · ◔ 19%" (M9 fix 66). */}
-              {modelEffortWords(session) !== null && (
-                <span className="pane-context-model">
-                  {modelEffortWords(session)}
-                  {contextPercentText(session) !== null && ' · '}
-                </span>
-              )}
+            <ContextReading session={session} className="pane-context" hover={!modelMenuOpen}>
+              {/* The tooltip is the card the reading opens (M9 fix 67). The words in a span of their own, so a short title takes them first and leaves the dial (M9 fix 50); the dial (M9 fix 44) sits right before the percent it pictures, "Opus 5 · ◔ 19%" (M9 fix 66). A click on the words opens the model and effort menu (M9 fix 1223). */}
+              {modelEffortWords(session) !== null && <PaneModelWords session={session} paneId={paneId} onMenu={setModelMenuOpen} />}
               {session.contextPercent !== null && (
                 <span className="context-dial" style={dialStyle(session.contextPercent, session.contextWindow === null ? undefined : compactPercent(session.contextWindow))} />
               )}
@@ -594,16 +624,8 @@ function shadeTitle(): string {
 // (the same pair the layout tab's menu has) and the idle setting, found
 // where the shade is. The menu's mousedown is swallowed with the other
 // actions', so the terminal keeps the keyboard.
-// The zoom ends the moment the focused pane is another (App.tsx, the tmux
-// rule), and the press that focuses this one is a layout edit still on
-// its way to the daemon when the click lands, so the zoom waits for the
-// focus to be the layout's before it starts; a pane already focused is
-// an edit of nothing and zooms at once.
-function zoomHere(paneId: string): void {
-  void editTab((t) => (t.focusedPaneId === paneId ? t : focusPane(t, paneId)), paneId)
-    .then(() => toggleZoom(paneId))
-    .catch(warn('zoom'));
-}
+// The zoom button's zoomHere is collapse.ts's since M9 fix 1221, so a
+// collapsed pane zooms whole and comes back collapsed.
 
 // A box in a box: the pane inside its tab. Zoomed, the inner box fills the
 // outer one, which is what the button did.
@@ -617,6 +639,40 @@ function ZoomIcon({ zoomed }: { zoomed: boolean }) {
         <path d="M6 6h4v4H6z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
       )}
     </svg>
+  );
+}
+
+// The collapse button's words (M9 fix 1220).
+function collapseTitle(collapsed: boolean, direction: SplitDirection, block: CollapseBlock | null): string {
+  if (collapsed) return 'Expand, back to its size';
+  if (block === 'sibling-collapsed') return blockTitle(block);
+  return direction === 'row' ? 'Collapse to a bar beside its neighbour' : 'Collapse to its title bar';
+}
+
+// The zoom's box with its inside squeezed to a strip at the left (a row)
+// or the top (a column); drawn whole while collapsed.
+function CollapseIcon({ direction, collapsed }: { direction: SplitDirection; collapsed: boolean }) {
+  return (
+    <svg className="pane-collapse-icon" viewBox="0 0 16 16" width={13} height={13} aria-hidden="true">
+      <path d="M2.5 2.5h11v11h-11z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      {collapsed ? <path d="M4.5 4.5h7v7h-7z" fill="currentColor" stroke="none" /> : direction === 'row' ? <path d="M4.5 4.5h3v7h-3z" fill="currentColor" stroke="none" /> : <path d="M4.5 4.5h7v3h-7z" fill="currentColor" stroke="none" />}
+    </svg>
+  );
+}
+
+// The vertical bar a pane collapsed in a row split draws in place of its
+// whole self (M9 fix 1220): a chevron toward its neighbour, the mark, the
+// name sideways, the ground tinted by the session's state. A click
+// anywhere on it expands. ViewPane draws it too, with the view's icon.
+export function CollapsedBar({ paneId, side, tone, text, mark }: { paneId: string; side: 'first' | 'second' | null; tone?: string | undefined; text: string; mark: ReactNode }) {
+  return (
+    <div className="pane-collapsed-bar" data-tone={tone} data-side={side ?? undefined} title={`Expand ${text}`} onClick={() => expandHere(paneId)}>
+      <svg className="pane-collapsed-chevron" viewBox="0 0 12 12" width={12} height={12} aria-hidden="true">
+        <path d={side === 'second' ? 'M7.5 2.5L4 6l3.5 3.5' : 'M4.5 2.5L8 6l-3.5 3.5'} fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      {mark}
+      <span className="pane-collapsed-name">{text}</span>
+    </div>
   );
 }
 
@@ -793,6 +849,7 @@ function schemeMenuItems(state: ReturnType<typeof useScheme>, session: SessionIn
 export function PaneActions({ paneId, onlyPane, session, shaded, folder, view = false, face }: { paneId: string; onlyPane: boolean; session: SessionInfo | undefined; shaded?: boolean | undefined; folder: string | null; view?: boolean; face?: 'terminal' | 'chat' | undefined }) {
   const { zoomedPaneId, splitKind } = useUi();
   const zoomed = zoomedPaneId === paneId;
+  const collapse = usePaneCollapse(paneId);
   const last = folder === null ? lastFolder() : null;
   const kindWord = splitKind === 'claude' ? 'new Claude' : 'new shell';
   const where =
@@ -914,6 +971,19 @@ export function PaneActions({ paneId, onlyPane, session, shaded, folder, view = 
           <ZoomIcon zoomed={zoomed} />
         </button>
       )}
+      {/* The collapse (M9 fix 1220), after the zoom: the pane to a bar beside its neighbour or to its title bar, and back. Hidden where the zoom is, and on the zoomed pane; it gives with the splits at the tenth level. */}
+      {!onlyPane && !zoomed && collapse.direction !== null && (
+        <button
+          className="pane-collapse"
+          data-active={collapse.collapsed || undefined}
+          disabled={collapse.block === 'sibling-collapsed'}
+          aria-label={collapse.collapsed ? 'Expand' : 'Collapse'}
+          title={collapseTitle(collapse.collapsed, collapse.direction, collapse.block)}
+          onClick={() => (collapse.collapsed ? expandHere(paneId) : void collapseHere(paneId).catch(warn('collapse')))}
+        >
+          <CollapseIcon direction={collapse.direction} collapsed={collapse.collapsed} />
+        </button>
+      )}
       {/* The shade (M63), before hide: the terminal goes behind the session's face until a click on it. A view pane (M52) has no terminal and no shade. */}
       {shaded !== undefined && <ShadeButton paneId={paneId} session={session} shaded={shaded} />}
       <button className="pane-hide" title={hideTitle(onlyPane, view)} onClick={() => hidePaneHere(paneId)}>
@@ -1012,7 +1082,9 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
     },
     [],
   );
-  const { zoomedPaneId, fontSizes, findOpen, dropping, tabs } = useUi();
+  const { zoomedPaneId, fontSizes, findOpen, dropping, tabs, collapsedPanes } = useUi();
+  // M9 fix 1220: drawn collapsed, the host has no size and the PTY keeps its own; the refit on expand runs from the effect below.
+  const collapsedHere = collapsedPanes.has(paneId) && zoomedPaneId !== paneId;
   // M9 fix 1130: on the window's current tab with no file tab over it.
   const inFront = paneInFront(layout, paneId, tabs.active !== PANES);
   const inFrontRef = useRef(inFront);
@@ -1127,7 +1199,7 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
   // and a scripted run sees the same geometry a visible window would.
   useEffect(() => {
     refitRef.current?.();
-  }, [revision, zoomedPaneId]);
+  }, [revision, zoomedPaneId, collapsedHere]);
 
   // Keyboard focus follows layout focus, so a focus-by-direction key lands
   // keystrokes in the right terminal. Under a shade (M63) the keyboard goes

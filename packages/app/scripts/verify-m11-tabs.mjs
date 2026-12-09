@@ -2376,9 +2376,119 @@ try {
   expect(await s.evalJs(windowCount867(4)), 'still four windows: the hit opened none');
   expect(await s2_927.evalJs(`localStorage.getItem('emerald.revealHandoff') === null`), 'no reveal was handed to a new window');
   step('fix 948 and 1122: a contents hit released outside every window goes to the OS as its file, held to main.log under the harness, and opens no window');
-  // The fourth, third and second windows closed; the script ends in one
-  // window as (g) left it.
-  for (const w of [s4_928, s3_928, s2_927]) {
+  // M9 fix 1225: a file tab carried past the window's edge closes here
+  // once its drop has landed, when the file has no unsaved edits. The
+  // state these steps land in: four windows. The first (s) on whatever
+  // tab (g) left it, its rail on the seed or under it; the second
+  // (s2_927, W2) holding loop627's tab alone, loop627's one pane
+  // (loopPane927) on show, its rail in Contents mode; the third (s3_928,
+  // W3) holding the tab fix 928's pane drop made; the fourth (s4_928, W4)
+  // claudeIdle627's tab alone. The files are fresh .txt files under
+  // seed/src, so each opens in the editor and no earlier step holds a tab
+  // on it.
+  const files1225 = ['clean-a', 'clean-b', 'dirty-c'].map((n) => path.join(seed, 'src', `move-1225-${n}.txt`));
+  for (const f of files1225) fs.writeFileSync(f, `the file ${path.basename(f)}\nsecond line\n`);
+  const [cleanA1225, cleanB1225, dirtyC1225] = files1225;
+  await s.evalJs(`document.querySelector('.rail-tab[data-tab="files"]').click()`);
+  await s.waitFor(`!!document.querySelector('.files-rail')?.dataset.root`, "the first window's Files rail on a folder", 5000);
+  const fileTab1225 = (p) => `.tab-file[data-tab=${JSON.stringify(p)}]`;
+  const open1225 = async (p) => {
+    if (!(await s.evalJs(`!!document.querySelector(${JSON.stringify(rowSel(p))})`))) {
+      const src = path.join(seed, 'src');
+      await s.waitFor(`!!document.querySelector(${JSON.stringify(rowSel(src))}) || !!document.querySelector(${JSON.stringify(rowSel(p))})`, `the rail shows src or ${path.basename(p)}`, 5000);
+      if (!(await s.evalJs(`!!document.querySelector(${JSON.stringify(rowSel(p))})`))) await clickRow(s, src);
+      await s.waitFor(`!!document.querySelector(${JSON.stringify(rowSel(p))})`, `${path.basename(p)}'s row`, 5000);
+    }
+    await openRow(s, p);
+    await s.waitFor(`document.querySelector('.tab-strip').dataset.activeTab === ${JSON.stringify(p)}`, `${path.basename(p)} in front`, 5000);
+    await s.waitFor(`!!document.querySelector('.file-view:not([data-place="pane"]) .file-editor')?.emeraldEditor?.getModel()`, `${path.basename(p)}'s editor`, 5000);
+  };
+  // The tab pressed, slid off its place, carried below the strip (the
+  // reorder hands over to the pane drag, fix 1218), then past the edge to
+  // the point, in the first window's client terms, and released there.
+  const carryOut1225 = async (p, to) => {
+    const b = await s.evalJs(`(() => { const r = document.querySelector(${JSON.stringify(fileTab1225(p))}).getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+    const stripBottom = await s.evalJs(`document.querySelector('.tab-strip-scroll').getBoundingClientRect().bottom`);
+    await s.mouse('mousePressed', b.x, b.y);
+    await move927(s, { x: b.x - 8, y: b.y });
+    await move927(s, { x: b.x, y: Math.round(stripBottom + 40) });
+    expect(await s.evalJs(`document.body.classList.contains('dragging-session')`), `${path.basename(p)}'s tab carried below the strip as a pane drag`);
+    await move927(s, to);
+    await release927(s, to);
+  };
+  const paneOnFile1225 = (l, p) => {
+    const out = [];
+    const walk = (x) => (x.kind === 'pane' ? out.push(x) : (walk(x.first), walk(x.second)));
+    for (const t of l.tabs) walk(t.root);
+    return out.find((x) => x.view?.kind === 'file' && samePath1218(x.view.path, p)) ?? null;
+  };
+  const tabOf1225 = (l, paneId) => l.tabs.find((t) => {
+    const ids = [];
+    const walk = (x) => (x.kind === 'pane' ? ids.push(x.id) : (walk(x.first), walk(x.second)));
+    walk(t.root);
+    return ids.includes(paneId);
+  })?.id ?? null;
+  const loopRight1225 = async () => {
+    const box = await boxIn927(s2_927, paneSel927(loopPane927));
+    return inFirst927({ x: box.x + box.width * 0.9, y: box.y + box.height / 2 });
+  };
+  // Step 1: a clean file tab onto the second window.
+  await open1225(cleanA1225);
+  const mark1225 = mainLog867().length;
+  await carryOut1225(cleanA1225, await loopRight1225());
+  await until867(async () => mainLog867().slice(mark1225).includes(`window drag: a pane from window first dropped on window ${W2}`), 'main sent the clean file to the second window', 5000);
+  await until867(async () => paneOnFile1225(await getTabs(s), cleanA1225) !== null, 'a pane on the clean file in the layout', 5000);
+  const paneA1225 = paneOnFile1225(await getTabs(s), cleanA1225);
+  expect(tabOf1225(await getTabs(s), paneA1225.id) === loop627.tabId, "the clean file's pane is in loop627's tab, in the second window");
+  await s2_927.waitFor(`!!document.querySelector(${JSON.stringify(`${paneSel927(paneA1225.id)} .file-view`)})`, 'the second window draws the clean file', 10000);
+  await s.waitFor(`!document.querySelector(${JSON.stringify(fileTab1225(cleanA1225))})`, "the first window's strip lost the clean file's tab", 5000);
+  expect(!(await s.evalJs(`document.body.classList.contains('dragging-session')`)), 'the first window is no longer dragging');
+  step("M9 fix 1225: a clean file tab carried past the window's edge onto another window lands there as a pane, and its tab here closes");
+  // Step 2: a clean file tab released below every window.
+  await open1225(cleanB1225);
+  const before2_1225 = new Set((await getTabs(s)).windows.map((w) => w.id));
+  await carryOut1225(cleanB1225, await below928(s));
+  await s.waitFor(windowCount867(5), 'a fifth window opened by the clean file dropped outside', 5000);
+  L867 = await getTabs(s);
+  const W5 = L867.windows.find((w) => !before2_1225.has(w.id)).id;
+  const paneB1225 = paneOnFile1225(L867, cleanB1225);
+  expect(paneB1225 !== null && JSON.stringify(L867.windows.find((w) => w.id === W5).tabIds) === JSON.stringify([tabOf1225(L867, paneB1225.id)]), `the fifth window holds one tab with a pane on the clean file, got ${JSON.stringify(L867.windows.find((w) => w.id === W5))}`);
+  const s5_1225 = await windowPage(s.port, W5);
+  await s5_1225.waitFor(`!!document.querySelector(${JSON.stringify(`${paneSel927(paneB1225.id)} .file-view`)})`, 'the fifth window draws the clean file', 10000);
+  await s.waitFor(`!document.querySelector(${JSON.stringify(fileTab1225(cleanB1225))})`, "the first window's strip lost the second clean file's tab", 5000);
+  step("M9 fix 1225: a clean file tab released outside every window opens a window holding a pane on the file, and its tab here closes");
+  // Step 3: a file with an unsaved edit carried onto the second window.
+  await open1225(dirtyC1225);
+  await s.evalJs(`document.querySelector('.file-view:not([data-place="pane"]) .file-editor').emeraldEditor.trigger('verify', 'type', { text: 'zzz' })`);
+  await s.waitFor(`document.querySelector(${JSON.stringify(fileTab1225(dirtyC1225))})?.dataset.dirty !== undefined`, 'the third file dirty', 5000);
+  const mark3_1225 = mainLog867().length;
+  await carryOut1225(dirtyC1225, await loopRight1225());
+  await until867(async () => mainLog867().slice(mark3_1225).includes(`window drag: a pane from window first dropped on window ${W2}`), 'main sent the dirty file to the second window', 5000);
+  await until867(async () => paneOnFile1225(await getTabs(s), dirtyC1225) !== null, 'a pane on the dirty file in the layout', 5000);
+  const paneC1225 = paneOnFile1225(await getTabs(s), dirtyC1225);
+  const paneCEditor1225 = `document.querySelector(${JSON.stringify(`${paneSel927(paneC1225.id)} .file-editor`)})`;
+  await s2_927.waitFor(`!!${paneCEditor1225}?.emeraldEditor?.getModel()`, "the second window's editor on the dirty file", 10000);
+  // The answer has come back once the pane draws; the source's close, had
+  // it run, follows in the same tick.
+  await sleep(500);
+  expect(await s.evalJs(`document.querySelector(${JSON.stringify(fileTab1225(dirtyC1225))})?.dataset.dirty !== undefined`), "the dirty file keeps its tab here, its dirty mark on");
+  await s.evalJs(`document.querySelector(${JSON.stringify(fileTab1225(dirtyC1225))}).click()`);
+  await s.waitFor(`document.querySelector('.tab-strip').dataset.activeTab === ${JSON.stringify(dirtyC1225)}`, 'the dirty tab in front', 5000);
+  const kept1225 = await s.evalJs(`document.querySelector('.file-view:not([data-place="pane"]) .file-editor').emeraldEditor.getValue()`);
+  expect(kept1225.includes('zzz'), `the unsaved edit stays here: ${JSON.stringify(kept1225.slice(0, 60))}`);
+  const there1225 = await s2_927.evalJs(`${paneCEditor1225}.emeraldEditor.getValue()`);
+  expect(!there1225.includes('zzz') && there1225.startsWith('the file move-1225-dirty-c.txt'), `the other window shows the file as it is on disk: ${JSON.stringify(there1225.slice(0, 60))}`);
+  expect(!fs.readFileSync(dirtyC1225, 'utf8').includes('zzz'), 'nothing reached the disk');
+  step("M9 fix 1225: a file tab with an unsaved edit carried onto another window keeps its tab and its edit here, and the other window shows the file from disk");
+  // The edit undone and the tab closed, so the first window carries no
+  // dirty file into fix 1144's graceful close.
+  await s.evalJs(`document.querySelector('.file-view:not([data-place="pane"]) .file-editor').emeraldEditor.trigger('verify', 'undo', null)`);
+  await s.waitFor(`document.querySelector(${JSON.stringify(fileTab1225(dirtyC1225))})?.dataset.dirty === undefined`, 'the dirty file clean again after its undo', 5000);
+  await s.evalJs(`document.querySelector(${JSON.stringify(`${fileTab1225(dirtyC1225)} .tab-close`)}).click()`);
+  await s.waitFor(`!document.querySelector(${JSON.stringify(fileTab1225(dirtyC1225))})`, "the third file's tab closed", 5000);
+  // The fifth, fourth, third and second windows closed; the script ends in
+  // one window as (g) left it.
+  for (const w of [s5_1225, s4_928, s3_928, s2_927]) {
     await w.send('Page.close').catch(() => {});
     w.close();
   }

@@ -21,13 +21,16 @@ interface ReadingProps {
   session: SessionInfo;
   className: string;
   children: ReactNode;
+  // False while the title's model menu is open (M9 fix 1223), so a hover
+  // pending at the click is dropped and the card does not open over it.
+  hover?: boolean | undefined;
 }
 
 // The reading itself: the caller's spans (the words, the dial, the
 // percent) in the anchor that opens the card.
-export function ContextReading({ session, className, children }: ReadingProps) {
+export function ContextReading({ session, className, hover, children }: ReadingProps) {
   return (
-    <PopoverAnchor id={session.id} className={className} card={(props) => <ContextPopover session={session} {...props} />}>
+    <PopoverAnchor id={session.id} className={className} hover={hover ?? true} card={(props) => <ContextPopover session={session} {...props} />}>
       {children}
     </PopoverAnchor>
   );

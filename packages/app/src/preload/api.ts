@@ -1020,8 +1020,10 @@ export type WindowDrag =
   | { kind: 'files'; files: readonly string[] };
 
 // How a release past the window's edge ended: on another window, which
-// makes the drop, or outside every window at a screen point.
-export type WindowDragEnd = { to: 'window' } | { to: 'none'; x: number; y: number };
+// makes the drop, or outside every window at a screen point. landed is
+// the pane the other window's drop made, null when it changed nothing or
+// never answered (M9 fix 1225).
+export type WindowDragEnd = { to: 'window'; landed: string | null } | { to: 'none'; x: number; y: number };
 
 // What main tells the window under a drag from another one, at client
 // points of that window's page: the pointer is over it, it has gone, or
@@ -1045,7 +1047,9 @@ export interface WindowDragApi {
   // failed: main brings the window to the front now and not at the
   // release, so the lift's own layout write (window.front, on its focus)
   // cannot take the revision the drop's edit was based on (M9 fix 947).
-  landed(): void;
+  // paneId is the pane the drop made, null for none or a tab's drop; the
+  // source's end answers it (M9 fix 1225).
+  landed(paneId: string | null): void;
   // M9 fix 1122: main handed this window's drag to the OS as a file drag; the drag ends here with no drop.
   onHandedOut(handler: () => void): () => void;
 }

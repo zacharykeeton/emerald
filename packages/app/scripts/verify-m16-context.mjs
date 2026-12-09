@@ -404,11 +404,13 @@ try {
     s.evalJs(
       `(() => { const t = document.querySelector('[data-pane-id=${JSON.stringify(p1)}] .pane-title'); const box = t.getBoundingClientRect(); const r = (el) => { const b = el.getBoundingClientRect(); return { left: Math.round(b.left - box.left), right: Math.round(b.right - box.left), width: Math.round(b.width) }; }; const name = t.querySelector('.pane-name'); const nameFloor = parseFloat(getComputedStyle(name).minWidth); const text = t.querySelector('.pane-context-model'); const state = t.querySelector('.pane-state'); const stateShown = getComputedStyle(state).display !== 'none'; const cwd = t.querySelector('.pane-cwd'); return { box: Math.round(box.width), name: { ...r(name), scroll: name.scrollWidth, client: name.clientWidth }, nameFloor, state: { ...r(state), scroll: state.scrollWidth, client: state.clientWidth, shown: stateShown }, cwd: cwd === null ? { width: 0, absent: true } : r(cwd), context: r(t.querySelector('.pane-context')), dial: r(t.querySelector('.context-dial')), text: { ...r(text), scroll: text.scrollWidth, client: text.clientWidth, shown: text.getClientRects().length > 0 }, resume: r(t.querySelector('.pane-resume')), buttons: [...t.querySelectorAll('.pane-title-actions button')].map(r) }; })()`,
     );
-  // Seven buttons since M9 fix 689 (the face button first on a Claude
-  // pane; six since M9 fix 181), held while any word or figure is on the
+  // Eight buttons since M9 fix 1220 (the collapse after the zoom; seven
+  // since M9 fix 689, the face button first on a Claude pane; six since M9
+  // fix 181), held while any word or figure is on the
   // line (M9 fix 840): the face button gives at the eighth squeeze
-  // level, hide and close at the ninth, the two splits at the tenth (M9
-  // fix 860), after the state word and the name; the zoom and the shade
+  // level, hide and close at the ninth, the two splits and the collapse
+  // at the tenth (M9 fix 860), after the state word and the name; the zoom
+  // and the shade
   // never. Whatever level the
   // title lands on, the buttons shown are that level's and every one
   // ends inside the box. With the seven held and Resume beside them an
@@ -420,10 +422,10 @@ try {
     s.evalJs(
       `(() => { const t = document.querySelector('[data-pane-id=${JSON.stringify(p1)}] .pane-title'); const box = t.getBoundingClientRect(); const pct = t.querySelector('.pane-context-percent'); const ctx = t.querySelector('.pane-context'); const percent = pct === null ? null : (() => { const pr = pct.getBoundingClientRect(); const cr = ctx.getBoundingClientRect(); return { shown: getComputedStyle(pct).display !== 'none' && pr.width > 0, whole: pr.left >= cr.left - 0.5 && pr.right <= cr.right + 0.5 && pct.scrollWidth <= pct.clientWidth + 1, text: pct.textContent }; })(); return { level: Number(t.dataset.squeeze ?? 0), box: Math.round(box.width), percent, buttons: [...t.querySelectorAll('.pane-title-actions button')].map((b) => { const r = b.getBoundingClientRect(); return { cls: b.className, shown: getComputedStyle(b).display !== 'none', right: Math.round(r.right - box.left) }; }) }; })()`,
     );
-  const expectedShown = (level) => ['pane-face-toggle', 'pane-split-right', 'pane-split-down', 'pane-zoom', 'pane-shade-toggle', 'pane-hide', 'pane-close'].filter((c) => !(level >= 8 && c === 'pane-face-toggle') && !(level >= 9 && (c === 'pane-hide' || c === 'pane-close')) && !(level >= 10 && c.startsWith('pane-split')));
+  const expectedShown = (level) => ['pane-face-toggle', 'pane-split-right', 'pane-split-down', 'pane-zoom', 'pane-collapse', 'pane-shade-toggle', 'pane-hide', 'pane-close'].filter((c) => !(level >= 8 && c === 'pane-face-toggle') && !(level >= 9 && (c === 'pane-hide' || c === 'pane-close')) && !(level >= 10 && (c.startsWith('pane-split') || c === 'pane-collapse')));
   const buttonsAt = (read, where) => {
     const shown = read.buttons.filter((b) => b.shown).map((b) => b.cls.split(' ')[0]);
-    expect(read.buttons.length === 7 && JSON.stringify(shown) === JSON.stringify(expectedShown(read.level)), `fix 208: the buttons shown ${where} are level ${read.level}'s, got ${JSON.stringify(read.buttons)}`);
+    expect(read.buttons.length === 8 && JSON.stringify(shown) === JSON.stringify(expectedShown(read.level)), `fix 208: the buttons shown ${where} are level ${read.level}'s, got ${JSON.stringify(read.buttons)}`);
     expect(shown.includes('pane-zoom') && shown.includes('pane-shade-toggle'), `fix 237: the zoom and the shade never give (level ${read.level} ${where}), got ${JSON.stringify(shown)}`);
     expect(read.buttons.filter((b) => b.shown).every((b) => b.right <= read.box), `the shown buttons end inside the ${read.box}px title ${where}, got ${JSON.stringify(read.buttons)}`);
     // M9 fix 222: the percent is whole inside the reading's box or absent, never sliced mid-glyph; from level 3 it is gone and the dial stands alone.
@@ -624,6 +626,19 @@ try {
       `(() => { const t = document.querySelector('[data-pane-id=${JSON.stringify(p1)}] .pane-title'); const c = t.querySelector('.pane-context'); const kids = [...c.children].map((k) => k.className); const cost = c.querySelector('.pane-cost'); const tokens = c.querySelector('.pane-tokens'); const shown = (el) => el !== null && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0; const root = getComputedStyle(document.documentElement).getPropertyValue('--cost').trim(); return { level: Number(t.dataset.squeeze ?? 0), width: Math.round(t.getBoundingClientRect().width), kids, cost: cost === null ? null : { text: cost.textContent, shown: shown(cost), color: getComputedStyle(cost).color }, costVar: root, tokens: tokens === null ? null : { text: tokens.textContent, shown: shown(tokens) }, row: document.querySelector('.sidebar-row[data-session-id=${JSON.stringify(claude)}] .sidebar-row-cost')?.textContent ?? null }; })()`,
     );
   await s.waitFor(`document.querySelector('[data-pane-id=${JSON.stringify(p1)}] .pane-cost')?.textContent === '$1.40'`, 'the title shows the cost');
+  // M9 fix 1220's collapse button takes about 21 px from every title, so
+  // the exited title meets level 2 only past the 516 px pane 1 has here:
+  // the window is widened by 200 px for this block and pane 1 put at
+  // 560 px, the walk starting from there, and the original width and
+  // ratio come back after.
+  const vp246 = await s.evalJs(`({ width: innerWidth, height: innerHeight })`);
+  await s.send('Emulation.setDeviceMetricsOverride', { width: vp246.width + 200, height: vp246.height, deviceScaleFactor: 0, mobile: false });
+  await s.waitFor(`innerWidth === ${vp246.width + 200}`, 'the window 200 px wider for fix 246');
+  const splitWidth246 = await s.evalJs(`document.querySelector('[data-split-id=${JSON.stringify(rootSplit.id)}]').getBoundingClientRect().width`);
+  layout = await getLayout(s);
+  await zreq(s, 'layout.set', { layout: { ...layout, root: { ...layout.root, ratio: 560 / splitWidth246 } } });
+  await s.waitFor(`Math.abs(document.querySelector('[data-pane-id=${JSON.stringify(p1)}]').getBoundingClientRect().width - 560) < 3`, 'pane 1 at 560px');
+  await sleep(250);
   const costWide = await costProbe();
   // The exited title carries Resume, so even the wide pane (about 510px)
   // lands on level 2 with the tokens gone: the dollars are what it keeps.
@@ -637,9 +652,9 @@ try {
   // level and the dollars below the third, and the walk meets both a
   // title with the dollars alone and one with the dial alone.
   const costWalk = [{ width: costWide.width, level: costWide.level, cost: costWide.cost.shown, tokens: costWide.tokens?.shown ?? false }];
-  for (const width of [480, 450, 420, 380, 340, 310, 280, 250, 220, 200, 180, 160]) {
+  for (const width of [520, 480, 450, 420, 380, 340, 310, 280, 250, 220, 200, 180, 160]) {
     layout = await getLayout(s);
-    await zreq(s, 'layout.set', { layout: { ...layout, root: { ...layout.root, ratio: width / splitWidth } } });
+    await zreq(s, 'layout.set', { layout: { ...layout, root: { ...layout.root, ratio: width / splitWidth246 } } });
     await s.waitFor(`Math.abs(document.querySelector('[data-pane-id=${JSON.stringify(p1)}]').getBoundingClientRect().width - ${width}) < 3`, `pane 1 at ${width}px`);
     await sleep(250);
     const r = await costProbe();
@@ -651,10 +666,15 @@ try {
   expect(costWalk.some((r) => r.cost && !r.tokens) && costWalk.some((r) => !r.cost), `fix 246: the walk saw the dollars alone and then the dial alone, got ${JSON.stringify(costWalk)}`);
   await s.screenshot('m16-context-fix246-cost.png');
   layout = await getLayout(s);
-  await zreq(s, 'layout.set', { layout: { ...layout, root: { ...layout.root, ratio: 1 - 160 / splitWidth } } });
-  await s.waitFor(`document.querySelector('[data-pane-id=${JSON.stringify(p1)}]').getBoundingClientRect().width > 450`, 'pane 1 wide again');
+  await zreq(s, 'layout.set', { layout: { ...layout, root: { ...layout.root, ratio: 1 - 160 / splitWidth246 } } });
+  await s.waitFor(`document.querySelector('[data-pane-id=${JSON.stringify(p1)}]').getBoundingClientRect().width > 530`, 'pane 1 wide again');
   await sleep(250);
   expect((await costProbe()).cost.shown, 'fix 246: the dollars are back on the wide title');
+  await s.send('Emulation.clearDeviceMetricsOverride', {});
+  await s.waitFor(`innerWidth === ${vp246.width}`, 'the window back at its width');
+  layout = await getLayout(s);
+  await zreq(s, 'layout.set', { layout: { ...layout, root: { ...layout.root, ratio: 1 - 160 / splitWidth } } });
+  await s.waitFor(`document.querySelector('[data-pane-id=${JSON.stringify(p1)}]').getBoundingClientRect().width > 450`, 'pane 1 as the steps after expect it');
   step(`M9 fix 246: $1.40 on the title after the percent in --cost, the tokens gone from level 2 and the dollars from 3: ${costWalk.map((r) => `${r.width}px L${r.level}${r.cost ? ' $' : ''}${r.tokens ? ' tok' : ''}`).join(', ')}`);
 
   // M9 fix 795: fix 760's percent cut read on a live Claude title. Pane 1's
@@ -728,7 +748,7 @@ try {
     // button goes at the eighth level, hide and close at the ninth, the
     // splits at the tenth (M9 fix 860), the zoom and the shade never, and
     // every shown button ends inside the title.
-    const wantShown = r.buttons.map((b) => b.cls).filter((c) => !(r.level >= 8 && c === 'pane-face-toggle') && !(r.level >= 9 && (c === 'pane-hide' || c === 'pane-close')) && !(r.level >= 10 && c.startsWith('pane-split')));
+    const wantShown = r.buttons.map((b) => b.cls).filter((c) => !(r.level >= 8 && c === 'pane-face-toggle') && !(r.level >= 9 && (c === 'pane-hide' || c === 'pane-close')) && !(r.level >= 10 && (c.startsWith('pane-split') || c === 'pane-collapse')));
     expect(JSON.stringify(shownButtons.map((b) => b.cls)) === JSON.stringify(wantShown) && wantShown.includes('pane-zoom') && wantShown.includes('pane-shade-toggle') && shownButtons.every((b) => b.inside), `fix 840 and 860: at ${r.width}px level ${r.level} the buttons shown are the level's, the zoom and the shade among them, each inside the title, got ${JSON.stringify(r.buttons)}`);
     expect(!/(percent|cost) [^,]*(CUT|OUT)/.test(r.cut), `fix 817: at ${r.width}px level ${r.level} the percent and the cost are whole inside the reading's box or hidden, got ${r.cut}`);
     // M9 fix 859: the state word clips and is measured exactly, so it is

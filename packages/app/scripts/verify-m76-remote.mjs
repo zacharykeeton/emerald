@@ -981,7 +981,9 @@ try {
     await s.waitFor(`!!${q('.dialog.new-session')}`, 'the New session dialog');
     const hostName10 = await s.evalJs(`${q('.dialog.new-session .dialog-host[data-host="stub"] .dialog-host-name')}?.textContent ?? null`);
     const shell10 = await s.evalJs(`${q('.dialog.new-session .dialog-host-shell')}?.textContent ?? null`);
-    expect(hostName10 === 'stub' && shell10 === 'PowerShell (through cmd)', `the On row names stub and PowerShell (through cmd), got ${JSON.stringify([hostName10, shell10])}`);
+    const title10 = await s.evalJs(`${q('.dialog.new-session .dialog-host-shell')}?.getAttribute('title') ?? null`);
+    expect(hostName10 === 'stub' && shell10 === 'ssh in cmd', `the On row names stub and ssh in cmd, got ${JSON.stringify([hostName10, shell10])}`);
+    expect(title10 === 'This host answers ssh in cmd. Its panes open PowerShell. A command Emerald sends it past 8191 characters is refused.', `the shell's hover names PowerShell, got ${JSON.stringify(title10)}`);
     await setInput(s, '.dialog input[name=cwd]', H);
     await s.evalJs(`document.querySelector('.dialog input[name=kind][value=shell]').click()`);
     const before10 = new Set((await zreq(s, 'session.list', {})).sessions.map((x) => x.id));
@@ -1008,7 +1010,7 @@ try {
       await sleep(250);
     }
     expect(buf10.includes('dialog-1205'), `dialog-1205 on stub, the buffer joined ${JSON.stringify(buf10.slice(-160))}`);
-    step('fix 1205 (10): More… on stub kept the host, its On row named PowerShell (through cmd), and its Start ran a shell on stub that read back dialog-1205');
+    step('fix 1205 (10): More… on stub kept the host, its On row said ssh in cmd with the hover naming PowerShell, and its Start ran a shell on stub that read back dialog-1205');
   });
 
   await block('restart', async () => {

@@ -8,7 +8,7 @@ import { viewName } from './show-model.ts';
 import { editLayout, getState } from './store.ts';
 import { beginSessionDrag, beginTreeDrag, beginViewDrag, endSessionDrag, flashCornerNote, getUiState, revealInPane, setSessionDropTarget, setTabDropTarget } from './ui.ts';
 import { dropOutsideWindows } from './window-drop.ts';
-import { closeMovedFileTab } from './file-tab-move.ts';
+import { closeFileTabMovedOut, closeMovedFileTab } from './file-tab-move.ts';
 import type { DropTarget } from './ui.ts';
 import { railDropAt } from './explorer-drop.ts';
 import { treeDropPaths } from './files-drop-model.ts';
@@ -261,10 +261,16 @@ export function startDrag(
     if (dropped && handed) {
       // Another window made the drop, or none was under the pointer and
       // a window opens there (M9 fix 928).
+      // A file tab carried out closes here once the drop has landed, when
+      // its file has no unsaved edits (M9 fix 1225).
       const drag = { kind: 'pane', payload, fromPaneId } as const;
+      const movedFile = fromFileTab;
       void window.emerald.windowDrag
         .end(e.clientX, e.clientY)
-        .then((end) => (end.to === 'none' ? dropOutsideWindows(drag, end.x, end.y) : undefined))
+        .then((end) => (end.to === 'none' ? dropOutsideWindows(drag, end.x, end.y) : end.landed))
+        .then((landed) => {
+          if (movedFile !== null) closeFileTabMovedOut(movedFile, landed);
+        })
         .catch((err: unknown) => console.warn('[emerald] drop failed', err));
       return;
     }

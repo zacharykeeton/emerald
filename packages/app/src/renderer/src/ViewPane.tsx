@@ -22,14 +22,15 @@ import type { PaneMenuRun } from './pane-menu-model.ts';
 import { registerPaneMenu } from './pane-menus.ts';
 import { recordUse } from './use-record.ts';
 import { PANE_USE } from './use-record-model.ts';
-import { PaneActions } from './Pane.tsx';
+import { CollapsedBar, PaneActions } from './Pane.tsx';
+import { collapseHere, expandHere, usePaneCollapse, zoomHere } from './collapse.ts';
 import { startDrag } from './pane-drag.ts';
 import { activityPaneHover, viewName } from './show-model.ts';
 import { editTab, useStore } from './store.ts';
 import { browserToolbarSupported, graphRemotesSupported, graphScaleSupported, hereScopeSupported, panesScopeSupported, rowsFlagSupported, usageFlagSupported, viewStateSupported } from './daemon-model.ts';
 import { activityView } from './view-state.ts';
 import type { ActivitySnapshot } from './view-state.ts';
-import { closePicker, FONT_SIZE_DEFAULT, openFileTab, openPicker, resetFontSize, toggleZoom, useUi } from './ui.ts';
+import { closePicker, FONT_SIZE_DEFAULT, openFileTab, openPicker, resetFontSize, useUi } from './ui.ts';
 import { paneDropLight } from './drop-zone-model.ts';
 import { paneTextVars } from './pane-text.ts';
 import { usePaneWheel } from './pane-wheel.ts';
@@ -89,6 +90,8 @@ function withoutGraph(view: PaneView): PaneView {
 // browser layer (fix 669), not on the record.
 export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
   const { pickerPaneId, zoomedPaneId, sessionDrag, splitKind, designPaneId, fontSizes } = useUi();
+  // M9 fix 1220: the pane collapsed to its bar or its title.
+  const collapse = usePaneCollapse(paneId);
   // M9 fix 899: a file pane takes Ctrl+wheel over its face as the pane's
   // text size; the commits, activity and browser panes keep their own.
   const rootRef = useRef<HTMLDivElement>(null);
@@ -128,6 +131,8 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
   // M9 fix 902: on pointerdown, which a scrollbar's preventDefault does not stop, where it cancels the mousedown that would follow.
   const onPressDown = () => {
     if (focused) return;
+    // M9 fix 1220: a press in a collapsed pane focuses nothing, as in Pane.tsx.
+    if (collapse.here) return;
     void editTab((t) => focusPane(t, paneId), paneId).catch(warn('focus'));
   };
   const folder = view.kind === 'commits' ? view.folder : null;
@@ -196,7 +201,10 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
       case 'split-down':
         return splitHere(paneId, 'column');
       case 'zoom':
-        return toggleZoom(paneId);
+        // M9 fix 1221: collapse.ts's path, which zooms a collapsed pane whole and gives it back collapsed.
+        return zoomHere(paneId);
+      case 'collapse':
+        return collapse.collapsed ? expandHere(paneId) : void collapseHere(paneId).catch(warn('collapse'));
       case 'set-folder':
         return setFolder();
       case 'pick':
@@ -220,7 +228,7 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
   // M9 fix 931: the facts are read when the items are asked for, since a
   // wheel over the page re-renders nothing and the palette reads the
   // registry's items at its own render.
-  const menuFacts = { kind: view.kind, folder, zoomed, onlyPane, chrome, stateKept, splitKind, toolbar, toolbarKept, atDefaultFontSize: textPx === FONT_SIZE_DEFAULT };
+  const menuFacts = { kind: view.kind, folder, zoomed, onlyPane, chrome, stateKept, splitKind, toolbar, toolbarKept, atDefaultFontSize: textPx === FONT_SIZE_DEFAULT, collapse: { collapsed: collapse.collapsed, block: collapse.block } };
   const itemsNow = () => viewPaneMenu(view.kind === 'browser' ? { ...menuFacts, atDefaultPageZoom: pageZoomAtDefault(paneId) } : menuFacts);
   const menuItems = itemsNow();
   const menuHandle = useRef({ itemsNow, runMenuItem, name: viewName(view) });
@@ -234,12 +242,50 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
       }),
     [paneId],
   );
+  // The words the title's name shows, which the collapsed bar shows too (M9 fix 1220).
+  const titleText =
+    view.kind === 'commits'
+      ? folderTitle(view.folder)
+      : page !== null
+        ? pageTitle !== ''
+          ? pageTitle
+          : page.url !== ''
+            ? pageLabel(page.url)
+            : 'Browser'
+        : file !== null
+          ? viewName(file)
+          : view.kind === 'context'
+            ? `Context of ${sessions.get(view.sessionId)?.name ?? 'a session that is gone'}`
+            : viewName(view);
+  const viewIcon = (
+    <span className="pane-view-icon" aria-hidden="true">
+      {view.kind === 'commits' ? (
+        <svg viewBox="0 0 16 16" width="14" height="14">
+          <path d="M8 1.5v3.5M8 11v3.5" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+          <circle cx="8" cy="8" r="2.6" fill="none" stroke="currentColor" strokeWidth="1.2" />
+        </svg>
+      ) : page !== null ? (
+        <svg viewBox="0 0 16 16" width="14" height="14">
+          <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          <ellipse cx="8" cy="8" rx="2.8" ry="6.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          <path d="M1.8 8h12.4" fill="none" stroke="currentColor" strokeWidth="1.2" />
+        </svg>
+      ) : file !== null ? (
+        <img className="pane-view-file-icon" src={fileIcon(folderName(file.path), 'file').url} width={14} height={14} alt="" draggable={false} />
+      ) : view.kind === 'context' ? (
+        <ContextIcon />
+      ) : (
+        <ClockIcon className="pane-view-clock" />
+      )}
+    </span>
+  );
   return (
     <div
       ref={rootRef}
       className={focused ? 'pane focused' : 'pane'}
       data-pane-id={paneId}
       data-view={view.kind}
+      data-collapsed={collapse.here ? (collapse.direction ?? undefined) : undefined}
       style={view.kind === 'file' ? (paneTextVars(textPx) ?? undefined) : undefined}
       data-folder={folder ?? undefined}
       data-window={view.kind === 'activity' ? view.window : undefined}
@@ -252,7 +298,8 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
         setMenu({ x: ev.clientX, y: ev.clientY });
       }}
     >
-      {chrome && (
+      {collapse.here && collapse.direction === 'row' && <CollapsedBar paneId={paneId} side={collapse.side} text={titleText} mark={viewIcon} />}
+      {(chrome || collapse.here) && (
       <div
         className="pane-title"
         data-view={view.kind}
@@ -267,37 +314,18 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
           startDrag({ kind: 'view', view }, ev.nativeEvent, () => {}, paneId);
         }}
       >
-        <span className="pane-view-icon" aria-hidden="true">
-          {view.kind === 'commits' ? (
-            <svg viewBox="0 0 16 16" width="14" height="14">
-              <path d="M8 1.5v3.5M8 11v3.5" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              <circle cx="8" cy="8" r="2.6" fill="none" stroke="currentColor" strokeWidth="1.2" />
-            </svg>
-          ) : page !== null ? (
-            <svg viewBox="0 0 16 16" width="14" height="14">
-              <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
-              <ellipse cx="8" cy="8" rx="2.8" ry="6.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
-              <path d="M1.8 8h12.4" fill="none" stroke="currentColor" strokeWidth="1.2" />
-            </svg>
-          ) : file !== null ? (
-            <img className="pane-view-file-icon" src={fileIcon(folderName(file.path), 'file').url} width={14} height={14} alt="" draggable={false} />
-          ) : view.kind === 'context' ? (
-            <ContextIcon />
-          ) : (
-            <ClockIcon className="pane-view-clock" />
-          )}
-        </span>
+        {viewIcon}
         {view.kind === 'commits' ? (
           <>
             <span className="pane-name" title={`Commits of ${view.folder}`}>
-              {folderTitle(view.folder)}
+              {titleText}
             </span>
             <span className="pane-cwd">{view.folder}</span>
           </>
         ) : page !== null ? (
           <>
             <span className="pane-name" title={page.url === '' ? 'An empty browser pane' : pageWhere(page)}>
-              {pageTitle !== '' ? pageTitle : page.url !== '' ? pageLabel(page.url) : 'Browser'}
+              {titleText}
             </span>
             {designOn && (
               <span className="design-target" title={designChip}>
@@ -335,7 +363,7 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
         ) : file !== null ? (
           <>
             <span className="pane-name" title={file.path}>
-              {viewName(file)}
+              {titleText}
             </span>
             <span className="pane-cwd">{parentPath(file.path)}</span>
           </>
@@ -343,7 +371,7 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
           <ContextViewTitle sessionId={view.sessionId} />
         ) : (
           <span className="pane-name" title={activityPaneHover(view)}>
-            {viewName(view)}
+            {titleText}
           </span>
         )}
         <PaneActions paneId={paneId} onlyPane={onlyPane} session={undefined} folder={folder} view />

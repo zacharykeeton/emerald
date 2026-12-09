@@ -3,13 +3,17 @@ import type { WebContents } from 'electron';
 import { windowsOf } from '@emerald/shared';
 import type { Layout } from '@emerald/shared';
 import type { WindowDrag, WindowDragEnd, WindowDragTarget } from '../preload/api.ts';
-import { dropWindowBounds, handOut, toClient, toScreen, windowAt } from './window-drag-model.ts';
+import { DropWaits, dropWindowBounds, handOut, landedArg, toClient, toScreen, windowAt } from './window-drag-model.ts';
 import type { Point } from './window-drag-model.ts';
 import type { Rect } from './window-plan.ts';
 
 // How long a drop's place waits for its window (M9 fix 928): the
 // layout's push that opens it comes in milliseconds.
 const DROP_PLACEMENT_MS = 10_000;
+// How long the source waits for the other window to say where its drop
+// landed (M9 fix 1225): the drop is one layout edit, answered well inside
+// a second; past this the source reads it as nothing landed.
+const DROP_LANDED_MS = 3000;
 
 // A drag carried across windows (M9 fix 927). A pane's, a row's or a
 // layout tab's drag is hand-rolled in its renderer (pane-drag.ts,
@@ -56,6 +60,17 @@ export function wireWindowDrag(opts: WindowDragOptions): { attach(win: BrowserWi
   // window sent before it heard of its hand-over are dropped (M9 fix
   // 1122): its back, sent once on the push, clears it.
   const handed = new Set<number>();
+  // M9 fix 1225: the sources waiting to hear where their drop landed, by
+  // the target's webContents id, and the target's name for the log.
+  const waitNames = new Map<number, string>();
+  const waits = new DropWaits(
+    (fn, ms) => {
+      const t = setTimeout(fn, ms);
+      return () => clearTimeout(t);
+    },
+    DROP_LANDED_MS,
+    (key) => opts.log(`window drag: the drop on window ${waitNames.get(key) ?? 'startup'} gave no answer in ${DROP_LANDED_MS} ms`),
+  );
   const live = (w: BrowserWindow | null): w is BrowserWindow => w !== null && !w.isDestroyed();
   const send = (w: BrowserWindow | null, msg: WindowDragTarget) => {
     if (live(w)) w.webContents.send('emerald:window-drag-target', msg);
@@ -119,12 +134,12 @@ export function wireWindowDrag(opts: WindowDragOptions): { attach(win: BrowserWi
     if (flight !== null && sourceOf(e.sender) === flight.source) end();
   });
 
-  ipcMain.handle('emerald:window-drag-end', (e, x: number, y: number): WindowDragEnd => {
+  ipcMain.handle('emerald:window-drag-end', async (e, x: number, y: number): Promise<WindowDragEnd> => {
     const source = sourceOf(e.sender);
     const f = flight;
     // No drag of this window's in flight (its target closed under it, or
     // a move never came): nothing to drop, so nothing is opened either.
-    if (source === null || f === null || f.source !== source) return { to: 'window' };
+    if (source === null || f === null || f.source !== source) return { to: 'window', landed: null };
     const { drag } = f;
     const { point, target } = locate(source, x, y);
     if (f.target !== target) send(f.target, { type: 'leave' });
@@ -133,7 +148,13 @@ export function wireWindowDrag(opts: WindowDragOptions): { attach(win: BrowserWi
       send(target, { type: 'drop', drag, ...clientOf(target, point) });
       opts.log(`window drag: ${what(drag)} from window ${nameOf(source)} dropped on window ${nameOf(target)}`);
       lifts.add(target.webContents.id);
-      return { to: 'window' };
+      // M9 fix 1225: the answer waits for the target to say which pane
+      // its drop made, so the source can close a clean file tab.
+      const key = target.webContents.id;
+      waitNames.set(key, nameOf(target));
+      const landed = await waits.wait(key);
+      waitNames.delete(key);
+      return { to: 'window', landed };
     }
     opts.log(`window drag: ${what(drag)} from window ${nameOf(source)} released outside every window at ${Math.round(point.x)},${Math.round(point.y)}`);
     return { to: 'none', x: point.x, y: point.y };
@@ -141,7 +162,8 @@ export function wireWindowDrag(opts: WindowDragOptions): { attach(win: BrowserWi
 
   // M9 fix 947: the target's drop has settled, landed or failed, so its
   // window comes to the front now.
-  ipcMain.on('emerald:window-drag-landed', (e) => {
+  ipcMain.on('emerald:window-drag-landed', (e, paneId: unknown) => {
+    waits.answer(e.sender.id, landedArg(paneId));
     const w = BrowserWindow.fromWebContents(e.sender);
     if (!live(w) || !lifts.delete(e.sender.id)) return;
     opts.log(`window drag: the drop on window ${nameOf(w)} settled; lifting it`);
@@ -186,6 +208,7 @@ export function wireWindowDrag(opts: WindowDragOptions): { attach(win: BrowserWi
         focusedAt.delete(key);
         lifts.delete(key);
         handed.delete(key);
+        waits.gone(key);
         if (flight !== null && (flight.source === win || flight.target === win)) {
           if (flight.target === win) flight.target = null;
           end();

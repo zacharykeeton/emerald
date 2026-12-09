@@ -354,6 +354,54 @@ try {
   await s.waitFor(`document.querySelector('.file-view')?.dataset.path === ${JSON.stringify(diagramsMd)} && ${box0}?.dataset.side === 'code' && ${box0}?.querySelector('pre').hidden === false`, 'box 0 back on Code', 5000);
   step('M9 fix 658: a mermaid fence draws as a diagram with a Code | Diagram toggle, a broken one shows its code and the error, find meets the shown side alone, a .mmd file opens as one box, and the side is remembered');
 
+  // M9 fix 1224: the wiki's `:::mermaid` block draws as a box as a fence does.
+  // Box 0 is the user's own diagram; its draw error is logged, not asserted,
+  // since the text is theirs. Box 1 is a small one with the spaced opener.
+  const colonsMd = path.join(seed, 'colons.md');
+  const userBlock = [
+    ':::mermaid',
+    'graph TD;',
+    '  S0[["Agent: CT6 suggested before the spike step (suggested)"]]',
+    '  S1("Spike 6556: added through the connector legacy path (suggested)")',
+    '  S2("CT6 dictated after the spike step")',
+    '  S3("Spike 6556: added through the connector modern path (suggested)")',
+    '  S4("CT6 dictated at the end")',
+    '  S0 --> S1',
+    '  S1 --> S2',
+    '  S2 --> S3',
+    '  S3 --> S4',
+    '  classDef human fill:#f6e7d6,stroke:#c8741b,color:#c8741b;',
+    '  classDef agent fill:#dcebf1,stroke:#1f6e8c,color:#1f6e8c;',
+    '  classDef gate fill:#ffde4d,stroke:#1f1f1f,color:#1f1f1f;',
+    '  classDef gateOrg fill:#c6cad0,stroke:#a2a8b0,color:#2b2f36;',
+    '  classDef milestone fill:#efeee9,stroke:#c4c2ba,color:#1f2430;',
+    '  classDef terminal fill:#efeee9,stroke:#c4c2ba,color:#1f2430;',
+    '  class S0 agent;',
+    '  class S1 human;',
+    '  class S2 human;',
+    '  class S3 human;',
+    '  class S4 human;',
+    ':::',
+  ];
+  fs.writeFileSync(colonsMd, ['# Colons', '', ...userBlock, '', 'A paragraph between the blocks.', '', '::: mermaid', 'graph LR', '  Left-->Right', ':::', ''].join('\n'));
+  await s.waitFor(`document.querySelectorAll('.files-row').length === 7`, 'colons.md listed', 5000);
+  await clickRow(s, colonsMd);
+  await s.waitFor(`document.querySelector('.file-view')?.dataset.path === ${JSON.stringify(colonsMd)} && document.querySelector('.file-view')?.dataset.view === 'rendered' && !!document.querySelector('.markdown-view')`, 'colons.md rendered', 5000);
+  expect((await inArticle(s, '.md-mermaid')) === 2, `two boxes for the colon blocks (${await inArticle(s, '.md-mermaid')})`);
+  await s.waitFor(`['drawn', 'error'].includes(${box0}?.querySelector('.md-mermaid-diagram')?.dataset.state)`, 'box 0 settled', 15000);
+  const box0Error = await s.evalJs(`${box0}.querySelector('.md-mermaid-error')?.textContent ?? ''`);
+  console.log(`[verify] colons box 0 error line: ${JSON.stringify(box0Error)}`);
+  await s.waitFor(`!!${box0}?.querySelector('.md-mermaid-diagram[data-state="drawn"] svg')`, 'box 0 drawn (see the logged error line)', 5000);
+  const nodeCount = await s.evalJs(`${box0}.querySelectorAll('svg .node').length`);
+  expect(nodeCount === 5, `five nodes in box 0's svg (${nodeCount})`);
+  const colonSvgText = await s.evalJs(`${box0}.querySelector('svg').textContent`);
+  expect(colonSvgText.includes('Spike 6556: added through the connector legacy path (suggested)'), `the diagram's label text (${colonSvgText.slice(0, 80)})`);
+  const colonCode = await s.evalJs(`${box0}.querySelector('pre').textContent`);
+  expect(colonCode.includes('graph TD;') && !/^:{3,}\s*$/m.test(colonCode), "box 0's Code side has the diagram and no colon line");
+  await s.waitFor(`!!${box1}?.querySelector('.md-mermaid-diagram[data-state="drawn"] svg')`, 'box 1 drawn', 15000);
+  await s.screenshot('m13-mermaid-colons.png');
+  step('M9 fix 1224: a :::mermaid block draws as a diagram box as a fence does');
+
   // The choice survives a reload.
   await s.evalJs(`document.querySelector(${JSON.stringify(`.tab[data-tab=${JSON.stringify(readme)}]`)}).click()`);
   await s.waitFor(`document.querySelector('.file-view')?.dataset.view === 'rendered'`, 'back on the README, rendered');

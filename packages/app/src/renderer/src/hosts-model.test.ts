@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EMPTY_CONFLICTS, findPane, splitPane } from '@emerald/shared';
 import type { Layout, LayoutNode, RemoteHost } from '@emerald/shared';
 import type { DaemonInfo } from '../../preload/api.ts';
-import { applyHostChanged, applyHostSetup, applyRemoteHosts, daemonFor, dropHostSessions, effectiveState, focusedHost, hostOfPane, hostOutdatedText, hostShellLabel, hostState, outdatedHosts, paneHost, splitPaneOnHost, withPaneHosts } from './hosts-model.ts';
+import { applyHostChanged, applyHostSetup, applyRemoteHosts, daemonFor, dropHostSessions, effectiveState, focusedHost, hostOfPane, hostOutdatedText, hostShellLabel, hostShellTitle, hostState, outdatedHosts, paneHost, splitPaneOnHost, withPaneHosts } from './hosts-model.ts';
 import type { HostState } from './hosts-model.ts';
 import type { State } from './store.ts';
 import { aSession } from './test-support.ts';
@@ -262,8 +262,12 @@ test('outdatedHosts names an up host whose daemon is not its record\'s kit, by n
 });
 
 test('hostShellLabel names cmd alone (M9 fix 1205)', () => {
-  assert.equal(hostShellLabel('cmd'), 'PowerShell (through cmd)');
+  assert.equal(hostShellLabel('cmd'), 'ssh in cmd');
   assert.equal(hostShellLabel('powershell'), null);
   assert.equal(hostShellLabel('sh'), null);
   assert.equal(hostShellLabel(undefined), null);
+  assert.equal(hostShellTitle('cmd'), 'This host answers ssh in cmd. Its panes open PowerShell. A command Emerald sends it past 8191 characters is refused.');
+  assert.equal(hostShellTitle('powershell'), null);
+  assert.equal(hostShellTitle('sh'), null);
+  assert.equal(hostShellTitle(undefined), null);
 });

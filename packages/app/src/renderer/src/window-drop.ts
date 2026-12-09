@@ -61,21 +61,23 @@ function lineAt(x: number): string | null {
 // holding the pane, opens a window of its own there, as a browser does.
 // The pane's tab is made in this window first and moved by window.open,
 // so it is never a window's only tab and the daemon never refuses it; a
-// window's only tab dragged out is refused there and stays.
-export async function dropOutsideWindows(drag: WindowDrag, x: number, y: number): Promise<void> {
-  if (drag.kind === 'files') return;
+// window's only tab dragged out is refused there and stays. It answers
+// the pane a pane drag made, null for a tab or a set (M9 fix 1225).
+export async function dropOutsideWindows(drag: WindowDrag, x: number, y: number): Promise<string | null> {
+  if (drag.kind === 'files') return null;
   if (drag.kind === 'tab') {
     await window.emerald.windowDrag.open(drag.tabId, x, y);
-    return;
+    return null;
   }
   const { payload } = drag;
   const content: PaneContent = payload.kind === 'session' ? { sessionId: payload.sessionId, view: null } : { sessionId: null, view: payload.view };
   const landed = await dropOnNewTab(content, drag.fromPaneId);
   const all = getState().allLayout;
   const tab = landed === null || all === null ? null : tabHolding(all, landed);
-  if (landed === null || tab === null) return;
+  if (landed === null || tab === null) return landed;
   if (payload.kind === 'view' && payload.line !== undefined && payload.view.kind === 'file') handRevealToNewWindow(landed, payload.view.path, payload.line, payload.column);
   await window.emerald.windowDrag.open(tab.id, x, y);
+  return landed;
 }
 
 export function startWindowDropTarget(): void {
@@ -97,16 +99,21 @@ export function startWindowDropTarget(): void {
       const tabTarget = tabTargetAt(x, y);
       const target = tabTarget === null ? targetFor(drag.payload, targetAt(x, y)) : null;
       clearAll();
+      // M9 fix 1225: the pane the drop made goes back to the source, which
+      // closes a clean file tab once it hears it.
       void dropPayload(drag.payload, drag.fromPaneId, target, tabTarget, editAllLayout)
-        .catch((err: unknown) => console.warn('[emerald] drop failed', err))
-        .finally(() => window.emerald.windowDrag.landed());
+        .catch((err: unknown) => {
+          console.warn('[emerald] drop failed', err);
+          return null;
+        })
+        .then((landed) => window.emerald.windowDrag.landed(landed));
       return;
     }
     const before = lineAt(x);
     clearAll();
     const windowId = getState().windowId;
     if (windowId === null) {
-      window.emerald.windowDrag.landed();
+      window.emerald.windowDrag.landed(null);
       return;
     }
     const { tabId } = drag;
@@ -118,6 +125,6 @@ export function startWindowDropTarget(): void {
         showTab(PANES);
       })
       .catch((err: unknown) => console.warn('[emerald] drop failed', err))
-      .finally(() => window.emerald.windowDrag.landed());
+      .finally(() => window.emerald.windowDrag.landed(null));
   });
 }

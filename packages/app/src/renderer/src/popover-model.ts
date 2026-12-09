@@ -3,6 +3,10 @@
 // has an empty rect of its own, so the card was clamped to the window's
 // corner; its children's rects, unioned, are where the reading is.
 
+// M9 fix 1227: what counts as a field inside a card. A press on one is not
+// prevented (so it takes focus) and goes no further than the card.
+export const FIELD_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
+
 export interface Rect {
   left: number;
   top: number;

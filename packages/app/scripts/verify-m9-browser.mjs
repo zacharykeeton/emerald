@@ -886,7 +886,7 @@ try {
   const resetItem = () => s.evalJs(`(() => { const items = [...document.querySelectorAll('.pane-menu .menu-item')]; const at = items.findIndex((b) => b.querySelector('.menu-label')?.textContent === 'Reset page zoom'); if (at < 0) return null; const b = items[at]; return { before: items[at - 1]?.querySelector('.menu-label')?.textContent ?? null, disabled: b.disabled, title: b.title }; })()`);
   await titleMenu();
   const offItem = await resetItem();
-  expect(offItem !== null && !offItem.disabled && offItem.before === 'Focus', `Reset page zoom is enabled, after Focus (${JSON.stringify(offItem)})`);
+  expect(offItem !== null && !offItem.disabled && offItem.before === 'Collapse', `Reset page zoom is enabled, after Collapse (${JSON.stringify(offItem)})`);
   await clickMenu('Reset page zoom');
   until = Date.now() + 3000;
   while ((await pageLevel()) !== g0 && Date.now() < until) await sleep(100);
@@ -1077,6 +1077,12 @@ try {
   await openCard1207('the size card again');
   k1207 = await card1207();
   expect(k1207.presets.find((p) => p.checked === 'true')?.label === 'Phone 390 × 844' && k1207.width === '390' && k1207.height === '844', `Phone checked and the fields 390 and 844 (${JSON.stringify(k1207)})`);
+  // M9 fix 1227: the card is open with nothing in it focused; a real press on
+  // the Width field focuses it, by the card's one rule and no stop in the field.
+  await s.evalJs(`document.activeElement?.blur()`);
+  const w1227 = await s.evalJs(`(() => { const r = document.querySelector(${JSON.stringify(`${cardSel} input[aria-label="Width"]`)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await s.click(w1227.x, w1227.y);
+  expect(await s.evalJs(`document.activeElement === document.querySelector(${JSON.stringify(`${cardSel} input[aria-label="Width"]`)})`), "fix 1227: a press on the size card's Width field focuses it");
   expect(await selectField1207('Width'), 'the Width field takes the keyboard');
   await s.type('500');
   expect(await selectField1207('Height'), 'the Height field takes the keyboard');

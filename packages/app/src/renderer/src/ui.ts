@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { isShellId, isSidebarOrder } from '@emerald/shared';
-import type { DesignNote, PaneView, SessionState, ShellId, SidebarOrder } from '@emerald/shared';
+import type { DesignNote, LayoutTab, PaneView, SessionState, ShellId, SidebarOrder } from '@emerald/shared';
 import type { SplitKind } from './pane-menu-model.ts';
 import { SPLIT_OFFER_WITHIN_MS, offerDue, pairAfterStart, parsePairs } from './split-offer-model.ts';
 import type { EmptyKind } from './empty-pane-model.ts';
@@ -37,6 +37,8 @@ import { FILE_TEXT_PREFIX } from './pane-text.ts';
 import type { PlanEntry } from './plan-model.ts';
 import type { ChatMode } from './chat-model.ts';
 import { onOtherWindowWrite } from './other-window.ts';
+import { liveCollapsed, parseCollapsed, serializeCollapsed } from './collapse-model.ts';
+import type { CollapsedPanes } from './collapse-model.ts';
 
 // Renderer-only state that the daemon has no business knowing: which pane has
 // the session picker or the new-session dialog open, and how the sidebar is
@@ -200,6 +202,10 @@ export interface UiState {
   // The shaded panes the idle timer shaded rather than a person (M63):
   // a focus, a click or a key into one lifts it. Per window.
   autoShaded: ReadonlySet<string>;
+  // M9 fix 1220: panes collapsed to a bar or their title bar, each with
+  // the split it was collapsed in, kept in localStorage per profile and
+  // dropped once that split is no longer its parent.
+  collapsedPanes: CollapsedPanes;
   // The panes showing the chat view rather than the terminal (M9 fix
   // 689), each with the session it was turned to chat on: a pane shown
   // another session is on the terminal at once. Kept in localStorage as
@@ -338,6 +344,7 @@ const TEAM_KEY = 'emerald.teamUnfolded';
 const SHOW_OFFSCREEN_KEY = 'emerald.showOffscreen';
 const ACTIVITY_FOLDED_KEY = 'emerald.activityFolded';
 const SHADED_KEY = 'emerald.shadedPanes';
+const COLLAPSED_KEY = 'emerald.collapsedPanes';
 const CHAT_KEY = 'emerald.chatPanes';
 const CLAUDE_OPENS_ON_KEY = 'emerald.claudeOpensOn';
 const SHADE_AFTER_KEY = 'emerald.shadeAfter';
@@ -408,6 +415,7 @@ let state: UiState = {
   showOffscreen: loadShowOffscreen(),
   shadedPanes: loadIds(SHADED_KEY),
   autoShaded: new Set(),
+  collapsedPanes: loadCollapsed(),
   chatPanes: loadChatPanes(),
   chatModes: loadChatModes(),
   shadeAfter: loadShadeAfter(),
@@ -773,6 +781,48 @@ export function pruneShaded(livePaneIds: ReadonlySet<string>): void {
   const autoShaded = new Set([...state.autoShaded].filter((id) => livePaneIds.has(id)));
   setState({ ...state, shadedPanes, autoShaded });
   saveShaded();
+}
+
+// The collapse (M9 fix 1220), written from what is stored, as the shade
+// is, so another window's collapses stay.
+export function collapsePane(paneId: string, splitId: string): void {
+  const collapsedPanes = loadCollapsed();
+  collapsedPanes.set(paneId, splitId);
+  setState({ ...state, collapsedPanes });
+  saveCollapsed();
+}
+
+export function expandPane(paneId: string): void {
+  if (!state.collapsedPanes.has(paneId)) return;
+  const collapsedPanes = loadCollapsed();
+  collapsedPanes.delete(paneId);
+  setState({ ...state, collapsedPanes });
+  saveCollapsed();
+}
+
+// A collapse whose split is gone (the sibling closed, the pane split
+// again, the pane closed) is dropped, so the pane draws whole.
+export function pruneCollapsed(tabs: readonly LayoutTab[]): void {
+  if (liveCollapsed(state.collapsedPanes, tabs) === state.collapsedPanes) return;
+  const collapsedPanes = liveCollapsed(loadCollapsed(), tabs);
+  setState({ ...state, collapsedPanes });
+  saveCollapsed();
+}
+
+function loadCollapsed(): Map<string, string> {
+  try {
+    return parseCollapsed(localStorage.getItem(COLLAPSED_KEY));
+  } catch {
+    return new Map();
+  }
+}
+
+function saveCollapsed(): void {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, serializeCollapsed(state.collapsedPanes));
+  } catch {
+    // The collapse just will not survive the restart.
+  }
 }
 
 // The chat face (M9 fix 689): a pane on the chat view or back on its
@@ -1959,6 +2009,7 @@ onOtherWindowWrite(SHADED_KEY, () => {
   const shadedPanes = loadIds(SHADED_KEY);
   setState({ ...state, shadedPanes, autoShaded: new Set([...state.autoShaded].filter((id) => shadedPanes.has(id))) });
 });
+onOtherWindowWrite(COLLAPSED_KEY, () => setState({ ...state, collapsedPanes: loadCollapsed() }));
 onOtherWindowWrite(CHAT_KEY, () => setState({ ...state, chatPanes: loadChatPanes(), chatModes: loadChatModes() }));
 onOtherWindowWrite(FONT_SIZES_KEY, () => setState({ ...state, fontSizes: storedFontSizes() }));
 onOtherWindowWrite(ATTENTION_KEY, () => setState({ ...state, ...loadAttentionSettings() }));

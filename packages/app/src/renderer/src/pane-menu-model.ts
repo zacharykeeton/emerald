@@ -1,6 +1,8 @@
 import type { SessionInfo, ShellId, ShellOption } from '@emerald/shared';
 import { hostPlatform, plainKeyFor } from './keys-model.ts';
 import type { Action } from './keys-model.ts';
+import { blockTitle } from './collapse-model.ts';
+import type { CollapseBlock } from './collapse-model.ts';
 
 // The pane menu's items as facts (M9 fix 202): one list the right-click
 // menu in Pane.tsx and ViewPane.tsx draws and the action palette lists,
@@ -14,6 +16,7 @@ export type PaneMenuRun =
   | 'split-right'
   | 'split-down'
   | 'zoom'
+  | 'collapse'
   | 'text-reset'
   | 'page-zoom-reset'
   | 'new-shell'
@@ -73,15 +76,34 @@ export interface SessionPaneFacts {
   // The installed shells past the default (M9 fix 647): one New <shell> here
   // item each, for the menu's Other shell here and the palette alike.
   others?: readonly ShellOption[] | undefined;
+  // M9 fix 1220: whether the pane is collapsed and why it cannot be;
+  // absent reads as open and free to collapse.
+  collapse?: CollapseFacts | undefined;
 }
+
+export interface CollapseFacts {
+  collapsed: boolean;
+  block: CollapseBlock | null;
+}
+
+// The Collapse row (M9 fix 1220), right after Focus in both menus: Expand
+// while collapsed, and disabled with the reason when the pane cannot go.
+function collapseRow({ collapsed, block }: CollapseFacts): PaneMenuItem {
+  const refused = block !== null && !collapsed;
+  return { run: 'collapse', label: collapsed ? 'Expand' : 'Collapse', action: 'toggle-collapse', disabled: refused, title: refused ? blockTitle(block) : undefined };
+}
+
+const OPEN: CollapseFacts = { collapsed: false, block: null };
 
 // A session pane's menu, empty pane included. The Colour row (M29) is not
 // an item but a row of swatches; Pane.tsx puts it after Rename.
-export function sessionPaneMenu({ session, sessionId, zoomed, onlyPane, splitKind, atDefaultFontSize, others = [] }: SessionPaneFacts): PaneMenuItem[] {
+export function sessionPaneMenu({ session, sessionId, zoomed, onlyPane, splitKind, atDefaultFontSize, others = [], collapse = OPEN }: SessionPaneFacts): PaneMenuItem[] {
   const items: PaneMenuItem[] = [
     { run: 'split-right', label: 'Split right', action: 'split-vertical', title: splitTitle(splitKind, session !== undefined, 'beside') },
     { run: 'split-down', label: 'Split down', action: 'split-horizontal', title: splitTitle(splitKind, session !== undefined, 'below') },
     { run: 'zoom', label: zoomed ? 'Unfocus' : 'Focus', action: 'toggle-focus', disabled: onlyPane && !zoomed, title: onlyPane && !zoomed ? 'Already the only pane' : undefined },
+    // An empty pane has no title to collapse to, so no row.
+    ...(sessionId === null ? [] : [collapseRow(collapse)]),
     // M9 fix 390: the wheel's only way back used to be the Ctrl+0 chord,
     // which no menu showed. Always on show, since a pane's size is its
     // own whether or not there is a session in it.
@@ -134,9 +156,11 @@ export interface ViewPaneFacts {
   atDefaultFontSize?: boolean | undefined;
   // A browser page's own zoom (M9 fix 931), for its Reset page zoom item; absent reads as at the default.
   atDefaultPageZoom?: boolean | undefined;
+  // M9 fix 1220, as SessionPaneFacts' collapse.
+  collapse?: CollapseFacts | undefined;
 }
 
-export function viewPaneMenu({ kind, folder, zoomed, onlyPane, chrome, stateKept, splitKind, toolbar = true, toolbarKept = false, atDefaultFontSize, atDefaultPageZoom }: ViewPaneFacts): PaneMenuItem[] {
+export function viewPaneMenu({ kind, folder, zoomed, onlyPane, chrome, stateKept, splitKind, toolbar = true, toolbarKept = false, atDefaultFontSize, atDefaultPageZoom, collapse = OPEN }: ViewPaneFacts): PaneMenuItem[] {
   const items: PaneMenuItem[] = [];
   // A file pane has no controls rows to fold; its header is the tab's,
   // and the same file as a tab is what it offers instead. Only a daemon
@@ -165,6 +189,7 @@ export function viewPaneMenu({ kind, folder, zoomed, onlyPane, chrome, stateKept
     { run: 'split-right', label: 'Split right', action: 'split-vertical', title: splitTitle(splitKind, folder !== null, 'beside') },
     { run: 'split-down', label: 'Split down', action: 'split-horizontal', title: splitTitle(splitKind, folder !== null, 'below') },
     { run: 'zoom', label: zoomed ? 'Unfocus' : 'Focus', action: 'toggle-focus', disabled: onlyPane && !zoomed, title: onlyPane && !zoomed ? 'Already the only pane' : undefined },
+    collapseRow(collapse),
   );
   // M9 fix 899: a file pane's text follows the pane's size, as a session
   // pane's does, so it has the same way back.

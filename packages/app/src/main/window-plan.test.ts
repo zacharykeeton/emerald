@@ -1,6 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WindowSets, backgroundSpot, cascadeBounds, planWindows } from './window-plan.ts';
+import { WindowSets, backgroundSpot, cascadeBounds, newWindowAnswer, planWindows } from './window-plan.ts';
+
+test('newWindowAnswer says not connected before the first connect, below the level under it, and opens at or above it (M9 fix 1226)', () => {
+  assert.equal(newWindowAnswer(null, 73), 'not-connected');
+  assert.equal(newWindowAnswer(0, 73), 'below-level');
+  assert.equal(newWindowAnswer(72, 73), 'below-level');
+  assert.equal(newWindowAnswer(73, 73), 'open');
+  assert.equal(newWindowAnswer(86, 73), 'open');
+});
 
 test('planWindows binds the unbound startup window to the first id and opens the rest (M9 fix 866)', () => {
   assert.deepEqual(planWindows(['first'], [], true, true), { bind: 'first', open: [], close: [] });

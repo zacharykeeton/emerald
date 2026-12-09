@@ -77,6 +77,7 @@ test('after the prefix the same letters work without modifiers', () => {
   assert.equal(matchPrefixed(key('KeyB')), 'toggle-sidebar');
   assert.equal(matchPrefixed(key('KeyD')), 'design-mode');
   assert.equal(matchPrefixed(key('KeyM')), 'toggle-chat');
+  assert.equal(matchPrefixed(key('KeyX')), 'toggle-collapse');
   assert.equal(matchPrefixed(key('KeyE', { ctrlKey: true })), null, 'modifiers after the prefix mean something else');
   assert.equal(matchPrefixed(key('KeyQ')), null);
 });

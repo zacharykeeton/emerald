@@ -3,11 +3,11 @@ import { contextWords, describeState, effortFold, effortState, folderName, forkA
 import type { EffortState, QueueState, SessionInfo, SessionState, Step, StepState, StepTurn } from '@emerald/shared';
 import { ackIfDone, sendCtrlC, sendPrompt, typeInto } from './actions.ts';
 import { sendAskSubmit, sendFreeAnswer } from './actions.ts';
-import { CHAT_MODES, CHAT_MODE_WORDS, CHAT_REREAD_MS, CHIP_SETTLE_MS, EFFORT_LEVELS, EFFORT_LINES, FALLBACK_ON_GROWTH, IMAGE_PASTE_KEY, MODEL_CHOICES, MODE_CHOICES, QUEUE_PICK, SCREEN_READ_MS, agentChipText, askHeading, drawsPending, effortShown, fileHref, filterMention, filterSlash, hintText, inputHolds, isImageName, landedCounts, mentionQuery, mentionText, modelChipText, modelItems, modeOf, nextChatMode, opensMenu, pastedPath, pendingAfter, pendingItem, pendingWords, freshImage, freshPaste, pasteChipLabel, pastesOnly, promptRowMarked, promptRowImages, relativeMention, sessionDiff, slashQuery, slashRows, spinnerOf, stepModeTo, timelineItems, imageOnlyPrompt, viewChipShown, foldText, placeholderFirstLine } from './chat-model.ts';
+import { CHAT_MODES, CHAT_MODE_WORDS, CHAT_REREAD_MS, CHIP_SETTLE_MS, FALLBACK_ON_GROWTH, IMAGE_PASTE_KEY, MODE_CHOICES, QUEUE_PICK, SCREEN_READ_MS, agentChipText, askHeading, drawsPending, effortShown, fileHref, filterMention, filterSlash, hintText, inputHolds, isImageName, landedCounts, mentionQuery, mentionText, modelChipText, modeOf, nextChatMode, opensMenu, pastedPath, pendingAfter, pendingItem, pendingWords, freshImage, freshPaste, pasteChipLabel, pastesOnly, promptRowMarked, promptRowImages, relativeMention, sessionDiff, slashQuery, slashRows, spinnerOf, stepModeTo, timelineItems, imageOnlyPrompt, viewChipShown, foldText, placeholderFirstLine } from './chat-model.ts';
 // M9 fix 797, on a line of its own so the chat branches' imports do not meet.
 import { shellWords } from './chat-model.ts';
-import { LEARNED_ALIASES, MODEL_LEARN_MS, modelToLearn } from './chat-model.ts';
-import { loadModelNames, rememberModelName } from './model-names.ts';
+import { useModelPick } from './model-pick.ts';
+import { pickBlock, pickMenuItems } from './model-pick-model.ts';
 import { noticeRowsOf, rcOf, rcUrlOf } from './chat-model.ts';
 // M9 fix 1170, the /code-review findings card.
 import { findingPlace, findingsHead, findingsOf, fixPrompt, isReviewPrompt } from './chat-findings.ts';
@@ -39,7 +39,7 @@ import type { PendingPlan } from './plan-doc-model.ts';
 import { PlanCardHead } from './PlanTab.tsx';
 import { resolveIn } from './chat-paths.ts';
 import { Menu } from './Menu.tsx';
-import type { MenuHeading, MenuItem, MenuSegments } from './Menu.tsx';
+import type { MenuHeading, MenuItem } from './Menu.tsx';
 import { PopoverAnchor } from './Popover.tsx';
 import { RosterCard } from './roster.tsx';
 import { askQuestion, askReview, cardOptions, cardPress, ghostSuggestion, optionTitle, promptExcerpt } from './screen-prompt-model.ts';
@@ -1024,85 +1024,36 @@ export function ChatView({ paneId, session, focused, shaded }: { paneId: string;
   const [modelMenu, setModelMenu] = useState<{ x: number; y: number } | null>(null);
   const [effortPick, setEffortPick] = useState<{ level: string; assistants: number; live: string | null } | null>(null);
   useEffect(() => setEffortPick(null), [session.id]);
-  // M9 fix 1150: a pick of a family alias learns the name the status line
-  // shows next, or the one shown when MODEL_LEARN_MS runs out (a pick of
-  // the model the session is already on), so the row heals when Claude
-  // Code moves the alias. Loaded at mount and at every open, so a name
-  // another window learned shows at the next open.
-  const [modelNames, setModelNames] = useState<Record<string, string>>(() => loadModelNames());
-  const modelNow = useRef(session.model);
-  modelNow.current = session.model;
-  const learnRef = useRef<{ alias: string; before: string | null; timer: ReturnType<typeof setTimeout> } | null>(null);
-  const settleLearn = (expired: boolean) => {
-    const p = learnRef.current;
-    if (p === null) return;
-    clearTimeout(p.timer);
-    learnRef.current = null;
-    const name = modelToLearn(p.alias, p.before, modelNow.current, expired);
-    if (name !== null) setModelNames(rememberModelName(p.alias, name));
-  };
-  const settleRef = useRef(settleLearn);
-  settleRef.current = settleLearn;
-  useEffect(() => {
-    const p = learnRef.current;
-    if (p !== null && session.model !== p.before) settleRef.current(false);
-  }, [session.model]);
-  useEffect(
-    () => () => {
-      if (learnRef.current !== null) clearTimeout(learnRef.current.timer);
-      learnRef.current = null;
-    },
-    [session.id],
-  );
+  // M9 fix 1222: the picks and the learned names (fix 1150) live in the
+  // hook both faces share; the chat face hands in its carry and its notice.
+  const { names: modelNames, reloadNames, pickModel, pickEffort } = useModelPick(session, {
+    inputFirst,
+    refuse: (reason) => setRefusal(reason),
+    onEffortSent: (level, live) => setEffortPick({ level, assistants: fedRef.current.effort.assistants, live }),
+  });
   const openModelMenu = () => {
     const el = modelChipRef.current;
     if (el === null) return;
     const r = el.getBoundingClientRect();
-    setModelNames(loadModelNames());
+    reloadNames();
     setModelMenu((open) => (open === null ? { x: r.left, y: r.top } : null));
-  };
-  const pickModel = (alias: string) => {
-    setModelMenu(null);
-    const before = session.model;
-    const sid = session.id;
-    void inputFirst().then((ok) => {
-      if (ok)
-        void sendPrompt(sid, `/model ${alias}`).then((outcome) => {
-          if (outcome.kind === 'refused') {
-            setRefusal(outcome.reason);
-            return;
-          }
-          if (!(LEARNED_ALIASES as readonly string[]).includes(alias)) return;
-          if (learnRef.current !== null) clearTimeout(learnRef.current.timer);
-          const timer = setTimeout(() => settleRef.current(true), MODEL_LEARN_MS);
-          learnRef.current = { alias, before, timer };
-          // The status line can land before the send resolves.
-          if (modelNow.current !== before) settleRef.current(false);
-        });
-    });
-  };
-  const pickEffort = (level: string) => {
-    setModelMenu(null);
-    const live = session.effort ?? null;
-    void inputFirst().then((ok) => {
-      if (ok)
-        void sendPrompt(session.id, `/effort ${level}`).then((outcome) => {
-          if (outcome.kind === 'refused') setRefusal(outcome.reason);
-          else setEffortPick({ level, assistants: fedRef.current.effort.assistants, live });
-        });
-    });
   };
   const shownEffort = effortShown(session.effort ?? null, fed.effort, effortPick);
   const modelText = modelChipText(contextWords(session), shownEffort);
-  const modelMenuItems: Array<MenuItem | MenuHeading | MenuSegments> = [
-    { heading: 'Model' },
-    ...modelItems(session.model, MODEL_CHOICES, modelNames).map(({ alias, name, line, checked }) => (alias === null ? { label: name, line, checked, disabled: true, onClick: () => {} } : { label: name, line, checked, onClick: () => pickModel(alias) })),
-    {
-      segments: 'Effort',
-      separator: true,
-      options: EFFORT_LEVELS.map((l) => ({ word: l, title: EFFORT_LINES[l], active: l === shownEffort, onPick: () => pickEffort(l) })),
+  const modelMenuItems = pickMenuItems(
+    session.model,
+    modelNames,
+    shownEffort,
+    pickBlock('chat', session),
+    (a) => {
+      setModelMenu(null);
+      pickModel(a);
     },
-  ];
+    (l) => {
+      setModelMenu(null);
+      pickEffort(l);
+    },
+  );
   const counts = teamCounts(session);
   const agentsText = agentChipText(counts);
   const rosterId = `chat-roster:${session.id}`;
