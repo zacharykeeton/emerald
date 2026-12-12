@@ -1,4 +1,4 @@
-import type { ClientMessage, DesignPick, HostRecord, PaneView, RemoteHost, RequestType, Requests, ServerMessage, ShellOption, Turn, UsageMessage, UseLineIn } from '@emerald/shared';
+import type { ClientMessage, DesignPick, HostRecord, PaneView, RemoteHost, RequestType, Requests, SearchProgress, SearchResult, ServerMessage, ShellOption, Turn, UsageMessage, UseLineIn } from '@emerald/shared';
 import type { GitFile, GitStatusResult } from '../renderer/src/git-status-model.ts';
 import type { TerminalScheme } from '../renderer/src/scheme-model.ts';
 import type { UpdateState } from '../renderer/src/update-model.ts';
@@ -692,6 +692,8 @@ export interface NotifyApi {
   // A toast answer the renderer would not send (M9 fix 1199), which raises
   // the window as a body click does.
   dropped(sessionId: string): void;
+  // M9 fix 1230: a sidebar row whose session is on a pane of another window only; main raises that window and its page shows the session, as a notification's click does.
+  showInWindow(sessionId: string): void;
 }
 
 // One Claude Code conversation found on disk, for the History panel in
@@ -849,6 +851,10 @@ export interface HistoryApi {
   project(dir: string): Promise<string | null>;
   // The skills' and MCP servers' use over every transcript on the machine, and the given transcript's own calls (M9 fix 1039).
   context(transcript: string | null): Promise<ContextHistory>;
+  // M9 fix 1243: search the prompts and replies of every conversation; an empty text cancels this window's pass.
+  search(text: string, seq: number): Promise<SearchResult>;
+  // M9 fix 1243: a running search's progress, tagged with the seq its search was started with.
+  onSearchProgress(handler: (p: SearchProgress & { seq: number }) => void): () => void;
   // Whether the main process watches history.jsonl and pushes changes.
   watch(on: boolean): Promise<void>;
   onChanged(handler: () => void): () => void;
@@ -980,10 +986,24 @@ export interface UseRecordApi {
   write(line: UseLineIn): void;
 }
 
+// M9 fix 1242: when main keeps the computer from its idle sleep.
+export type KeepAwakeMode = 'off' | 'working' | 'always';
+// mode null until a window has told main; started is powerSaveBlocker.isStarted of the held id, false when none is held.
+export interface KeepAwakeState { mode: KeepAwakeMode | null; held: boolean; started: boolean; working: number }
+export interface KeepAwakeApi {
+  set(mode: KeepAwakeMode): Promise<KeepAwakeState>;
+  state(): Promise<KeepAwakeState>;
+}
+
 // emmer browser's mark on a pane (M9 fixes 672 and 673): who drives it,
 // whether a command runs now, and whether the person's click or key
 // paused it; null is no mark.
 export type BrowserDriveState = { by: string; running: boolean; paused: boolean } | null;
+
+// M9 fix 1235: an ask on a paused page, pushed by main: its token, who
+// asks, when the wait ends (epoch ms), and whether the window reads
+// document.hasFocus() in place of main's isFocused() (under the harness).
+export type BrowserAsk = { token: number; by: string; until: number; readFocus: boolean };
 
 // The browser driver's half in the renderer: the guest a pane's page is
 // on, told to main on each attach, the mark's pushes, and the pane's
@@ -997,6 +1017,13 @@ export interface BrowserApi {
   // it holds it (the guard hands it back when the command ends).
   onTakeFocus(handler: (paneId: string, token: number) => void): () => void;
   tookFocus(token: number, ok: boolean): void;
+  // M9 fix 1235: main's ask on a paused page (null takes the strip down),
+  // and the window's word on it: shown, left (the person is not at the
+  // pane), or the person's yes or no.
+  onAsk(handler: (paneId: string, ask: BrowserAsk | null) => void): () => void;
+  asked(token: number, answer: 'shown' | 'yes' | 'no' | 'left'): void;
+  // M9 fix 1236: the ask's wait in seconds, set on the app menu, told to main.
+  askWait(seconds: number): void;
   // M9 fix 986: a page's own level after its Ctrl+wheel step, kept on the
   // pane's record so a relaunch brings it back.
   onZoom(handler: (paneId: string, level: number) => void): () => void;
@@ -1081,6 +1108,7 @@ export interface EmeraldApi {
   schemes: SchemesApi;
   notify: NotifyApi;
   useRecord: UseRecordApi;
+  keepAwake: KeepAwakeApi;
   history: HistoryApi;
   clipboard: ClipboardApi;
   design: DesignApi;

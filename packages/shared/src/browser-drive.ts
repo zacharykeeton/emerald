@@ -4,12 +4,12 @@
 import { BROWSER_PARTITION } from './browser-url.ts';
 import type { BrowserPaneView, BrowserViewport } from './layout.ts';
 
-// M9 fix 673 adds upload, events and resume; fix 874 adds drag.
-export type BrowserVerb = 'snapshot' | 'click' | 'hover' | 'drag' | 'fill' | 'key' | 'eval' | 'screenshot' | 'wait' | 'navigate' | 'upload' | 'events' | 'resume';
+// M9 fix 673 adds upload, events and resume; fix 874 adds drag; fix 1235 adds ask.
+export type BrowserVerb = 'snapshot' | 'click' | 'hover' | 'drag' | 'fill' | 'key' | 'eval' | 'screenshot' | 'wait' | 'navigate' | 'upload' | 'events' | 'resume' | 'ask';
 
 // In the order emmer browser's usage lists them; the daemon's refusal
 // joins them, so a verb added here is named there too.
-export const BROWSER_VERBS: readonly BrowserVerb[] = ['snapshot', 'click', 'hover', 'drag', 'fill', 'key', 'eval', 'screenshot', 'wait', 'navigate', 'upload', 'events', 'resume'];
+export const BROWSER_VERBS: readonly BrowserVerb[] = ['snapshot', 'click', 'hover', 'drag', 'fill', 'key', 'eval', 'screenshot', 'wait', 'navigate', 'upload', 'events', 'resume', 'ask'];
 
 // What the window answers for one command. reason is present exactly
 // when ok is false: timeout is the verb's own budget spent, paused is the
@@ -59,6 +59,21 @@ export const BROWSER_ARG_CHARS = 65536;
 export const BROWSER_TIMEOUT_MS = 10000;
 export const BROWSER_TIMEOUT_MIN_MS = 1000;
 export const BROWSER_TIMEOUT_MAX_MS = 120000;
+
+// M9 fix 1235: how long the ask on a paused page waits for the person's
+// answer before it hands the page back, in seconds: the default, the range
+// --wait takes, and the app menu's picks (fix 1236), the setting's only values.
+export const BROWSER_ASK_WAIT_S = 15;
+export const BROWSER_ASK_WAIT_MIN_S = 1;
+export const BROWSER_ASK_WAIT_MAX_S = 60;
+export const BROWSER_ASK_PICKS_S: readonly number[] = [5, 10, 15, 30, 60];
+
+// A wait as --wait writes it: whole seconds, 1 to 60, as digits alone.
+export function askWaitOf(s: string): number | null {
+  if (!/^\d{1,2}$/.test(s)) return null;
+  const n = Number(s);
+  return n >= BROWSER_ASK_WAIT_MIN_S && n <= BROWSER_ASK_WAIT_MAX_S ? n : null;
+}
 
 // M9 fix 1206: the bounds of a browser view's held size, CSS pixels, both
 // ends allowed.

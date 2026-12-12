@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BROWSER_DRAG_PAUSE_MS, BROWSER_DRAG_STEPS, BROWSER_HOLD_IDLE_MS, BROWSER_OPTIONS_LISTED, EventLog, centre, downloadName, dragPath, eventLine, FILL_HELD_FN, fillHeld, keySpec, parseRef, parseRegion, fillPlan, fromElectron, holdIdleMs, pageThrew, pauseFor, pngSize, screenshotLine, screenshotName, shotScale, snapshotOf, waitExpression, type AxNode } from './browser-drive-model.ts';
+import { ASK_ANSWERS, askStart, askWaitMs, personPress, BROWSER_DRAG_PAUSE_MS, BROWSER_DRAG_STEPS, BROWSER_HOLD_IDLE_MS, BROWSER_OPTIONS_LISTED, EventLog, centre, downloadName, dragPath, eventLine, FILL_HELD_FN, fillHeld, keySpec, parseRef, parseRegion, fillPlan, fromElectron, holdIdleMs, pageThrew, pauseFor, pngSize, screenshotLine, screenshotName, shotScale, snapshotOf, waitExpression, type AxNode } from './browser-drive-model.ts';
 
 // M9 fix 673: the events, the download names and the pause rule.
 
@@ -322,4 +322,42 @@ test('the page threw: the first line of the exception, else its text, else nothi
   assert.equal(pageThrew({}), null);
   assert.equal(pageThrew({ exceptionDetails: { exception: { description: 'Error: x\n    at y' } } }), 'Error: x');
   assert.equal(pageThrew({ exceptionDetails: { text: 'Uncaught' } }), 'Uncaught');
+});
+
+// M9 fix 1235: the ask on a paused page.
+test('personPress is a mouse press or a key press that is not a modifier alone', () => {
+  assert.equal(personPress({ kind: 'mouse', type: 'mouseDown' }), 'click');
+  assert.equal(personPress({ kind: 'mouse', type: 'mouseUp' }), null);
+  assert.equal(personPress({ kind: 'mouse', type: 'mouseMove' }), null);
+  assert.equal(personPress({ kind: 'key', type: 'keyDown', key: 'a' }), 'key');
+  assert.equal(personPress({ kind: 'key', type: 'rawKeyDown', key: 'a' }), 'key');
+  assert.equal(personPress({ kind: 'key', type: 'keyUp', key: 'a' }), null);
+  assert.equal(personPress({ kind: 'key', type: 'keyDown', key: 'Shift' }), null);
+});
+
+test('askStart: not paused, then the quiet, then a window the person is not at, else the strip', () => {
+  const base = { paused: true, now: 1000, quietUntil: 0, windowHere: true };
+  assert.equal(askStart(base), 'ask');
+  assert.equal(askStart({ ...base, windowHere: false }), 'left');
+  assert.equal(askStart({ ...base, quietUntil: 2000 }), 'quiet');
+  assert.equal(askStart({ ...base, quietUntil: 2000, windowHere: false }), 'quiet');
+  assert.equal(askStart({ ...base, paused: false, quietUntil: 2000, windowHere: false }), 'not-paused');
+  assert.equal(askStart({ ...base, quietUntil: 1000 }), 'ask');
+});
+
+test("askWaitMs takes the call's own wait when good, else the setting", () => {
+  assert.equal(askWaitMs(undefined, 15), 15000);
+  assert.equal(askWaitMs('5', 15), 5000);
+  assert.equal(askWaitMs('0', 15), 15000);
+  assert.equal(askWaitMs('61', 15), 15000);
+});
+
+test("the ask's answers are pinned", () => {
+  assert.deepEqual(ASK_ANSWERS.notPaused, { ok: true, text: 'was not paused' });
+  assert.deepEqual(ASK_ANSWERS.yes, { ok: true, text: 'handed back by the person' });
+  assert.deepEqual(ASK_ANSWERS.silence(15), { ok: true, text: 'handed back with no answer in 15 s' });
+  assert.deepEqual(ASK_ANSWERS.left, { ok: true, text: 'handed back; the person had left the pane' });
+  assert.deepEqual(ASK_ANSWERS.resumeButton, { ok: true, text: 'handed back by the Resume button' });
+  assert.deepEqual(ASK_ANSWERS.resumeCli, { ok: true, text: 'handed back by emmer browser resume' });
+  assert.deepEqual(ASK_ANSWERS.kept, { ok: false, reason: 'paused', text: 'the person kept the page' });
 });

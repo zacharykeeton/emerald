@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ClipboardItem, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, powerMonitor, protocol, screen, session, shell, webContents } from 'electron';
+import { app, BrowserWindow, ClipboardItem, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, protocol, screen, session, shell, webContents } from 'electron';
 import type { WebContents } from 'electron';
 import { BROWSER_PARTITION, FIRST_WINDOW_ID, frontWindow, HOSTS_LEVEL, hostNameOf, isLocalPageUrl, LOCAL_PAGE_SCHEME, mailtoHandedOver, mergeRemoteHosts, paneShowingIn, sshConfigHosts, windowHolding, windowsOf } from '@emerald/shared';
 import type { HostRecord, RemoteHost, SessionInfo } from '@emerald/shared';
@@ -33,11 +33,12 @@ import { createNotifier } from './notify.ts';
 import type { NotifyOutcome } from './notify.ts';
 import { rendererLogLine } from './renderer-log.ts';
 import { awayAfterMs, IDLE_POLL_MS, PresenceTracker } from './presence.ts';
-import { createTaskbar } from './taskbar.ts';
+import { createAppTaskbar } from './taskbar.ts';
 import { wireWindowDrag } from './window-drag.ts';
 import { fileDragOut } from './file-drag-out.ts';
 import { encodeRequestError } from './request-error.ts';
 import { createUseRecord } from './use-record.ts';
+import { wireKeepAwake } from './keep-awake.ts';
 import { applySkin, applyTheme, chromeOf, currentSkin, initSkin, TITLE_BAR_HEIGHT } from './skin.ts';
 import { applyThemePick, attachNativeTheme, currentTheme, fileNativeTheme, initTheme, themeUpdated } from './theme.ts';
 import type { ThemeState } from './theme.ts';
@@ -54,7 +55,7 @@ function userShellOrNull(): string | null {
 }
 import { PipeClient } from './pipe-client.ts';
 import { listSchemes, windowsTerminalSettingsFiles } from './schemes.ts';
-import { HistoryWatcher, readAgentsRunning, readTranscriptCost, readTurns, readUsage, repoRoot, scanHistory } from './history.ts';
+import { HistoryWatcher, readAgentsRunning, readTranscriptCost, readTurns, readUsage, repoRoot, scanHistory, searchConversations } from './history.ts';
 import { readContextHistory } from './context-history.ts';
 import { claudeHome } from './claude-home.ts';
 import { readSkills } from './skills.ts';
@@ -250,15 +251,19 @@ function frontBrowserWindow(): BrowserWindow | null {
   return allWindows()[0] ?? null;
 }
 
+// The window whose tab holds a pane showing a session, null when no live
+// window's does (M9 fix 1230, split out of windowForSession).
+function windowShowing(sessionId: string): BrowserWindow | null {
+  if (lastLayout === null) return null;
+  const at = paneShowingIn(lastLayout, sessionId);
+  const lw = at === null ? null : windowHolding(lastLayout, at.tab.id);
+  const w = lw === null ? undefined : windows.get(lw.id);
+  return live(w) ? w : null;
+}
+
 // The window showing a session, else the one in front.
 function windowForSession(sessionId: string): BrowserWindow | null {
-  if (lastLayout !== null) {
-    const at = paneShowingIn(lastLayout, sessionId);
-    const lw = at === null ? null : windowHolding(lastLayout, at.tab.id);
-    const w = lw === null ? undefined : windows.get(lw.id);
-    if (live(w)) return w;
-  }
-  return frontBrowserWindow();
+  return windowShowing(sessionId) ?? frontBrowserWindow();
 }
 
 function pushToRenderer(msg: RendererPush): void {
@@ -1376,11 +1381,25 @@ ipcMain.handle('emerald:usage-get', async (_event, ask: UsageAsk) => {
 // The focus asked of every window, and a click raising the window that
 // shows the session (M9 fix 866).
 const notifier = createNotifier(
-  { focused: () => allWindows().some((w) => w.isFocused()), forSession: windowForSession },
+  { focused: () => allWindows().some((w) => w.isFocused()), forSession: windowForSession, lift: liftWindow },
   (sessionId) => windowForSession(sessionId)?.webContents.send('emerald:notify-clicked', sessionId),
   log,
 );
 ipcMain.on('emerald:notify', (_event, req: NotifyRequest) => notifier.post(req));
+// M9 fix 1230: a sidebar row whose session is on a pane of another window
+// raises that window, by the notifier's raise, and its page shows the
+// session; a harness window is left where it is and the line says so.
+ipcMain.on('emerald:show-in-window', (_event, sessionId: unknown) => {
+  if (typeof sessionId !== 'string') return;
+  const w = windowShowing(sessionId);
+  if (w === null) {
+    log(`show in window: session ${sessionId} is on no window's pane; nothing raised`);
+    return;
+  }
+  const wid = windowIdOf(w.webContents) ?? 'unbound';
+  log(process.env['EMERALD_WINDOW'] === 'background' ? `show in window ${wid}: left where it is under EMERALD_WINDOW=background, for session ${sessionId}` : `show in window ${wid}: raised for session ${sessionId}`);
+  notifier.show(sessionId);
+});
 // The usage record (M9 fix 676), written only while the renderer's switch is on.
 const useRecord = createUseRecord(path.join(emeraldHomeOf(process.env), 'logs', 'usage.jsonl'), log);
 ipcMain.on('emerald:use-record', (_event, line: unknown) => useRecord.write(line));
@@ -1388,9 +1407,12 @@ ipcMain.on('emerald:use-record', (_event, line: unknown) => useRecord.write(line
 // The taskbar button flashes and wears the count while sessions want
 // someone (taskbar.ts, M9 fix 104); the renderer sends its attention set
 // on every change.
-// One taskbar button per window (M9 fix 866), each set from its own page.
-const taskbars = new Map<number, ReturnType<typeof createTaskbar>>();
-ipcMain.on('emerald:attention', (event, req: AttentionRequest) => taskbars.get(event.sender.id)?.set(req));
+// One signal for the app since M9 fix 1229, not one per window (fix 866):
+// every page reports its counts, the badge is the largest count over the
+// windows, with one pulse and one glint, and the same frame is painted on
+// every window's button, so a combined button no longer flips between two.
+const taskbar = createAppTaskbar(log, () => frontBrowserWindow()?.webContents.id ?? null);
+ipcMain.on('emerald:attention', (event, req: AttentionRequest) => taskbar.set(event.sender.id, req));
 
 // The skin (M9 fix 569): main keeps the one the renderer last sent, in
 // skin.json beside the logs, so the next window opens in it, and repaints
@@ -1437,6 +1459,17 @@ ipcMain.handle('emerald:history-agents', (_event, conversation: string) => readA
 ipcMain.handle('emerald:history-project', (_event, dir: string) => repoRoot(dir));
 // The Context tab's skill and MCP history over every transcript (M9 fix 1039).
 ipcMain.handle('emerald:history-context', (_event, transcript: string | null) => readContextHistory(typeof transcript === 'string' ? transcript : null, log));
+// M9 fix 1243: the search inside the conversations, one pass per window, its progress sent back tagged with the renderer's seq.
+ipcMain.handle('emerald:history-search', (event, text: string, seq: number) =>
+  searchConversations(
+    event.sender.id,
+    typeof text === 'string' ? text : '',
+    (p) => {
+      if (!event.sender.isDestroyed()) event.sender.send('emerald:history-search-progress', { seq, ...p });
+    },
+    log,
+  ),
+);
 // On while any window's History panel shows (M9 fix 866).
 ipcMain.handle('emerald:history-watch', (event, on: boolean) => {
   if (on) historyOn.add(event.sender.id);
@@ -1749,7 +1782,7 @@ function createWindow(id: string | null, index: number): void {
   w.on('session-end', () => {
     quitting = true;
   });
-  taskbars.set(contentsId, createTaskbar(() => w, log));
+  taskbar.add(contentsId, w);
   windowDrag.attach(w);
   // M9 fix 355: the renderer's warnings and errors reach main.log, so a
   // fallen-back terminal renderer or a failed IPC in the installed build
@@ -1792,8 +1825,7 @@ function createWindow(id: string | null, index: number): void {
     if (lastFocused === w) lastFocused = null;
     spotIndex.delete(w);
     listening.delete(contentsId);
-    taskbars.get(contentsId)?.dispose();
-    taskbars.delete(contentsId);
+    taskbar.remove(contentsId);
     for (const sessionId of broker.drop(contentsId)) client.request('pty.detach', { sessionId }).catch(() => {});
     if (allWindows().length === 0) {
       watchers.close();
@@ -2331,6 +2363,8 @@ function watchPresence(): void {
 // (`recordCapped` answers false to a band already open); it matters only
 // when the log lost the line.
 client.on('connected', () => postUsageEdges(cappedNow(lastUsage)));
+// M9 fix 1242: the one keep-awake hold for the app (keep-awake.ts).
+wireKeepAwake(client, { blocker: powerSaveBlocker, ipc: ipcMain, app }, log);
 
 // M9 fix 657: app.quit() (the updater's restart through quitAndInstall,
 // the File menu's Exit) closes the windows and goes to will-quit with no

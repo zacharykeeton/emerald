@@ -759,8 +759,12 @@ try {
     fs.copyFileSync(process.execPath, path.join(zipTop, 'node.exe'));
     // bsdtar's zip writes / in its entry names; Windows PowerShell 5.1's
     // Compress-Archive writes \, which no zip reader takes as a folder.
+    // Windows' own tar.exe by its System32 path, never the PATH's: a run
+    // started from Git Bash has Git's usr\bin first, and its GNU tar reads
+    // the C: of the zip's path as a host (M9 fix 1241).
+    const bsdtar = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'tar.exe');
     fs.rmSync(path.join(zipDir, zipName), { force: true });
-    execFileSync('tar.exe', ['-a', '-cf', path.join(zipDir, zipName), '-C', path.dirname(zipTop), path.basename(zipTop)], { windowsHide: true });
+    execFileSync(bsdtar, ['-a', '-cf', path.join(zipDir, zipName), '-C', path.dirname(zipTop), path.basename(zipTop)], { windowsHide: true });
     const zipSha = createHash('sha256').update(fs.readFileSync(path.join(zipDir, zipName))).digest('hex');
     fs.writeFileSync(path.join(zipDir, 'SHASUMS256.txt'), `${zipSha}  ${zipName}\n`);
     const ptyPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'node_modules', 'node-pty', 'package.json'), 'utf8'));

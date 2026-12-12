@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BROWSER_FILTER_REF, BROWSER_VERBS, browserPartition, dragOffset, pagePoint, isBrowserAnswer, isBrowserPartition, viewportFits, viewportOf, withViewport } from './browser-drive.ts';
+import { BROWSER_FILTER_REF, BROWSER_VERBS, askWaitOf, browserPartition, dragOffset, pagePoint, isBrowserAnswer, isBrowserPartition, viewportFits, viewportOf, withViewport } from './browser-drive.ts';
 
 test('viewportOf reads <w>x<h>, <w> and fit, and viewportFits holds each side to 200 to 3840 whole pixels (M9 fix 1206)', () => {
   assert.deepEqual(viewportOf('390x844'), { width: 390, height: 844 });
@@ -24,7 +24,13 @@ test('viewportOf reads <w>x<h>, <w> and fit, and viewportFits holds each side to
 });
 
 test('the verbs are listed in the order the usage names them (M9 fixes 672 and 673)', () => {
-  assert.deepEqual([...BROWSER_VERBS], ['snapshot', 'click', 'hover', 'drag', 'fill', 'key', 'eval', 'screenshot', 'wait', 'navigate', 'upload', 'events', 'resume']);
+  assert.deepEqual([...BROWSER_VERBS], ['snapshot', 'click', 'hover', 'drag', 'fill', 'key', 'eval', 'screenshot', 'wait', 'navigate', 'upload', 'events', 'resume', 'ask']);
+});
+
+test('askWaitOf takes whole seconds 1 to 60 as digits alone (M9 fix 1235)', () => {
+  assert.equal(askWaitOf('1'), 1);
+  assert.equal(askWaitOf('60'), 60);
+  for (const s of ['0', '61', '5.5', '', 'x']) assert.equal(askWaitOf(s), null, JSON.stringify(s));
 });
 
 test('dragOffset takes dx,dy with a sign and a decimal point, nothing else (M9 fix 874)', () => {

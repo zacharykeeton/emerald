@@ -36,7 +36,7 @@ import { terminalMayHandle } from './keys.ts';
 import { CTRL_V, enterSequence, isCopyKey, isModifierKey, panePastes, plainKeyFor } from './keys-model.ts';
 import { Menu } from './Menu.tsx';
 import type { MenuHeading, MenuItem, MenuSwatches } from './Menu.tsx';
-import { closeTitle, hideTitle, menuHint, sessionPaneMenu, zoomTitle, copyRow } from './pane-menu-model.ts';
+import { closeTitle, collapseTitle, expandBarTitle, hideTitle, menuHint, sessionPaneMenu, zoomTitle, copyRow } from './pane-menu-model.ts';
 import type { PaneMenuRun } from './pane-menu-model.ts';
 import { registerPaneMenu } from './pane-menus.ts';
 import { recordUse } from './use-record.ts';
@@ -80,8 +80,8 @@ import type { Fit } from './mirror-model.ts';
 import { PaneNote } from './CheatSheet.tsx';
 import { PANES, fileViewAt } from './tabs-model.ts';
 import { collapseHere, expandHere, usePaneCollapse, zoomHere } from './collapse.ts';
-import { blockTitle } from './collapse-model.ts';
-import type { CollapseBlock } from './collapse-model.ts';
+import { CHEVRON_PATHS, chevronWay } from './collapse-model.ts';
+import type { ChevronWay } from './collapse-model.ts';
 import { paneInFront, webglBudget } from './webgl-budget.ts';
 import type { WebglMember } from './webgl-budget.ts';
 import { paneDropLight } from './drop-zone-model.ts';
@@ -642,20 +642,12 @@ function ZoomIcon({ zoomed }: { zoomed: boolean }) {
   );
 }
 
-// The collapse button's words (M9 fix 1220).
-function collapseTitle(collapsed: boolean, direction: SplitDirection, block: CollapseBlock | null): string {
-  if (collapsed) return 'Expand, back to its size';
-  if (block === 'sibling-collapsed') return blockTitle(block);
-  return direction === 'row' ? 'Collapse to a bar beside its neighbour' : 'Collapse to its title bar';
-}
-
-// The zoom's box with its inside squeezed to a strip at the left (a row)
-// or the top (a column); drawn whole while collapsed.
-function CollapseIcon({ direction, collapsed }: { direction: SplitDirection; collapsed: boolean }) {
+// M9 fix 1234: the collapsed bar's chevron, the way chevronWay gives, drawn
+// in the zoom's 13 px box so the title row's widths are unchanged.
+function CollapseIcon({ way }: { way: ChevronWay }) {
   return (
-    <svg className="pane-collapse-icon" viewBox="0 0 16 16" width={13} height={13} aria-hidden="true">
-      <path d="M2.5 2.5h11v11h-11z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-      {collapsed ? <path d="M4.5 4.5h7v7h-7z" fill="currentColor" stroke="none" /> : direction === 'row' ? <path d="M4.5 4.5h3v7h-3z" fill="currentColor" stroke="none" /> : <path d="M4.5 4.5h7v3h-7z" fill="currentColor" stroke="none" />}
+    <svg className="pane-collapse-icon" data-way={way} viewBox="0 0 12 12" width={13} height={13} aria-hidden="true">
+      <path d={CHEVRON_PATHS[way]} fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -666,9 +658,9 @@ function CollapseIcon({ direction, collapsed }: { direction: SplitDirection; col
 // anywhere on it expands. ViewPane draws it too, with the view's icon.
 export function CollapsedBar({ paneId, side, tone, text, mark }: { paneId: string; side: 'first' | 'second' | null; tone?: string | undefined; text: string; mark: ReactNode }) {
   return (
-    <div className="pane-collapsed-bar" data-tone={tone} data-side={side ?? undefined} title={`Expand ${text}`} onClick={() => expandHere(paneId)}>
+    <div className="pane-collapsed-bar" data-tone={tone} data-side={side ?? undefined} title={expandBarTitle(text)} onClick={() => expandHere(paneId)}>
       <svg className="pane-collapsed-chevron" viewBox="0 0 12 12" width={12} height={12} aria-hidden="true">
-        <path d={side === 'second' ? 'M7.5 2.5L4 6l3.5 3.5' : 'M4.5 2.5L8 6l-3.5 3.5'} fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        <path d={CHEVRON_PATHS[side === 'second' ? 'left' : 'right']} fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
       {mark}
       <span className="pane-collapsed-name">{text}</span>
@@ -981,7 +973,7 @@ export function PaneActions({ paneId, onlyPane, session, shaded, folder, view = 
           title={collapseTitle(collapse.collapsed, collapse.direction, collapse.block)}
           onClick={() => (collapse.collapsed ? expandHere(paneId) : void collapseHere(paneId).catch(warn('collapse')))}
         >
-          <CollapseIcon direction={collapse.direction} collapsed={collapse.collapsed} />
+          <CollapseIcon way={chevronWay(collapse.direction, collapse.side === 'second' ? 'second' : 'first', collapse.collapsed)} />
         </button>
       )}
       {/* The shade (M63), before hide: the terminal goes behind the session's face until a click on it. A view pane (M52) has no terminal and no shade. */}

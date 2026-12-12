@@ -255,6 +255,18 @@ try {
   expect(l.root.second.kind === 'pane' && l.root.second.id === p2.id, 'column split collapsed');
   step('Ctrl+Shift+W closed pane 3 and collapsed the split');
 
+  // M9 fix 1233: Ctrl+Shift+X, the plain chord, collapses the focused pane 2
+  // to its bar and, pressed on pane 1, expands it at the same ratio.
+  const p2Sel = `[data-pane-id=${JSON.stringify(p2.id)}]`;
+  await s.key('X', 'KeyX', 88, CTRL | SHIFT);
+  await s.waitFor(`document.querySelector(${JSON.stringify(p2Sel)})?.dataset.collapsed === 'row'`, 'pane 2 collapsed by Ctrl+Shift+X');
+  await s.waitFor(focusedIs(p1.id), 'the collapse moves the focus to pane 1');
+  await s.key('X', 'KeyX', 88, CTRL | SHIFT);
+  await s.waitFor(`document.querySelector(${JSON.stringify(p2Sel)})?.dataset.collapsed === undefined`, 'pane 2 expanded by Ctrl+Shift+X on pane 1');
+  await s.waitFor(focusedIs(p2.id), 'the expand focuses pane 2');
+  await sleep(300);
+  step('M9 fix 1233: Ctrl+Shift+X collapsed the focused pane to its bar and, pressed on its neighbour, expanded it');
+
   const g = await s.evalJs(`(() => { const r = document.querySelector('.gutter').getBoundingClientRect(); const c = document.querySelector('.split').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, left: c.x, width: c.width }; })()`);
   const targetX = g.left + g.width * 0.3;
   await s.mouse('mouseMoved', g.x, g.y);

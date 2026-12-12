@@ -9,7 +9,11 @@
 // saved to the home's downloads folder with no dialog, upload on a file
 // input, a hidden file input set by upload --selector, a --profile b pane that does not see the default pane's cookie,
 // and the person's click and key pausing the driver until emmer browser
-// resume and the Resume button, and emmer browser close putting away the
+// resume and the Resume button, the session's ask on the paused pane
+// (M9 fix 1235: Yes, No and its quiet, silence, the person's click
+// restarting the count, and a pane the person has left handed back at
+// once), every driving verb asking by itself on a paused page with its wait
+// set on the app menu (fix 1236), and emmer browser close putting away the
 // pane this session opened while refusing another session's. Uses a
 // private home and pipe unless the environment names them.
 // Run: npm run verify:browser-drive -w @emerald/app
@@ -26,12 +30,12 @@ const { CTRL, SHIFT, connect, expect, freshPort, getLayout, getTabs, killTree, l
 let app = null;
 let server = null;
 setTimeout(() => {
-  console.error('[verify] WATCHDOG: run exceeded 240 s');
+  console.error('[verify] WATCHDOG: run exceeded 390 s');
   if (app !== null) killTree(app.child);
   stopDaemon();
   server?.close();
   setTimeout(() => process.exit(3), 500);
-}, 240000);
+}, 390000);
 
 // The fixture, routed on the path alone so a query reaches the same page.
 server = http.createServer((req, res) => {
@@ -593,8 +597,8 @@ try {
   await s.click(box.x + box.width / 2, box.y + box.height / 2);
   const pausedLine = 'emmer: paused by the person; emmer browser resume or the Resume button on the pane';
   await waitLog(`browser: pane ${driven.id.slice(0, 8)} paused by the person's click`, 'the click paused the driver');
-  r = await onDefault('snapshot');
-  expect(r.code === 77 && r.err === pausedLine, `snapshot while paused (${said(r)})`);
+  r = await onDefault('--no-ask', 'snapshot');
+  expect(r.code === 77 && r.err === pausedLine, `snapshot --no-ask while paused (${said(r)})`);
   await s.waitFor(`!!document.querySelector(${JSON.stringify(`[data-pane-id=${JSON.stringify(driven.id)}] .browser-driven.paused`)}) && !!document.querySelector(${JSON.stringify(`[data-pane-id=${JSON.stringify(driven.id)}] .browser-resume`)})`, 'the paused mark and the Resume button');
   r = await onDefault('events');
   expect(r.code === 0, `events while paused (${said(r)})`);
@@ -605,8 +609,8 @@ try {
   console.log(`[verify] note: before the key the window's focus is on ${await s.evalJs(`(() => { const a = document.activeElement; return a === null ? 'nothing' : a.tagName + '.' + a.className; })()`)}`);
   await s.key('a', 'KeyA', 65);
   await waitLog(`browser: pane ${driven.id.slice(0, 8)} paused by the person's key`, 'the key paused the driver');
-  r = await onDefault('snapshot');
-  expect(r.code === 77 && r.err === pausedLine, `snapshot after the key (${said(r)})`);
+  r = await onDefault('--no-ask', 'snapshot');
+  expect(r.code === 77 && r.err === pausedLine, `snapshot --no-ask after the key (${said(r)})`);
   await s.evalJs(`document.querySelector(${JSON.stringify(`[data-pane-id=${JSON.stringify(driven.id)}] .browser-resume`)}).click()`);
   await s.waitFor(`!document.querySelector(${JSON.stringify(`[data-pane-id=${JSON.stringify(driven.id)}] .browser-driven.paused`)})`, 'the mark leaves its paused form');
   await waitLog(`browser: pane ${driven.id.slice(0, 8)} resumed by the Resume button`, 'the Resume button');
@@ -615,6 +619,255 @@ try {
   r = await onDefault('resume');
   expect(r.code === 0 && r.out === 'was not paused', `resume when not paused (${said(r)})`);
   step('M9 fix 673: a click and a key of the person\'s pause the driver; emmer browser resume and the Resume button hand it back');
+
+  // (m2) M9 fix 1235: emmer browser ask, the person asked on the pane for a
+  // page their click paused. The strip is drawn across the top of the page
+  // only while the person is at the pane; their Yes, their No, no answer in
+  // the wait or their leaving answers it.
+  const id8 = driven.id.slice(0, 8);
+  const askSel = '.browser-frame[data-browser-pane=' + JSON.stringify(driven.id) + '] .browser-ask';
+  const linesWith = (text) => logText().split(/\r?\n/).filter((l) => l.includes(text)).length;
+  const waitLogCount = async (text, n, what, ms = 4000) => {
+    const deadline = Date.now() + ms;
+    while (linesWith(text) < n && Date.now() < deadline) await sleep(100);
+    expect(linesWith(text) >= n, `${what}: main.log carries ${JSON.stringify(text)} ${n} times (${linesWith(text)})`);
+  };
+  const centreOf = (sel) => s.evalJs(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  const focusedIs = async (paneId, what) => {
+    const deadline = Date.now() + 3000;
+    while ((await getLayout(s)).focusedPaneId !== paneId && Date.now() < deadline) await sleep(100);
+    expect((await getLayout(s)).focusedPaneId === paneId, `${what}: the tab's focused pane is ${paneId.slice(0, 8)}`);
+  };
+  const pauseByClick = async () => {
+    const line = `browser: pane ${id8} paused by the person's click`;
+    const before = linesWith(line);
+    const b = await pageRect(driven.id);
+    await s.click(b.x + b.width / 2, b.y + b.height / 2);
+    await waitLogCount(line, before + 1, 'the click paused the driver');
+    await focusedIs(driven.id, 'the click in the page focused its pane');
+  };
+  const toShell = async () => {
+    const b = await centreOf(`[data-pane-id=${JSON.stringify(shellPane.id)}] .term-host`);
+    await s.click(b.x, b.y);
+    await s.waitFor(`document.activeElement?.classList.contains('xterm-helper-textarea') && !!document.activeElement.closest('[data-pane-id=${JSON.stringify(shellPane.id)}]')`, 'the shell holds the keyboard');
+    await focusedIs(shellPane.id, 'the click in the shell focused its pane');
+  };
+  const askOn = (...flags) => cli('--pane', driven.id, 'ask', ...flags);
+  // The strip lies over the page's own surface, and a press within a few ms
+  // of its mount is routed by hit-test data from before it, into the page
+  // (a run read "ask restarted by the person's click" for a press on Let it
+  // drive), so the step lets it settle as a person's slower hand would.
+  const stripUp = async () => {
+    await s.waitFor(`!!document.querySelector(${JSON.stringify(askSel)})`, 'the ask strip', 4000);
+    await sleep(300);
+  };
+  const stripRead = () => s.evalJs(`(() => { const el = document.querySelector(${JSON.stringify(askSel)}); if (el === null) return null; return { text: el.querySelector('.browser-ask-text').textContent, count: el.querySelector('.browser-ask-count').textContent, yes: el.querySelector('.browser-ask-yes').textContent, no: el.querySelector('.browser-ask-no').textContent, same: document.activeElement === window.__askActive }; })()`);
+  const stripGone = () => s.waitFor(`!document.querySelector(${JSON.stringify(askSel)})`, 'the ask strip gone', 4000);
+  const resumedButton = `browser: pane ${id8} resumed by the Resume button`;
+  const leftLine = `browser: pane ${id8} resumed, the person had left the pane`;
+  const askedLine = `browser: pane ${id8} asked for ${ownName}`;
+
+  // 1. Yes hands the page back, and the strip took no keyboard.
+  await pauseByClick();
+  await s.evalJs('(window.__askActive = document.activeElement, true)');
+  let asking = askOn('--wait', '10');
+  await stripUp();
+  let strip = await stripRead();
+  const firstCount = /^(\d+) s$/.exec(strip?.count ?? '');
+  expect(strip !== null && strip.text === `${ownName} wants to drive this page` && firstCount !== null && (firstCount[1] === '9' || firstCount[1] === '10') && strip.yes === 'Let it drive' && strip.no === 'Keep it' && strip.same === true, `the strip's words, its count and the keyboard left where it was (${JSON.stringify(strip)})`);
+  let at = await centreOf(`${askSel} .browser-ask-yes`);
+  await s.click(at.x, at.y);
+  r = await asking;
+  expect(r.code === 0 && r.out === 'handed back by the person', `ask answered by Let it drive (${said(r)})`);
+  await waitLog(`browser: pane ${id8} asked for ${ownName}, waiting 10 s`, 'the strip drawn');
+  await waitLog(`browser: pane ${id8} resumed by the ask`, 'the Yes handed it back');
+  await stripGone();
+  expect(await s.evalJs('document.activeElement === window.__askActive'), `the keyboard is still where it was after the Yes (on ${await s.evalJs(`(() => { const a = document.activeElement; return a === null ? 'nothing' : a.tagName + '.' + a.className; })()`)})`);
+  r = await onDefault('snapshot');
+  expect(r.code === 0, `snapshot after the Yes (${said(r)})`);
+  step('M9 fix 1235: ask draws the strip on the paused pane, and Let it drive hands the page back with the keyboard left where it was');
+
+  // 2. No keeps the page, and a second ask within the minute answers No with no strip.
+  await pauseByClick();
+  asking = askOn('--wait', '10');
+  await stripUp();
+  at = await centreOf(`${askSel} .browser-ask-no`);
+  await s.click(at.x, at.y);
+  r = await asking;
+  expect(r.code === 77 && r.err === 'emmer: the person kept the page', `ask answered by Keep it (${said(r)})`);
+  await waitLog(`browser: pane ${id8} kept by the person`, 'the No');
+  await stripGone();
+  expect(await s.evalJs(`!!document.querySelector(${JSON.stringify(`[data-pane-id=${JSON.stringify(driven.id)}] .browser-driven.paused`)})`), 'the paused mark stays up after the No');
+  {
+    const started = Date.now();
+    let done = false;
+    let sawStrip = false;
+    const again = askOn('--wait', '10').then((x) => {
+      done = true;
+      return x;
+    });
+    while (!done) {
+      if (await s.evalJs(`!!document.querySelector(${JSON.stringify(askSel)})`)) sawStrip = true;
+      await sleep(100);
+    }
+    r = await again;
+    const took = Date.now() - started;
+    expect(r.code === 77 && r.err === 'emmer: the person kept the page' && took < 3000 && !sawStrip, `a second ask within the minute answers No at once with no strip (${said(r)}, ${took} ms, strip seen ${sawStrip})`);
+  }
+  await waitLog(`browser: pane ${id8} kept, asked again within a minute of a No`, 'the quiet');
+  step('M9 fix 1235: Keep it keeps the page (exit 77), and the next ask within a minute answers No with no strip');
+
+  // 3. The Resume button ends the quiet; no answer in the wait hands the page back.
+  {
+    const before = linesWith(resumedButton);
+    await s.evalJs(`document.querySelector(${JSON.stringify(`[data-pane-id=${JSON.stringify(driven.id)}] .browser-resume`)}).click()`);
+    await waitLogCount(resumedButton, before + 1, 'the Resume button after the No');
+  }
+  await pauseByClick();
+  asking = askOn('--wait', '2');
+  await stripUp();
+  const seenAt = Date.now();
+  strip = await stripRead();
+  expect(strip !== null && (strip.count === '2 s' || strip.count === '1 s'), `the strip counts from 2 s (${JSON.stringify(strip)})`);
+  r = await asking;
+  expect(r.code === 0 && r.out === 'handed back with no answer in 2 s' && Date.now() - seenAt < 5000, `no answer in 2 s hands it back (${said(r)}, ${Date.now() - seenAt} ms after the strip)`);
+  await waitLog(`browser: pane ${id8} resumed by no answer`, 'the silence');
+  step('M9 fix 1235: the Resume button ends the quiet, and no answer in the wait hands the page back');
+
+  // 4. The person's click in the page restarts the count.
+  await pauseByClick();
+  asking = askOn('--wait', '3');
+  await stripUp();
+  {
+    const t0 = Date.now();
+    await sleep(2000);
+    const b = await pageRect(driven.id);
+    await s.click(b.x + b.width / 2, b.y + b.height / 2);
+    r = await asking;
+    const took = Date.now() - t0;
+    expect(r.code === 0 && r.out === 'handed back with no answer in 3 s' && took >= 4000, `a click at 2 s restarts the 3 s count (${said(r)}, ${took} ms after the strip, about 3000 without the restart and 5000 with it)`);
+  }
+  await waitLog(`browser: pane ${id8} ask restarted by the person's click`, 'the restart');
+  step("M9 fix 1235: the person's click in the page restarts the ask's count");
+
+  // 5. The person has left: (a) at the start, (b) while it counts, (c) the window's focus.
+  await pauseByClick();
+  await toShell();
+  {
+    const askedBefore = linesWith(askedLine);
+    const started = Date.now();
+    r = await askOn('--wait', '10');
+    const took = Date.now() - started;
+    expect(r.code === 0 && r.out === 'handed back; the person had left the pane' && took < 3000 && linesWith(askedLine) === askedBefore, `ask on a pane the person left answers at once with no strip (${said(r)}, ${took} ms, asked lines ${askedBefore} then ${linesWith(askedLine)})`);
+  }
+  await waitLogCount(leftLine, 1, 'left at the start');
+  await pauseByClick();
+  asking = askOn('--wait', '10');
+  await stripUp();
+  {
+    await toShell();
+    const clicked = Date.now();
+    r = await asking;
+    const took = Date.now() - clicked;
+    expect(r.code === 0 && r.out === 'handed back; the person had left the pane' && took < 3000, `another pane focused while it counts hands the page back (${said(r)}, ${took} ms after the click)`);
+  }
+  await stripGone();
+  await waitLogCount(leftLine, 2, 'left while it counts');
+  await pauseByClick();
+  await s.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  try {
+    const has = await s.evalJs('document.hasFocus()');
+    if (has === false) {
+      const started = Date.now();
+      r = await askOn('--wait', '10');
+      const took = Date.now() - started;
+      expect(r.code === 0 && r.out === 'handed back; the person had left the pane' && took < 3000, `a window without the focus hands the page back (${said(r)}, ${took} ms)`);
+    } else {
+      console.log("[1235] note: hasFocus true with the emulation off; the window-focus half is read at the click-through");
+    }
+  } finally {
+    await s.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  }
+  r = await onDefault('resume');
+  expect(r.code === 0, `resume after the focus read (${said(r)})`);
+  step('M9 fix 1235: a paused page the person has left is handed back at once, at the start, while the strip counts and with the window unfocused');
+
+  // 6. The window as the (n) block expects it: no strip, the page not paused, the shell focused.
+  await toShell();
+  expect(await s.evalJs(`!document.querySelector(${JSON.stringify(askSel)})`), 'no strip at the end of the ask block');
+
+  // (m3) M9 fix 1236: a driving verb on a paused page asks by itself, with a
+  // line on stderr while it waits, and runs on the Yes; the wait is set on the
+  // app menu. --no-ask is read at the takeover above.
+  const askedErr = (n) => `emmer: asked the person on pane ${id8}; Yes, or no answer in ${n} s, hands it back`;
+  // 1. A driving verb asks and runs.
+  await pauseByClick();
+  let drivingRun = cli('--pane', driven.id, 'snapshot', '--wait', '10');
+  await stripUp();
+  at = await centreOf(`${askSel} .browser-ask-yes`);
+  await s.click(at.x, at.y);
+  r = await drivingRun;
+  expect(r.code === 0 && r.out.startsWith('page "Drive fixture"') && r.err === askedErr(10), `a paused snapshot asks and runs on the Yes (${said(r)})`);
+  step('M9 fix 1236: a driving verb on a paused page asks the person by itself and runs on Let it drive, with the asked line on stderr');
+  // 2. A driving verb kept.
+  await pauseByClick();
+  drivingRun = cli('--pane', driven.id, 'snapshot', '--wait', '10');
+  await stripUp();
+  at = await centreOf(`${askSel} .browser-ask-no`);
+  await s.click(at.x, at.y);
+  r = await drivingRun;
+  expect(r.code === 77 && r.err === askedErr(10) + '\nemmer: the person kept the page', `a paused snapshot kept by the person exits 77 (${said(r)})`);
+  {
+    const before = linesWith(resumedButton);
+    await s.evalJs(`document.querySelector(${JSON.stringify(`[data-pane-id=${JSON.stringify(driven.id)}] .browser-resume`)}).click()`);
+    await waitLogCount(resumedButton, before + 1, 'the Resume button after the kept snapshot');
+  }
+  step('M9 fix 1236: a driving verb kept by the person exits 77 after the asked line');
+  // 4. The wait set on the app menu.
+  const openAppMenu = async () => {
+    const c = await centreOf('.title-bar-mark');
+    await s.click(c.x, c.y);
+    await s.waitFor(`!!document.querySelector('.app-menu')`, 'the app menu');
+  };
+  const closeAppMenu = async () => {
+    if (await s.evalJs(`!!document.querySelector('.app-menu')`)) await s.key('Escape', 'Escape', 27);
+    await s.waitFor(`!document.querySelector('.app-menu')`, 'the app menu closed');
+  };
+  const openWaitSub = async (label) => {
+    await openAppMenu();
+    const found = await s.evalJs(`(() => { const b = [...document.querySelectorAll('.app-menu .menu-item')].find((x) => x.querySelector('.menu-label').textContent === ${JSON.stringify(label)}); if (b === undefined) return false; b.click(); return true; })()`);
+    expect(found, `the app menu has the row ${JSON.stringify(label)} (${JSON.stringify(await s.evalJs(`[...document.querySelectorAll('.app-menu .menu-item .menu-label')].map((x) => x.textContent)`))})`);
+    await s.waitFor(`!!document.querySelector('.menu-sub .menu-item')`, "the ask wait's picks");
+  };
+  const pickWait = (label) => s.evalJs(`[...document.querySelectorAll('.menu-sub .menu-item')].find((b) => b.querySelector('.menu-label').textContent.replace(/^✓/, '') === ${JSON.stringify(label)}).click()`);
+  await openWaitSub('Browser ask wait: 15 s');
+  const picks = await s.evalJs(`[...document.querySelectorAll('.menu-sub .menu-item')].map((b) => ({ label: b.querySelector('.menu-label').textContent.replace(/^✓/, ''), checked: b.dataset.checked === 'true' }))`);
+  expect(JSON.stringify(picks) === JSON.stringify(['5 s', '10 s', '15 s', '30 s', '60 s'].map((label) => ({ label, checked: label === '15 s' }))), `the five picks with 15 s checked (${JSON.stringify(picks)})`);
+  await pickWait('5 s');
+  await s.waitFor(`localStorage.getItem('emerald.browserAskWait') === '5'`, 'the wait kept as 5');
+  await waitLog('browser: the ask waits 5 s', 'main took the wait');
+  await openAppMenu();
+  expect(await s.evalJs(`[...document.querySelectorAll('.app-menu .menu-item .menu-label')].some((x) => x.textContent === 'Browser ask wait: 5 s')`), 'the row reads Browser ask wait: 5 s');
+  await closeAppMenu();
+  await pauseByClick();
+  drivingRun = cli('--pane', driven.id, 'snapshot');
+  await stripUp();
+  {
+    const seen = Date.now();
+    const silences = linesWith(`browser: pane ${id8} resumed by no answer`);
+    strip = await stripRead();
+    expect(strip !== null && (strip.count === '5 s' || strip.count === '4 s'), `the strip counts from the menu's 5 s (${JSON.stringify(strip)})`);
+    r = await drivingRun;
+    const took = Date.now() - seen;
+    expect(r.code === 0 && r.err === askedErr(5) && took >= 4000, `a snapshot with no --wait waits the menu's 5 s and runs (${said(r)}, ${took} ms after the strip)`);
+    await waitLogCount(`browser: pane ${id8} resumed by no answer`, silences + 1, 'the silence at the menu wait');
+  }
+  await openWaitSub('Browser ask wait: 5 s');
+  await pickWait('15 s');
+  await waitLog('browser: the ask waits 15 s', 'the wait put back');
+  step("M9 fix 1236: the app menu's Browser ask wait sets the wait a driving verb's ask counts down from");
+  // 5. The window as the (n) block expects it.
+  await toShell();
 
   // (n) M9 fix 693: a fresh page answers a snapshot with no wait for the
   // page; a pane never registered stays at "has no page yet" past 5 s.

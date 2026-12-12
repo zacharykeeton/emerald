@@ -43,6 +43,19 @@ test('a dialog under a starting gate applies shown once', async () => {
   h.reader.dispose();
 });
 
+// M9 fix 1239: the options as Claude Code 2.1.346 drew them at 8 columns,
+// each wrapped onto several rows, a lone wrapped space reading blank inside
+// the Yes.
+const NARROW = [' ❯ No,', '   exit', '   Yes,', '   I t', '   rust', '', '   this', '   fol', '   der'];
+
+test('a dialog a narrow pane wrapped, under a starting gate, applies shown once (M9 fix 1239)', async () => {
+  const h = harness(NARROW, 'starting');
+  h.reader.poke();
+  await sleep(60);
+  assert.deepEqual(h.applied, [true]);
+  h.reader.dispose();
+});
+
 test('a frame without the dialog under a trust gate applies gone', async () => {
   const h = harness(PLAIN, 'trust');
   h.reader.poke();

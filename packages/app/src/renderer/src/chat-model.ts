@@ -2,6 +2,7 @@ import type { EffortState, NeedsInputReason, SessionState, Step, StepTurn, TeamC
 import type { SessionInfo } from '@emerald/shared';
 import { unwrapPasted } from '@emerald/shared';
 import { switchDialog } from '@emerald/shared';
+import type { SwitchDialog } from '@emerald/shared';
 import { normalizePath, relativePath } from './files-model.ts';
 import { aboveBtwPanel, isQuestionDialog } from './screen-prompt-model.ts';
 // M9 fix 973: Claude Code's command table lives in claude-commands.ts.
@@ -989,6 +990,48 @@ export function noticeRefusal(title: string): string {
   return `Claude Code is asking '${title}'; answer it in the terminal first`;
 }
 
+// M9 fix 1237: Claude Code's "Switch model?" or "Change effort level?"
+// confirmation on the screen, at rest or mid-turn. At rest the dialog takes
+// the prompt box's place and switchDialog reads it as it is. Mid-turn
+// (2.1.340) it is drawn above an empty prompt box, which switchDialog's
+// guard takes for a reply quoting the options, so the rows over the prompt
+// box's top rule are read on their own, and two checks tell the dialog from
+// a quote: its last option row is the last text above the box (past the
+// footer and blanks), and a rule sits over its title. A pane narrow enough
+// to wrap an option row fails the first check and reads null mid-turn, so a
+// pick there types as before; that is the one shape left.
+const SWITCH_FOOTER = 'Enter to confirm · Esc to cancel';
+export function liveSwitchDialog(rows: readonly string[]): SwitchDialog | null {
+  const rest = switchDialog(rows);
+  if (rest !== null) return rest;
+  const y = promptRowAt(rows);
+  if (y < 1 || !rows[y - 1]!.trimStart().startsWith('─')) return null;
+  const above = rows.slice(0, y - 1);
+  const d = switchDialog(above);
+  if (d === null) return null;
+  let i = above.length - 1;
+  while (i >= 0 && (above[i]!.trim() === '' || above[i]!.trim() === SWITCH_FOOTER)) i--;
+  if (i < 0) return null;
+  const last = above[i]!.trim();
+  if (!last.endsWith('No, go back') && !last.includes('Yes, switch to ')) return null;
+  for (; i >= 0; i--) {
+    if (above[i]!.trim() !== d.title) continue;
+    for (let j = i - 1; j >= 0; j--) {
+      const t = above[j]!.trim();
+      if (t === '') continue;
+      return above[j]!.trimStart().startsWith('─') ? d : null;
+    }
+    return null;
+  }
+  return null;
+}
+
+// M9 fix 1237: a pick refused while that dialog is up, the same words on
+// both faces (the chat's hint line, the title's corner note).
+export function switchRefusal(title: SwitchDialog['title']): string {
+  return `Claude Code is asking '${title}'; answer it first`;
+}
+
 // M9 fix 1172: the image marker in promptInput's join, where a wrap may
 // have taken the space between its tokens or put none where one was.
 const IMAGE_MARKER_JOINED = /\[\s*Image\s*#\s*(\d+)\s*\]/g;
@@ -1107,6 +1150,10 @@ export function inputHolds(rows: readonly string[], text: string): boolean {
 export type CarryRead = { kind: 'none' } | { kind: 'text'; text: string } | { kind: 'blocked' };
 export const CARRY_MS = 2000;
 export const CARRY_POLL_MS = 250;
+// M9 fix 1237: how long a pick holds the session's chain after its Enter,
+// waiting for its own dialog or an empty input, and how often it reads.
+export const PICK_SETTLE_MS = 1000;
+export const PICK_SETTLE_POLL_MS = 100;
 const PLACEHOLDERS = [/Try ".*"$/, /Press up to .*$/, /Press Enter to edit .*$/, /Message @.*$/];
 const CARRY_FRAME = /[─-╿▀-▟]/g;
 // Every marker Claude Code draws (2.1.322's matcher), the truncated paste and the team guide among them since M9 fix 1136.
@@ -1178,6 +1225,17 @@ export function pickRoute(read: CarryRead): PickRoute {
   if (read.kind === 'none') return 'type';
   if (read.kind === 'text') return 'carry-then-type';
   return 'refuse';
+}
+
+// M9 fix 1237: a frame read during a pick's hold. 'dialog' its own switch
+// dialog is drawn; 'empty' the input is back empty (no dialog came, as for
+// a pick that needs none); 'pending' anything else, the command still in
+// the input among it.
+export type PickSettle = 'dialog' | 'empty' | 'pending';
+export function pickSettle(screen: Parameters<typeof carryRead>[0]): PickSettle {
+  if (liveSwitchDialog(screen.rows) !== null) return 'dialog';
+  if (carryRead(screen).kind === 'none') return 'empty';
+  return 'pending';
 }
 
 // M9 fix 1002: how a carry of Claude Code's input into the box ended.

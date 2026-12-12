@@ -48,6 +48,8 @@ process.env['EMERALD_PICK_FOLDER'] = pickedDir;
 // M9 fix 1035: the light scheme the fix 1035 block writes, and until then
 // no Windows Terminal schemes, so the run no longer lists the person's own.
 process.env['EMERALD_WT_SETTINGS'] = path.join(process.env['EMERALD_HOME'], 'wt-settings-1035.json');
+// M9 fix 1242: the keep-awake linger in seconds, not a minute.
+process.env['EMERALD_KEEP_AWAKE_LINGER_MS'] = '3000';
 const { blockRunner, CTRL, SHIFT, daemonPid, daemonRecord, expect, focusedPaneIs, freshPort, getLayout, getTabs, hoverForCard: hoverForCardIn, killTree, launch, leaves, profileOf, railAtOldWidth, repoRoot, setInput, shotsDir, sleep, splitWithShell, startFromEmpty, startSession, startShellByKey, step, stopDaemon, zreq } =
   await import('./cdp.mjs');
 
@@ -86,6 +88,7 @@ const BLOCKS = [
   { name: 'fix-900', fixes: ['fix-900'], needs: [] },
   { name: 'fix-1035', fixes: ['fix-1035'], needs: [] },
   { name: 'fix-1130', fixes: ['fix-1130'], needs: [] },
+  { name: 'fix-1242', fixes: ['fix-1242'], needs: [] },
   // Restarts the daemon and crashes the new one, ending every session it
   // held: it stays the last block whatever lands after it (M9 fix 815).
   { name: 'fix-815', fixes: ['fix-815'], needs: [] },
@@ -3430,6 +3433,11 @@ try {
     layout = await getLayout(s);
     await zreq(s, 'layout.set', { layout: { ...layout, root: withSession(layout.root, thin.id, parkedInThin) } });
     step(`M9 fix 153: three creates and three updates read 2/3 on the row (level ${tasksOnRow.level}) and the title (level ${titleTasks.level}), the agent line is the task in progress, the card lists the three, and a fresh prompt clears them`);
+    // M9 fix 1242: the block's two turns end, so no session of its own is
+    // left working for the keep-awake block's hold to count.
+    await postCounted({ hook_event_name: 'Stop', last_assistant_message: 'Done.' });
+    await postListed({ hook_event_name: 'Stop', last_assistant_message: 'Done.' });
+    for (const id of [counted.id, listed156.id]) await s.waitFor(`!!document.querySelector(${JSON.stringify(`.sidebar-row[data-session-id=${JSON.stringify(id)}]`)}) && document.querySelector(${JSON.stringify(`.sidebar-row[data-session-id=${JSON.stringify(id)}]`)}).dataset.state !== 'working'`, "fix 93's turns ended", 5000);
   });
 
   await block('fix-204', async () => {
@@ -4577,6 +4585,119 @@ Double-click to start here`, `row 2's title is the path then the hint, got ${JSO
       for (const id of ids1130) await zreq(s, 'session.kill', { sessionId: id, remove: true });
       for (const id of ids1130) await s.waitFor(`!document.querySelector(${JSON.stringify(`.sidebar-row[data-session-id=${JSON.stringify(id)}]`)})`, "fix 1130's rows gone", 15_000);
     }
+  });
+  await block('fix-1242', async () => {
+    // M9 fix 1242: main holds the computer awake once for the app while a
+    // session works. The step never waits on the box's sleep; it reads
+    // what main says of its own blocker, the main.log lines (which carry
+    // powerSaveBlocker.isStarted read at the start and the stop) and the
+    // live state through window.emerald.keepAwake.state(). The dropped
+    // shell's hooks drive the work, as fix 738's block does; the linger is
+    // 3 s under EMERALD_KEEP_AWAKE_LINGER_MS at the head.
+    const rowSel1242 = `.sidebar-row[data-session-id=${JSON.stringify(dropped.id)}]`;
+    const state1242 = () => s.evalJs(`window.emerald.keepAwake.state()`);
+    const waitState1242 = async (pred, what, ms = 8000) => {
+      let st = null;
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+        st = await state1242();
+        if (pred(st)) return st;
+      }
+      throw new Error(`fix 1242: ${what}, got ${JSON.stringify(st)}`);
+    };
+    const openKeepAwakeSub = async () => {
+      const c = await s.evalJs(`(() => { const r = document.querySelector('.title-bar-mark').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      await s.click(c.x, c.y);
+      await s.waitFor(`!!document.querySelector('.app-menu')`, 'the app menu for keep awake');
+      await s.evalJs(`[...document.querySelectorAll('.app-menu .menu-item')].find((b) => b.querySelector('.menu-label').textContent.startsWith('Keep awake: ')).click()`);
+      await s.waitFor(`!!document.querySelector('.menu-sub .menu-item')`, 'the Keep awake submenu');
+    };
+    const subRows1242 = () =>
+      s.evalJs(`[...document.querySelectorAll('.menu-sub .menu-item')].map((b) => ({ label: b.querySelector('.menu-label').textContent.replace(/^✓/, ''), checked: b.dataset.checked === 'true', hint: b.querySelector('.menu-hint')?.textContent ?? '' }))`);
+    const pickKeepAwake = async (label) => {
+      await openKeepAwakeSub();
+      await s.evalJs(`[...document.querySelectorAll('.menu-sub .menu-item')].find((b) => b.querySelector('.menu-label').textContent.replace(/^✓/, '') === ${JSON.stringify(label)}).click()`);
+      await s.waitFor(`!document.querySelector('.app-menu')`, `the menu closed on ${label}`);
+    };
+    const closeMenu1242 = async () => {
+      await s.key('Escape', 'Escape', 27);
+      await s.waitFor(`!document.querySelector('.app-menu')`, 'the app menu closed');
+    };
+
+    // 1. Nothing works when the block starts, the setting at its default.
+    await postTo({ hook_event_name: 'Stop', last_assistant_message: 'Done.' });
+    let start1242 = null;
+    for (const end = Date.now() + 10_000; Date.now() < end; await sleep(200)) {
+      start1242 = await state1242();
+      if (start1242.working === 0 && start1242.held === false && start1242.mode === 'working') break;
+    }
+    if (!(start1242.working === 0 && start1242.held === false && start1242.mode === 'working')) {
+      const workingRows = (await zreq(s, 'session.list', {})).sessions
+        .filter((x) => x.removedAt == null && x.state !== 'exited' && (x.state === 'working' || x.state === 'waiting' || (x.kind === 'shell' && x.claudeSessionId === null && x.command?.state === 'running')))
+        .map((x) => ({ id: x.id, name: x.name, state: x.state, command: x.command?.state ?? null }));
+      expect(false, `fix 1242: the block starts with nothing working and nothing held, got ${JSON.stringify(start1242)}; working rows ${JSON.stringify(workingRows)}`);
+    }
+    // 2. The lines from here on.
+    const from1242 = s.logs.length;
+    const lines1242 = () => s.logs.slice(from1242).join('');
+    const heldCount1242 = () => (lines1242().match(/keep awake: held/g) ?? []).length;
+
+    // 3. A turn starts: one hold, one working.
+    await postTo({ hook_event_name: 'UserPromptSubmit', prompt: 'keep awake' });
+    await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1242)})?.dataset.state === 'working'`, 'fix 1242: the row at working', 5000);
+    await waitState1242((st) => st.held && st.started && st.working === 1, 'held with one working');
+    // main's stdout reaches s.logs a moment after the state answers.
+    for (const end = Date.now() + 2000; !lines1242().includes('keep awake: held') && Date.now() < end; await sleep(100));
+    expect(/keep awake: held \(blocker \d+, isStarted true\), 1 working/.test(lines1242()), `fix 1242: main.log says the hold with isStarted true: ${lines1242().split('\n').filter((l) => l.includes('keep awake')).join(' | ') || '(no keep awake line)'}`);
+
+    // 4. The turn ends: the hold lingers, then lets go.
+    await postTo({ hook_event_name: 'Stop', last_assistant_message: 'Done.' });
+    await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1242)})?.dataset.state === 'done'`, 'fix 1242: the row at done', 5000);
+    const lingering = await state1242();
+    expect(lingering.held === true, `fix 1242: the hold lingers after the turn ends, got ${JSON.stringify(lingering)}`);
+    await waitState1242((st) => st.held === false && st.started === false, 'let go after the linger');
+    for (const end = Date.now() + 2000; !lines1242().includes('nothing worked for') && Date.now() < end; await sleep(100));
+    expect(/keep awake: let go \(blocker \d+, isStarted false\), nothing worked for 3 s/.test(lines1242()), `fix 1242: main.log says the let-go after 3 s: ${lines1242().split('\n').filter((l) => l.includes('keep awake')).join(' | ')}`);
+
+    // 5. The menu row, then Always.
+    await openKeepAwakeSub();
+    const row1242 = await s.evalJs(`(() => { const b = [...document.querySelectorAll('.app-menu .menu-item')].find((x) => x.querySelector('.menu-label').textContent.startsWith('Keep awake: ')); return { label: b.querySelector('.menu-label').textContent, hint: b.querySelector('.menu-hint')?.textContent ?? '', title: b.getAttribute('title') ?? '' }; })()`);
+    expect(row1242.label === 'Keep awake: While a session works' && row1242.hint === '›' && row1242.title.startsWith('Keeps the computer from going to sleep'), `fix 1242: the app menu row names the setting with the caret and its tooltip, got ${JSON.stringify(row1242)}`);
+    await closeMenu1242();
+    await pickKeepAwake('Always while Emerald is open');
+    await waitState1242((st) => st.held && st.started && st.working === 0 && st.mode === 'always', 'held under Always with nothing working');
+    expect((await s.evalJs(`localStorage.getItem('emerald.keepAwake')`)) === 'always', 'fix 1242: the setting is kept as always');
+    for (const end = Date.now() + 2000; !lines1242().includes('always while Emerald is open') && Date.now() < end; await sleep(100));
+    expect(lines1242().includes('keep awake: set to always while Emerald is open') && /keep awake: held \(blocker \d+, isStarted true\), always while Emerald is open/.test(lines1242()), `fix 1242: main.log says Always and its hold: ${lines1242().split('\n').filter((l) => l.includes('keep awake')).join(' | ')}`);
+    await openKeepAwakeSub();
+    const always1242 = (await subRows1242()).find((r) => r.checked);
+    expect(always1242?.label === 'Always while Emerald is open' && always1242.hint === 'holding', `fix 1242: the checked pick is Always with the hint holding, got ${JSON.stringify(await subRows1242())}`);
+    await closeMenu1242();
+
+    // 6. Off lets go, and holds nothing while a session works.
+    await pickKeepAwake('Off');
+    await waitState1242((st) => st.held === false && st.mode === 'off', 'let go under Off');
+    for (const end = Date.now() + 2000; !lines1242().includes('set to off') && Date.now() < end; await sleep(100));
+    expect(lines1242().includes('keep awake: set to off') && /keep awake: let go \(blocker \d+, isStarted false\), set to off/.test(lines1242()), `fix 1242: main.log says Off and its let-go: ${lines1242().split('\n').filter((l) => l.includes('keep awake')).join(' | ')}`);
+    await postTo({ hook_event_name: 'UserPromptSubmit', prompt: 'keep awake off' });
+    await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1242)})?.dataset.state === 'working'`, 'fix 1242: the row at working under Off', 5000);
+    await waitState1242((st) => st.working === 1, 'one working under Off');
+    await sleep(2000);
+    const off1242 = await state1242();
+    expect(off1242.held === false && heldCount1242() === 2, `fix 1242: Off holds nothing while a session works, got ${JSON.stringify(off1242)} with ${heldCount1242()} held lines`);
+    await postTo({ hook_event_name: 'Stop', last_assistant_message: 'Done.' });
+    await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1242)})?.dataset.state === 'done'`, 'fix 1242: the row at done after Off', 5000);
+    await waitState1242((st) => st.working === 0, 'nothing working after Off');
+
+    // 7. Back to the default.
+    await pickKeepAwake('While a session works');
+    await waitState1242((st) => st.mode === 'working', 'back to While a session works');
+    for (const end = Date.now() + 2000; !lines1242().includes('set to while a session works') && Date.now() < end; await sleep(100));
+    const back1242 = await state1242();
+    expect(lines1242().includes('keep awake: set to while a session works'), `fix 1242: main.log says the default again: ${lines1242().split('\n').filter((l) => l.includes('keep awake')).join(' | ')}`);
+    expect(JSON.stringify(back1242) === JSON.stringify({ mode: 'working', held: false, started: false, working: 0 }), `fix 1242: the default with nothing working holds nothing, got ${JSON.stringify(back1242)}`);
+    expect((await s.evalJs(`localStorage.getItem('emerald.keepAwake')`)) === 'working', 'fix 1242: the setting is kept as working');
+    expect(heldCount1242() === 2, `fix 1242: no third hold line, got ${heldCount1242()}`);
+    step('M9 fix 1242: a session working holds the computer awake once for the app, read off main.log and powerSaveBlocker.isStarted, let go after the linger; Always holds with nothing working, Off lets go and holds nothing, and the setting is kept');
   });
   await block('fix-815', async () => {
     // M9 fix 815: a daemon the window started that ends on a crash code

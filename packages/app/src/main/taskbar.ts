@@ -1,7 +1,7 @@
 import { app, nativeImage, systemPreferences } from 'electron';
 import type { BrowserWindow, NativeImage } from 'electron';
 import type { AttentionRequest } from '../preload/api.ts';
-import { BADGE_SIZE, badgeColour, createTaskbarPolicy, drawBadge } from './taskbar-policy.ts';
+import { BADGE_SIZE, badgeColour, createAppSignal, createTaskbarFanOut, createTaskbarPolicy, drawBadge } from './taskbar-policy.ts';
 import { currentSkin } from './skin.ts';
 import { createDockSignal } from './dock-signal.ts';
 import type { TaskbarLog, TaskbarWindow } from './taskbar-policy.ts';
@@ -16,20 +16,22 @@ import type { TaskbarLog, TaskbarWindow } from './taskbar-policy.ts';
 // takes focus), a count is the cached badge frame with its description,
 // and the pulse is a setInterval; the bar is setProgressBar, the tooltip
 // setThumbnailToolTip (M9 fix 870).
+//
+// M9 fix 1229: one signal for the app, not one per window. Every window's
+// page reports its counts here; createAppSignal feeds one policy the
+// largest of each over the windows, and on Windows the fan-out hands each
+// of that policy's calls to every window's button, so the buttons wear one
+// badge breathing on one clock. On a Mac the one dock stands in for them all.
 
 export type { TaskbarLog };
 
-export interface Taskbar {
-  set(req: AttentionRequest): void;
-  dispose(): void;
+export interface AppTaskbar {
+  add(contentsId: number, win: BrowserWindow): void;
+  remove(contentsId: number): void;
+  set(contentsId: number, req: AttentionRequest): void;
 }
 
-// One dock for every window on a Mac (M9 fix 1024): the signal is shared,
-// made at the first taskbar, and each taskbar is one key in it.
-let dockSignal: ReturnType<typeof createDockSignal> | null = null;
-let nextDockKey = 0;
-
-export function createTaskbar(getWindow: () => BrowserWindow | null, log: TaskbarLog): Taskbar {
+export function createAppTaskbar(log: TaskbarLog, front: () => number | null): AppTaskbar {
   const frames = new Map<string, NativeImage>();
   const frame = (count: number, isBright: boolean): NativeImage => {
     // The skin is in the key (M9 fix 569), so a flip shows on the badge's
@@ -53,35 +55,44 @@ export function createTaskbar(getWindow: () => BrowserWindow | null, log: Taskba
     }
     return img;
   };
-  const adapt = (): TaskbarWindow | null => {
-    const win = getWindow();
-    if (win === null || win.isDestroyed()) return null;
-    return {
-      flashFrame: (on) => win.flashFrame(on),
-      setOverlay: (count, bright) => {
-        if (count === null) win.setOverlayIcon(null, '');
-        else win.setOverlayIcon(frame(count, bright), `${count} ${count === 1 ? 'session wants' : 'sessions want'} you`);
-      },
-      // Electron removes the bar below zero; the mode is normal by default.
-      setProgress: (fraction) => win.setProgressBar(fraction === null ? -1 : fraction),
-      setTooltip: (text) => win.setThumbnailToolTip(text),
-      setGlint: (buf, description) => {
-        if (buf === null) win.setOverlayIcon(null, '');
-        else win.setOverlayIcon(glintImage(buf), description);
-      },
-    };
-  };
-  // On a Mac the dock stands in for the button, and no badge frame is drawn.
+  // One window's button; a window destroyed between its close and its
+  // removal is skipped at each call.
+  const adapt = (win: BrowserWindow): TaskbarWindow => ({
+    flashFrame: (on) => {
+      if (!win.isDestroyed()) win.flashFrame(on);
+    },
+    setOverlay: (count, bright) => {
+      if (win.isDestroyed()) return;
+      if (count === null) win.setOverlayIcon(null, '');
+      else win.setOverlayIcon(frame(count, bright), `${count} ${count === 1 ? 'session wants' : 'sessions want'} you`);
+    },
+    // Electron removes the bar below zero; the mode is normal by default.
+    setProgress: (fraction) => {
+      if (!win.isDestroyed()) win.setProgressBar(fraction === null ? -1 : fraction);
+    },
+    setTooltip: (text) => {
+      if (!win.isDestroyed()) win.setThumbnailToolTip(text);
+    },
+    setGlint: (buf, description) => {
+      if (win.isDestroyed()) return;
+      if (buf === null) win.setOverlayIcon(null, '');
+      else win.setOverlayIcon(glintImage(buf), description);
+    },
+  });
+  const held = process.env['EMERALD_HOME'] !== undefined;
+  const windows = process.platform === 'win32';
+  // On a Mac the dock stands in for the buttons, made at the first paint
+  // and always there, so it clears when the last window closes.
   const dock = process.platform === 'darwin' ? app.dock : undefined;
-  const key = nextDockKey++;
-  const dockAdapt = (): TaskbarWindow | null => {
-    const win = getWindow();
-    if (dock === undefined || win === null || win.isDestroyed()) return null;
-    return (dockSignal ??= createDockSignal(dock)).windowFor(key);
+  let dockWindow: TaskbarWindow | null = null;
+  const fanOut = createTaskbarFanOut({ held, windows, log, front });
+  const getWindow = (): TaskbarWindow | null => {
+    if (dock !== undefined) return (dockWindow ??= createDockSignal(dock));
+    return fanOut.size() === 0 ? null : fanOut.window;
   };
-  const policy = createTaskbarPolicy(dock !== undefined ? dockAdapt : adapt, {
-    held: process.env['EMERALD_HOME'] !== undefined,
-    windows: process.platform === 'win32',
+  const policy = createTaskbarPolicy(getWindow, {
+    held,
+    windows,
     dock: dock !== undefined,
     log,
     every: (ms, fn) => {
@@ -97,11 +108,24 @@ export function createTaskbar(getWindow: () => BrowserWindow | null, log: Taskba
     now: () => performance.now(),
     reducedMotion: () => systemPreferences.getAnimationSettings().prefersReducedMotion,
   });
+  const signal = createAppSignal(policy);
+  const keys = new Set<number>();
   return {
-    set: (req) => policy.set(req),
-    dispose: () => {
-      policy.dispose();
-      dockSignal?.drop(key);
+    add(contentsId, win) {
+      keys.add(contentsId);
+      if (dock === undefined) fanOut.add(contentsId, adapt(win));
+    },
+    set(contentsId, req) {
+      if (keys.has(contentsId)) signal.set(contentsId, req);
+    },
+    remove(contentsId) {
+      if (!keys.delete(contentsId)) return;
+      // The closing window is painted no more, then the app's count drops
+      // its report; with no button left the pulse and the glint stop, since
+      // the policy returns before its badge with no window to paint.
+      fanOut.remove(contentsId);
+      signal.drop(contentsId);
+      if (dock === undefined && fanOut.size() === 0) policy.dispose();
     },
   };
 }

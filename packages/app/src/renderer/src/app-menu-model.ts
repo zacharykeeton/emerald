@@ -1,8 +1,10 @@
+import { BROWSER_ASK_PICKS_S, BROWSER_ASK_WAIT_S } from '@emerald/shared';
 import { plainKeyFor } from './keys-model.ts';
 import type { Action } from './keys-model.ts';
 import type { UpdateState } from './update-model.ts';
 import type { Skin } from './skin.ts';
-import type { ThemePick, ThemeState } from './theme.ts';
+import type { ThemeState } from './theme.ts';
+import type { KeepAwakeMode } from '../../preload/api.ts';
 
 // The app menu under the title row's Z mark (M9 fix 234): the three things
 // a person could only reach by a chord or the palette, each with a hint
@@ -12,22 +14,38 @@ import type { ThemePick, ThemeState } from './theme.ts';
 // updater's own state, so a person can see where an update stands without
 // waiting for the four-hourly check or the badge.
 export interface AppMenuItem {
-  action: Action | 'check-updates' | 'toggle-skin' | 'theme' | 'new-window' | 'toggle-usage-record';
+  action: Action | 'check-updates' | 'toggle-skin' | 'theme' | 'new-window' | 'toggle-usage-record' | 'keep-awake' | 'browser-ask-wait';
   label: string;
   hint: string;
   // The updater is off in this build (a dev build or EMERALD_NO_UPDATE), so
   // the item says so and a click does nothing.
   disabled?: boolean;
   title?: string;
-  // The theme item's picks (M9 fix 1033); no other item has a submenu.
-  submenu?: AppMenuThemeItem[];
+  // A row's picks: the theme's (M9 fix 1033), keep awake's (M9 fix 1242), the browser ask's wait (M9 fix 1236).
+  submenu?: AppMenuPick[];
 }
 
-export interface AppMenuThemeItem {
-  pick: ThemePick;
+export interface AppMenuPick {
+  pick: string;
   label: string;
   hint: string;
   checked: boolean;
+}
+
+// M9 fix 1242: the keep-awake settings as the menu names them.
+export const KEEP_AWAKE_LABELS: Record<KeepAwakeMode, string> = { off: 'Off', working: 'While a session works', always: 'Always while Emerald is open' };
+
+// What the menu shows of main's hold: the setting, and whether main holds now.
+export interface KeepAwakeView {
+  mode: KeepAwakeMode;
+  held: boolean;
+  working: number;
+}
+
+// Only the checked pick carries a hint, and only while main holds.
+function keepAwakeHint(view: KeepAwakeView): string {
+  if (!view.held) return '';
+  return view.working > 0 ? `holding, ${view.working} working` : 'holding';
 }
 
 // What the check item says beside its label for each phase of the updater.
@@ -67,6 +85,8 @@ export function appMenuItems(
   windows = false,
   platform: string = 'win32',
   theme: ThemeState = { pick: 'system', theme: 'dark' },
+  keepAwake: KeepAwakeView = { mode: 'working', held: false, working: 0 },
+  askWait: number = BROWSER_ASK_WAIT_S,
 ): AppMenuItem[] {
   const os = platform === 'darwin' ? 'macOS' : 'Windows';
   const themeLabel = theme.pick === 'light' ? 'Theme: Light' : theme.pick === 'dark' ? 'Theme: Dark' : `Theme: follow ${os}`;
@@ -104,6 +124,28 @@ export function appMenuItems(
       title:
         'A local record of which emerald actions and views you use, for emmer usage report; kept in logs/usage.jsonl under your emerald home and never sent anywhere. Click to turn it ' +
         (usageRecord ? 'off' : 'on'),
+    },
+    // Keep awake (M9 fix 1242): the label names the setting, its submenu the three.
+    {
+      action: 'keep-awake',
+      label: 'Keep awake: ' + KEEP_AWAKE_LABELS[keepAwake.mode],
+      hint: '',
+      title: 'Keeps the computer from going to sleep on its idle timer; the screen may still turn off. Held by this app while it is open; a remote host is not held.',
+      submenu: (['off', 'working', 'always'] as const).map((pick) => ({
+        pick,
+        label: KEEP_AWAKE_LABELS[pick],
+        hint: pick === keepAwake.mode ? keepAwakeHint(keepAwake) : '',
+        checked: pick === keepAwake.mode,
+      })),
+    },
+    // The browser ask's wait (M9 fix 1236): how long a session's ask to drive
+    // a page the person paused waits for their answer, its submenu the picks.
+    {
+      action: 'browser-ask-wait',
+      label: `Browser ask wait: ${askWait} s`,
+      hint: '',
+      title: "How long a session's ask to drive a browser page you paused waits for your answer before the page is handed back",
+      submenu: BROWSER_ASK_PICKS_S.map((n) => ({ pick: String(n), label: `${n} s`, hint: '', checked: n === askWait })),
     },
     { action: 'check-updates', label: 'Check for updates', hint: updateHint(update, platform), disabled: update === null || update.phase === 'off' },
   ];

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addTab, currentTab, defaultLayout, replaceTab, setPaneSession, setPaneView, splitPane, switchTab } from '@emerald/shared';
-import { activityPaneHover, folderTabName, isShowOffscreen, newTabNameFor, viewName, wouldReplace } from './show-model.ts';
+import { FIRST_WINDOW_ID, addTab, currentTab, defaultLayout, openWindow, replaceTab, setPaneSession, setPaneView, splitPane, switchTab, windowView } from '@emerald/shared';
+import { activityPaneHover, folderTabName, inAnotherWindow, isShowOffscreen, newTabNameFor, viewName, wouldReplace } from './show-model.ts';
 
 function counter(): () => string {
   let n = 0;
@@ -108,4 +108,26 @@ test('an activity view is named with its scope in words, and its hover says the 
 
 test('a context view is named Context (M9 fix 1040)', () => {
   assert.equal(viewName({ kind: 'context', sessionId: 's1' }), 'Context');
+});
+
+test('inAnotherWindow: a session on a pane of another window and of none of this one (M9 fix 1230)', () => {
+  const ids = counter();
+  let layout = defaultLayout(ids); // pane n1, tab n2
+  layout = replaceTab(layout, setPaneSession(currentTab(layout), 'n1', 'a'));
+  layout = addTab(layout, ids);
+  const second = currentTab(layout);
+  const secondPane = second.focusedPaneId;
+  layout = replaceTab(layout, setPaneSession(second, secondPane, 'c'));
+  layout = switchTab(layout, 'n2');
+  const all = openWindow(layout, 'w2', second.id);
+  const here = windowView(all, FIRST_WINDOW_ID);
+  assert.equal(inAnotherWindow(here, all, 'c'), true);
+  assert.equal(inAnotherWindow(here, all, 'a'), false, 'on a pane here');
+  assert.equal(inAnotherWindow(here, all, 'z'), false, 'on no pane anywhere');
+  assert.equal(inAnotherWindow(here, null, 'c'), false);
+  assert.equal(inAnotherWindow(null, all, 'c'), false);
+  assert.equal(inAnotherWindow(all, all, 'c'), false, 'one window: the view is the whole');
+  const tabN2 = all.tabs.find((t) => t.id === 'n2')!;
+  const mirrored = replaceTab(all, setPaneSession(tabN2, 'n1', 'c'));
+  assert.equal(inAnotherWindow(windowView(mirrored, FIRST_WINDOW_ID), mirrored, 'c'), false, 'a mirror here too');
 });

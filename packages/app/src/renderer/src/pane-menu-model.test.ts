@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SessionInfo } from '@emerald/shared';
-import { closeTitle, hideTitle, menuHint, paneOnlyItems, sessionPaneMenu, viewPaneMenu, zoomTitle, copyRow } from './pane-menu-model.ts';
+import { closeTitle, collapseTitle, expandBarTitle, hideTitle, menuHint, paneOnlyItems, sessionPaneMenu, viewPaneMenu, zoomTitle, copyRow } from './pane-menu-model.ts';
 import { aSession } from './test-support.ts';
 
 const session = (over: Partial<SessionInfo> = {}): SessionInfo => aSession({ id: 's1', kind: 'claude', name: 'emerald', cwd: 'C:\\work\\emerald', ...over });
@@ -209,4 +209,16 @@ test('the Collapse row follows Focus and says why it cannot collapse', () => {
   assert.equal(sessionPaneMenu({ ...base, session: undefined, sessionId: null }).some((i) => i.run === 'collapse'), false);
   const view = viewPaneMenu({ kind: 'commits', folder: 'C:/r', zoomed: false, onlyPane: true, chrome: true, stateKept: true, splitKind: 'shell', collapse: { collapsed: false, block: 'only-pane' } });
   assert.equal(view.find((i) => i.run === 'collapse')?.title, 'Already the only pane');
+});
+
+test('the collapse names Ctrl+Shift+X on its row, its button and its bar (M9 fix 1233)', () => {
+  const base = { session: session(), sessionId: 's1', zoomed: false, onlyPane: false, splitKind: 'shell', atDefaultFontSize: true } as const;
+  assert.equal(menuHint(sessionPaneMenu(base).find((i) => i.run === 'collapse')!), 'Ctrl+Shift+X');
+  const view = viewPaneMenu({ kind: 'commits', folder: 'C:/r', zoomed: false, onlyPane: false, chrome: true, stateKept: true, splitKind: 'shell' });
+  assert.equal(menuHint(view.find((i) => i.run === 'collapse')!), 'Ctrl+Shift+X');
+  assert.equal(collapseTitle(false, 'row', null), 'Collapse to a bar beside its neighbour (Ctrl+Shift+X)');
+  assert.equal(collapseTitle(false, 'column', null), 'Collapse to its title bar (Ctrl+Shift+X)');
+  assert.equal(collapseTitle(true, 'column', 'sibling-collapsed'), 'Expand, back to its size (Ctrl+Shift+X)');
+  assert.equal(collapseTitle(false, 'row', 'sibling-collapsed'), 'The last open pane of this split');
+  assert.equal(expandBarTitle('emerald'), 'Expand emerald (Ctrl+Shift+X)');
 });

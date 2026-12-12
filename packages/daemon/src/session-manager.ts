@@ -692,7 +692,7 @@ export class SessionManager extends EventEmitter {
   // be written without touching the phase and the other way round; a
   // blank comment is the same as clearing it. The colour (M29) rides the
   // same request since it is set the same way, from a menu or the CLI.
-  set(sessionId: string, fields: { comment?: string | null; phase?: SessionPhase | null; color?: string; scheme?: string | null; keepWhole?: boolean }): void {
+  set(sessionId: string, fields: { comment?: string | null; phase?: SessionPhase | null; color?: string; scheme?: string | null; keepWhole?: boolean; muted?: boolean }): void {
     const rec = this.get(sessionId);
     // Keep whole (M9 fix 773) is for a session with Claude running in it:
     // a Claude session, or since fix 833 a shell whose hand-typed claude
@@ -713,9 +713,11 @@ export class SessionManager extends EventEmitter {
     // puts the session back on the window's pick.
     if (fields.scheme !== undefined && fields.scheme !== (info.scheme ?? null)) info = { ...info, scheme: fields.scheme };
     if (fields.keepWhole !== undefined && fields.keepWhole !== (info.keepWhole === true)) info = { ...info, keepWhole: fields.keepWhole };
+    // The mute (M9 fix 1232) is for any session, shell or Claude.
+    if (fields.muted !== undefined && fields.muted !== (info.muted === true)) info = { ...info, muted: fields.muted };
     if (info === rec.info) return;
     rec.info = info;
-    this.log.info('session set', { id: sessionId, comment: info.comment, phase: info.phase, color: info.color, scheme: info.scheme ?? null, keepWhole: info.keepWhole === true });
+    this.log.info('session set', { id: sessionId, comment: info.comment, phase: info.phase, color: info.color, scheme: info.scheme ?? null, keepWhole: info.keepWhole === true, muted: info.muted === true });
     this.changed(rec);
   }
 
@@ -1716,6 +1718,7 @@ function restoredInfo(p: PersistedSession, now: number): SessionInfo {
     color: p.color,
     scheme: p.scheme,
     keepWhole: p.keepWhole,
+    muted: p.muted,
     title: null,
     transcriptPath: p.transcriptPath,
     liveReply: null,

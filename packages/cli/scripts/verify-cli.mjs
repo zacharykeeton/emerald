@@ -47,6 +47,7 @@ const BLOCKS = [
   { name: 'fix-379', fixes: ['fix-379', 'fix-403'], needs: [] },
   { name: 'fix-402', fixes: ['fix-402'], needs: [] },
   { name: 'fix-710', fixes: ['fix-710', 'fix-733', 'fix-1103'], needs: [] },
+  { name: 'fix-1244', fixes: ['fix-1244'], needs: [] },
 ];
 const { block, blocksRun } = blockRunner(BLOCKS);
 
@@ -306,6 +307,15 @@ try {
   r = emerald('browser');
   expect(r.code === 64 && /missing verb/.test(r.err) && /^usage: emmer browser <verb> \[<args>\] \[--pane <id>\] \[--json\]$/m.test(r.err) && /^  snapshot \[--name <text>\] \[--within <ref>\]  the page's controls, each with a ref \(@e1\), its role, name, value and state, and its regions \(@r1\); --name keeps the rows whose name or value holds the text, --within the rows inside a region or a control$/m.test(r.err) && /^  drag <ref>\|<x>,<y> <ref>\|<dx>,<dy>  a press on the control or at x,y in the page's CSS pixels, a move in steps and a release on the second control, or dx,dy CSS pixels from the start \(a negative dx after --\)$/m.test(r.err) && /^  click <ref>\|<x>,<y> {2,}a click at the control's centre or at x,y in the page's CSS pixels$/m.test(r.err) && /^  hover <ref>\|<x>,<y> {2,}the pointer moved over the control or to x,y in the page's CSS pixels$/m.test(r.err) && /^  screenshot {2,}a PNG of the page under the emerald home; prints its path, the page's size in CSS pixels and the device pixels in one CSS pixel$/m.test(r.err), `browser with no verb: the usage, exit 64 (${r.code}: ${JSON.stringify(r.err)})`);
   expect(/^  viewport <w>x<h>\|<w>\|fit {2,}the page held at that size in CSS pixels inside its pane, whatever the pane's size; a width alone takes the pane's height, fit gives the page the pane again$/m.test(r.err), 'the usage lists viewport');
+  // M9 fix 1236: the pause's two usage lines, read on the no-verb usage.
+  expect(/^a click or a key of the person's in a driven page pauses it; the next verb but events and resume asks the person on the pane, and Yes or no answer in the wait \(15 s by default, set on the app menu\) hands it back; exit 77 is their No$/m.test(r.err), 'the usage says a paused page asks');
+  expect(/^--no-ask stops at a paused page with exit 77 at once; --wait <s> sets the wait for this call, 1 to 60 seconds$/m.test(r.err), 'the usage says --no-ask and --wait');
+  // M9 fix 1235: the ask's usage line.
+  expect(/^  ask \[--wait <s>\] {2,}the person asked on the pane for a page their click or key paused; Yes, or no answer in the wait, hands it back$/m.test(r.err), 'the usage lists ask');
+  r = emerald('browser', 'ask', '--wait', '0');
+  expect(r.code === 64 && r.err.split('\n')[0] === 'emmer: --wait takes 1 to 60 seconds', `browser ask --wait 0: a usage error, exit 64 (${r.code}: ${JSON.stringify(r.err)})`);
+  r = emerald('browser', 'events', '--no-ask');
+  expect(r.code === 64 && r.err.split('\n')[0] === 'emmer: --no-ask is for snapshot, click, hover, drag, fill, key, eval, screenshot, wait, navigate and upload', `browser events --no-ask: a usage error, exit 64 (${r.code}: ${JSON.stringify(r.err)})`);
   r = emerald('browser', 'frob');
   expect(r.code === 64 && r.err.split('\n')[0] === 'emmer: unknown verb "frob"; emmer help browser lists them', `browser frob: unknown verb, exit 64 (${r.code}: ${JSON.stringify(r.err)})`);
   r = emerald('browser', 'snapshot');
@@ -662,6 +672,21 @@ try {
   expect(r.code === 64 && r.err.includes('--keep-whole must be on or off, got "maybe"'), `set --keep-whole maybe: usage, exit 64, got ${r.code} ${JSON.stringify(r.err)}`);
   r = emerald('set', 'beta', '--keep-whole', 'on');
   expect(r.code === 1 && /^emmer: keep whole is for a session with Claude running in it; beta is a shell with none \(bad-request\)$/m.test(r.err), `set --keep-whole on a shell: the daemon refuses it, exit 1, got ${r.code} ${JSON.stringify(r.err)}`);
+  // M9 fix 1232: the mute, for any session, on the record and in ls.
+  r = emerald('set', 'beta', '--mute', '--unmute');
+  expect(r.code === 64 && r.err.includes('--mute and --unmute together'), `set --mute --unmute: usage, exit 64, got ${r.code} ${JSON.stringify(r.err)}`);
+  r = emerald('set', 'beta', '--mute');
+  expect(r.code === 0 && r.out.trim() === `set ${beta.slice(0, 8)} beta: muted`, `set --mute, got ${r.code} ${JSON.stringify(r.out)} ${JSON.stringify(r.err)}`);
+  j = emeraldJson('ls', '--json');
+  expect((j.json?.sessions ?? []).find((s) => s.id === beta)?.muted === true, 'ls --json: beta muted');
+  r = emerald('ls');
+  expect(r.out.split('\n').some((l) => l.includes(beta.slice(0, 8)) && l.includes(' [muted]  ')), `ls: beta's row says [muted], got ${JSON.stringify(r.out)}`);
+  r = emerald('set', 'beta', '--unmute');
+  expect(r.code === 0 && r.out.trim() === `set ${beta.slice(0, 8)} beta: unmuted`, `set --unmute, got ${r.code} ${JSON.stringify(r.out)}`);
+  j = emeraldJson('ls', '--json');
+  expect((j.json?.sessions ?? []).find((s) => s.id === beta)?.muted === false, 'ls --json: beta unmuted, a boolean on the row');
+  r = emerald('help', 'set');
+  expect(/\[--mute \| --unmute\]/.test(r.out), 'help set lists --mute | --unmute');
 
   // M9 fix 351: set with no session is the session the command runs in,
   // off the EMERALD_SESSION_ID the daemon stamps on every pty (beta's id in
@@ -1446,6 +1471,72 @@ try {
     r = emerald('hooks', 'uninstall', '--settings', sharedSettings, '--home', otherHome);
     expect(r.code === 0 && statusLineOf() === undefined, `the other emerald's uninstall empties the slot (${r.code}: ${statusLineOf()})`);
     log("M9 fix 1103: an install leaves another emerald's live status line wrapper in the slot, and hooks status says it holds it");
+  });
+
+  await block('fix-1244', async () => {
+    // M9 fix 1244: emmer history search over a Claude home of the block's
+    // own under the verify home, so nothing reads the person's ~/.claude.
+    // Three transcripts: an old one in w\a whose prompt holds ledger, a
+    // recent one in w\b whose reply holds it on its second line, and a
+    // recent one in w\b whose only ledger is in a Bash tool call.
+    const claude1244 = path.join(home, 'claude-1244');
+    const wa = path.join(home, 'w', 'a');
+    const wb = path.join(home, 'w', 'b');
+    fs.mkdirSync(wa, { recursive: true });
+    fs.mkdirSync(wb, { recursive: true });
+    const now1244 = Date.now();
+    const old1244 = now1244 - 10 * 24 * 3_600_000;
+    const jl = (o) => `${JSON.stringify(o)}\n`;
+    const seed1244 = (folder, id, text, mtime) => {
+      const dir = path.join(claude1244, 'projects', folder);
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `${id}.jsonl`);
+      fs.writeFileSync(file, text);
+      fs.utimesSync(file, mtime / 1000, mtime / 1000);
+    };
+    const OLD = 'a1244a1244-0000-4000-8000-000000000001';
+    const REPLY = 'b1244b1244-0000-4000-8000-000000000002';
+    const TOOL = 'c1244c1244-0000-4000-8000-000000000003';
+    const at1244 = (ms) => new Date(ms).toISOString();
+    seed1244('w-a', OLD, jl({ type: 'user', cwd: wa, timestamp: at1244(old1244), message: { role: 'user', content: 'where is the ledger kept' } }), old1244);
+    seed1244(
+      'w-b',
+      REPLY,
+      jl({ type: 'user', cwd: wb, timestamp: at1244(now1244 - 60_000), message: { role: 'user', content: 'summarise the books' } }) +
+        jl({ type: 'assistant', cwd: wb, timestamp: at1244(now1244 - 50_000), message: { role: 'assistant', content: [{ type: 'text', text: 'Here they are.\nThe ledger balances.' }] } }),
+      now1244,
+    );
+    seed1244(
+      'w-b',
+      TOOL,
+      jl({ type: 'user', cwd: wb, timestamp: at1244(now1244 - 40_000), message: { role: 'user', content: 'grep the books' } }) +
+        jl({ type: 'assistant', cwd: wb, timestamp: at1244(now1244 - 30_000), message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'grep ledger books.md' } }] } }),
+      now1244 - 1000,
+    );
+    const hist = (...args) => emeraldEnv({ EMERALD_CLAUDE_HOME: claude1244 }, 'history', ...args);
+    const lastLine = (text) => text.split(/\r?\n/).filter((l) => l !== '').pop() ?? '';
+    r = emerald('help');
+    expect(/^  history +search the prompts and replies of every Claude Code conversation on this machine$/m.test(r.out), `help lists history (${JSON.stringify(r.out)})`);
+    r = hist();
+    expect(r.code === 64 && r.err.includes('missing action') && /^usage: emmer history search <words> \[--since <when>\] \[--folder <path>\]$/m.test(r.err), `history with no action is 64 with its usage (${r.code}: ${JSON.stringify(r.err)})`);
+    r = hist('frob');
+    expect(r.code === 64 && r.err.split(/\r?\n/)[0] === 'emmer: unknown history action "frob"', `history frob is 64 (${r.code}: ${JSON.stringify(r.err)})`);
+    r = hist('search');
+    expect(r.code === 64 && r.err.split(/\r?\n/)[0] === 'emmer: missing words', `history search with no words is 64 (${r.code}: ${JSON.stringify(r.err)})`);
+    r = hist('search', 'ledger', '--since', '3x');
+    expect(r.code === 64 && r.err.split(/\r?\n/)[0] === 'emmer: --since wants YYYY-MM-DD or a count of hours, days or weeks (12h, 3d, 2w), got 3x', `a bad --since is 64 (${r.code}: ${JSON.stringify(r.err)})`);
+    r = hist('search', 'ledger');
+    expect(
+      r.code === 0 && r.out.includes(OLD) && r.out.includes(REPLY) && !r.out.includes(TOOL) && /^  Agent: The ledger balances\.$/m.test(r.out) && /^2 conversations of 3 hold these words \(\d+\.\d s\)$/.test(lastLine(r.out)),
+      `history search reads prompts and replies, not the tool call (${r.code}: ${JSON.stringify(r.out)})`,
+    );
+    r = hist('search', 'ledger', '--since', '3d');
+    expect(r.code === 0 && r.out.includes(REPLY) && !r.out.includes(OLD) && /^1 conversation of 2 holds these words \(\d+\.\d s\)$/.test(lastLine(r.out)), `--since 3d keeps the recent one (${r.code}: ${JSON.stringify(r.out)})`);
+    r = hist('search', 'ledger', '--folder', wa);
+    expect(r.code === 0 && r.out.includes(OLD) && !r.out.includes(REPLY), `--folder keeps the one started there (${r.code}: ${JSON.stringify(r.out)})`);
+    r = hist('search', 'nothing-like-this');
+    expect(r.code === 0 && lastLine(r.out) === 'no prompt or reply in 3 conversations holds these words', `no hit reads as such, exit 0 (${r.code}: ${JSON.stringify(r.out)})`);
+    log('M9 fix 1244: emmer history search reads prompts and replies, not tool calls, takes --since and --folder, refuses a bad action, no words and a bad --since, and is listed by help');
   });
 
   log(blocksRun());

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { claudeHome, claudeHomeExists } from './claude-home.ts';
-import { isSessionId, parseTurns, saidFold, saidState, sliceUsage, tokensUp, usageFold, usageList, usageState } from '@emerald/shared';
-import type { SaidState, UsageMessage, UsageState } from '@emerald/shared';
+import { isSessionId, parseTurns, saidFold, saidState, searchWords, sliceUsage, tokensUp, usageFold, usageList, usageState } from '@emerald/shared';
+import type { SaidState, SearchProgress, SearchResult, UsageMessage, UsageState } from '@emerald/shared';
+import { listTranscripts, searchTranscripts } from '@emerald/shared/history-search';
 import { markKind, markOf, readWholeLines, statStamp } from './appended-read.ts';
 import type { FileStamp, ReadMark } from './appended-read.ts';
 import type { AgentsRunning, ConversationUsage, HistoryScan, HistorySession, TranscriptCost, TranscriptTurns } from '../preload/api.ts';
@@ -106,34 +107,34 @@ export async function readTurns(file: string, log: HistoryLog): Promise<Transcri
   return { title: nameOf(head, tail), cwd: head.cwd, branch: head.branch, model: tail.model, startedAt: head.startedAt, lastAt: tail.lastAt, turns: parseTurns(text) };
 }
 
-// Every <sessionId>.jsonl one level under projects/. A subfolder named
-// after a session holds that session's subagents and is not listed. The
-// Context tab's history reads the same set (M9 fix 1039).
-export async function listTranscripts(projects: string, log: HistoryLog): Promise<Map<string, string>> {
-  const found = new Map<string, string>();
-  let dirs: fs.Dirent[];
+// Every <sessionId>.jsonl one level under projects/, shared's since M9
+// fix 1243 so the search reads the same set; kept exported here for
+// context-history.ts and the scan.
+export { listTranscripts };
+
+// M9 fix 1243: the Sessions tab's search inside the conversations. One
+// pass per window (owner, its webContents id): a new search from the same
+// window aborts the one it had running, another window's pass is its own.
+// Empty words answer at once as cancelled, which is how the renderer
+// stops a pass; a missing home answers empty.
+const searches = new Map<number, AbortController>();
+
+export async function searchConversations(owner: number, text: string, onProgress: (p: SearchProgress) => void, log: HistoryLog): Promise<SearchResult> {
+  searches.get(owner)?.abort();
+  searches.delete(owner);
+  const words = searchWords(text);
+  const empty = (cancelled: boolean): SearchResult => ({ sessions: [], done: 0, total: 0, bytes: 0, ms: 0, capped: false, cancelled });
+  if (words.length === 0) return empty(true);
+  if (!claudeHomeExists(log)) return empty(false);
+  const controller = new AbortController();
+  searches.set(owner, controller);
   try {
-    dirs = await fs.promises.readdir(projects, { withFileTypes: true });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log(`could not list ${projects}: ${String(err)}`);
-    return found;
+    const r = await searchTranscripts(claudeHome(), words, { signal: controller.signal, onProgress, log });
+    log(`history search: ${r.done} of ${r.total} conversations, ${(r.bytes / 1048576).toFixed(1)} MB in ${r.ms} ms, ${r.sessions.length} with a hit${r.capped ? ', stopped at the cap' : ''}${r.cancelled ? ', cancelled' : ''}`);
+    return r;
+  } finally {
+    if (searches.get(owner) === controller) searches.delete(owner);
   }
-  for (const dir of dirs) {
-    if (!dir.isDirectory()) continue;
-    const full = path.join(projects, dir.name);
-    let files: string[];
-    try {
-      files = await fs.promises.readdir(full);
-    } catch (err) {
-      log(`could not list ${full}: ${String(err)}`);
-      continue;
-    }
-    for (const name of files) {
-      if (!name.endsWith('.jsonl')) continue;
-      found.set(name.slice(0, -'.jsonl'.length), path.join(full, name));
-    }
-  }
-  return found;
 }
 
 async function readTranscript(file: string, wantCount: boolean, log: HistoryLog): Promise<Cached | null> {

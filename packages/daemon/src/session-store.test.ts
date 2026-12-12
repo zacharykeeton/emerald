@@ -96,6 +96,7 @@ test('toPersisted keeps identity and records the exit only for exited sessions',
     color: '#61afef',
     scheme: null,
     keepWhole: false,
+    muted: false,
     createdAt: 1000,
     exitCode: null,
     exitedAt: null,
@@ -291,6 +292,24 @@ test('the keep-whole mark round trips, loads as not marked for entries written b
   const loaded = new SessionStore(file, silentLogger).load();
   assert.deepEqual(
     loaded.map((s) => [s.id, s.keepWhole]),
+    [
+      ['a', false],
+      ['b', true],
+      ['c', false],
+    ],
+  );
+});
+
+test('the mute round trips, loads as not muted for entries written before M9 fix 1232, and a bad shape reads as not muted', () => {
+  const file = tempFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const { muted: _m, ...old } = toPersisted(info({}));
+  assert.equal(toPersisted(info({ muted: true })).muted, true);
+  assert.equal(toPersisted(info({})).muted, false, 'a record from before the field persists as not muted');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessions: [old, toPersisted(info({ id: 'b', muted: true })), { ...toPersisted(info({ id: 'c' })), muted: 'yes' }] }));
+  const loaded = new SessionStore(file, silentLogger).load();
+  assert.deepEqual(
+    loaded.map((s) => [s.id, s.muted]),
     [
       ['a', false],
       ['b', true],

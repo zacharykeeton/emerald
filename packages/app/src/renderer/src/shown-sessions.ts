@@ -1,4 +1,4 @@
-import { currentTab, findPane, listPanes } from '@emerald/shared';
+import { currentTab, findPane, listPanes, sessionsOnPanes } from '@emerald/shared';
 import type { Layout, PaneView, SessionInfo } from '@emerald/shared';
 import { useStore } from './store.ts';
 
@@ -19,14 +19,22 @@ import { useStore } from './store.ts';
 // in the layout but hidden, so their sessions read covered, behind the
 // Focus. The zoom always sits on the focused pane of the current tab, so
 // a zoom id that is not a pane of that tab is ignored.
-export type ShownPlace = 'focused' | 'shown' | 'covered' | 'elsewhere';
-export type Shown = { place: 'focused' | 'shown' | 'covered' } | { place: 'elsewhere'; tab: string };
+//
+// M9 fix 1230: `layout` is this window's view, so a session on a pane of
+// another window only read `on no pane` here. Given the whole layout
+// (every window's tabs), such a session reads away, `in another window`:
+// windows have no names (a LayoutWindow is an id, its tabs and its tab on
+// show), so the word cannot name one. This window's tabs are placed first,
+// so a session on a pane here and in another window keeps this window's word.
+export type ShownPlace = 'focused' | 'shown' | 'covered' | 'away' | 'elsewhere';
+export type Shown = { place: 'focused' | 'shown' | 'covered' | 'away' } | { place: 'elsewhere'; tab: string };
 
 const FOCUSED: Shown = { place: 'focused' };
 const SHOWN: Shown = { place: 'shown' };
 const COVERED: Shown = { place: 'covered' };
+const AWAY: Shown = { place: 'away' };
 
-export function shownSessions(layout: Layout | null, panesShown: boolean, zoomedPaneId: string | null = null): ReadonlyMap<string, Shown> {
+export function shownSessions(layout: Layout | null, panesShown: boolean, zoomedPaneId: string | null = null, allLayout: Layout | null = null): ReadonlyMap<string, Shown> {
   const out = new Map<string, Shown>();
   if (layout === null) return out;
   const tab = currentTab(layout);
@@ -34,6 +42,14 @@ export function shownSessions(layout: Layout | null, panesShown: boolean, zoomed
     if (other === tab && panesShown) continue;
     for (const pane of listPanes(other)) {
       if (pane.sessionId !== null && !out.has(pane.sessionId)) out.set(pane.sessionId, { place: 'elsewhere', tab: other.name });
+    }
+  }
+  // The current tab's sessions are not in `out` yet when the panes are
+  // shown, so they are skipped here by a check of this window's view.
+  if (allLayout !== null) {
+    const here = sessionsOnPanes(layout);
+    for (const id of sessionsOnPanes(allLayout)) {
+      if (!here.has(id) && !out.has(id)) out.set(id, AWAY);
     }
   }
   if (!panesShown) return out;
@@ -57,6 +73,7 @@ export function shownWords(where: Shown | undefined, exited: boolean): string | 
   if (where.place === 'focused') return 'focused';
   if (where.place === 'elsewhere') return `on ${where.tab}`;
   if (where.place === 'covered') return 'behind the Focus';
+  if (where.place === 'away') return 'in another window';
   return 'on screen';
 }
 

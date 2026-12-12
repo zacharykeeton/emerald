@@ -197,6 +197,18 @@ test('the shade chords: Ctrl+Shift+U and U after the prefix for Shade or lift al
   assert.equal(plainKeyFor('shade-pane'), 'Ctrl+Shift+K');
 });
 
+test('the collapse chord: Ctrl+Shift+X and X after the prefix (M9 fixes 1221 and 1233)', () => {
+  const chord = key('KeyX', { ctrlKey: true, shiftKey: true });
+  assert.equal(matchPlain(chord), 'toggle-collapse');
+  assert.equal(matchPlain(key('KeyX', { ctrlKey: true })), null, "Ctrl+X alone stays the program's ^X and the editor's cut");
+  assert.equal(matchPrefixed(key('KeyX')), 'toggle-collapse');
+  assert.equal(isCopyKey(chord), false);
+  assert.equal(isPasteKey(chord), false);
+  assert.equal(plainKeyFor('toggle-collapse'), 'Ctrl+Shift+X');
+  assert.equal(plainKeyFor('toggle-collapse', 'darwin'), 'Cmd+Shift+X');
+  assert.equal(matchPlain(key('KeyX', { metaKey: true, shiftKey: true }), 'darwin'), 'toggle-collapse');
+});
+
 test('the look-first actions: the tab keys, the jump to the waiting session and the shade chords (M9 fixes 189, 201 and 873)', () => {
   assert.deepEqual([...LOOK_FIRST_ACTIONS].sort(), ['jump-waiting', 'next-layout-tab', 'next-tab', 'prev-layout-tab', 'prev-tab', 'shade-all', 'shade-pane']);
 });

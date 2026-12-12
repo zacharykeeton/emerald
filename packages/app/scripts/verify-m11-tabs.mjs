@@ -1911,12 +1911,15 @@ try {
       `(() => { const t = document.querySelector(${JSON.stringify(`[data-pane-id=${JSON.stringify(paneId)}] .term-host`)})?.emeraldTerm; if (!t) return null; const b = t.buffer.active; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i)?.translateToString(true) ?? ''); return out; })()`,
     );
   const countIn867 = async (w, paneId, text) => ((await bufferLines867(w, paneId)) ?? []).filter((l) => l.includes(text)).length;
-  // A row click on a session on no pane of the first window, the focused
-  // pane holding a live one, asks; Show here puts it in that pane.
+  // Show here from the row's menu, which mirrors the session into the first
+  // window's focused pane whatever window holds it (a plain click on a
+  // session on a pane of another window raises that window since M9 fix 1230).
   const showHere867 = async (sessionId) => {
-    await s.evalJs(`document.querySelector(${JSON.stringify(`.sidebar-row[data-session-id=${JSON.stringify(sessionId)}]`)}).click()`);
-    await s.waitFor(`document.querySelector('.show-chooser')?.dataset.sessionId === ${JSON.stringify(sessionId)}`, 'the chooser for the row', 5000);
-    await s.evalJs(`[...document.querySelectorAll('.show-chooser .menu-item')].find(b => b.querySelector('.menu-label').textContent.endsWith('Show here')).click()`);
+    const rowSel = JSON.stringify(`.sidebar-row[data-session-id=${JSON.stringify(sessionId)}]`);
+    const box = await s.evalJs(`(() => { const row = document.querySelector(${rowSel}); row.scrollIntoView({ block: 'center' }); const r = row.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await s.rightClick(box.x, box.y);
+    await s.waitFor(`document.querySelector('.row-menu')?.dataset.sessionId === ${JSON.stringify(sessionId)}`, 'the row menu for Show here', 5000);
+    await s.evalJs(`[...document.querySelectorAll('.row-menu .menu-item')].find(b => b.querySelector('.menu-label').textContent === 'Show here').click()`);
   };
   const until867 = async (fn, what, ms = 5000) => {
     const deadline = Date.now() + ms;
@@ -2113,6 +2116,47 @@ try {
   const none949 = await storedFolds949();
   expect(!none949.includes(g1) && !none949.includes(g2), `the stored folds hold neither group, got ${JSON.stringify(none949)}`);
   step("fix 949: the sidebar's order, filter and folded groups picked in one window follow in the other, and a fold made in each window is kept in the profile");
+
+  // M9 fix 1231: one attention set for the app. claudeWorking627 is on a
+  // tab of s not on show and on no pane of s2, so its turn's end pulses in
+  // both; s2 reloaded starts from s's set; an acknowledge in s (a press,
+  // not a click, which would show the session and, since fix 1230, take
+  // the front from s2) stops s2's pulse. The acknowledge is made on a
+  // permission ask rather than the done, since ackIfDone moves a done
+  // session to idle on the daemon and both windows would drop the pulse by
+  // their own observe, share or no share.
+  const row1231 = `document.querySelector(${JSON.stringify(`.sidebar-row[data-session-id=${JSON.stringify(claudeWorking627.sessionId)}]`)})`;
+  const attention1231 = `${row1231}?.dataset.attention ?? null`;
+  const count1231 = (w) => w.evalJs(`document.documentElement.dataset.taskbarCount ?? null`);
+  await post627(claudeWorking627.sessionId, { session_id: 'sim-627-w', hook_event_name: 'Stop', last_assistant_message: 'fix 1231' });
+  for (const w of [s, s2]) await w.waitFor(`${attention1231} === 'done'`, 'fix 1231: the done session pulses in each window', 5000);
+  await s2.send('Page.reload');
+  await sleep(1500);
+  const rows1231 = await s.evalJs(`document.querySelectorAll('.sidebar-row').length`);
+  await s2.waitFor(`document.querySelectorAll('.sidebar-row').length === ${rows1231}`, 'fix 1231: the reloaded second window lists every session', 10000);
+  await s2.waitFor(`${attention1231} === 'done'`, "fix 1231: the reloaded second window started from the first's set", 5000);
+  let counts1231 = [];
+  for (let i = 0; i < 20; i += 1) {
+    counts1231 = [await count1231(s), await count1231(s2)];
+    if (counts1231[0] !== null && counts1231[0] === counts1231[1]) break;
+    await sleep(250);
+  }
+  expect(counts1231[0] !== null && counts1231[0] === counts1231[1] && Number(counts1231[0]) >= 1, `fix 1231: both windows sent the same count, at least 1, got ${JSON.stringify(counts1231)}`);
+  const before1231 = Number(counts1231[0]);
+  await post627(claudeWorking627.sessionId, { session_id: 'sim-627-w', hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+  for (const w of [s, s2]) await w.waitFor(`${attention1231} === 'needs-input'`, 'fix 1231: the permission ask pulses in each window', 5000);
+  await s.evalJs(`(() => { const row = ${row1231}; row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); row.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 })); })()`);
+  await s.waitFor(`${attention1231} === null`, 'fix 1231: the press acknowledged the ask in the first window', 5000);
+  await s2.waitFor(`${attention1231} === null`, "fix 1231: the first window's acknowledge stopped the second's pulse", 5000);
+  for (let i = 0; i < 20; i += 1) {
+    counts1231 = [await count1231(s), await count1231(s2)];
+    if (counts1231[0] === String(before1231 - 1) && counts1231[1] === counts1231[0]) break;
+    await sleep(250);
+  }
+  expect(counts1231[0] === String(before1231 - 1) && counts1231[1] === counts1231[0], `fix 1231: both windows sent one less, ${before1231 - 1}, got ${JSON.stringify(counts1231)}`);
+  await post627(claudeWorking627.sessionId, { session_id: 'sim-627-w', hook_event_name: 'UserPromptSubmit', prompt: 'fix 1231 back to work' });
+  await s.waitFor(`${row1231}?.dataset.state === 'working'`, 'fix 1231: the session working again', 5000);
+  step("fix 1231: a done session pulsed in both windows, a reloaded window took the other's set, an acknowledge in the first window stopped the second's pulse, and both windows sent the same count");
   expect((await getTabs(s)).currentTabId === plus867, 'the second window still in front for emmer open');
 
   // (d) emmer open goes to the window in front, the second.
@@ -2146,6 +2190,56 @@ try {
   await s2.evalJs(`window.emerald.send({ type: 'pty.input', sessionId: ${JSON.stringify(bare627.sessionId)}, data: "Write-Output ('post' + '-867')" + String.fromCharCode(13) })`);
   await until867(async () => (await countIn867(s2, barePane867.id, 'post-867')) > 0, 'post-867 in the second window after the first let the session go', 5000);
   step('fix 866 and 867: a session on show in both windows is written once in each, and keeps writing to the second after the first lets it go');
+
+  // M9 fix 1229: with two windows open the taskbar is one signal for the
+  // app. The held badge lines after a change name one count, the largest
+  // over the windows' attention sets, whichever window reported last; this
+  // holds whether or not the two sets agree (fix 1231's business).
+  const taskbarHeld1229 = (prefix) => mainLog867().split(/\r?\n/).filter((l) => l.includes(prefix));
+  const buttons1229 = taskbarHeld1229('taskbar buttons held under a private EMERALD_HOME: ').at(-1) ?? '';
+  expect(buttons1229.endsWith(': 2 windows'), `the app's one taskbar holds two windows' buttons, got ${JSON.stringify(buttons1229)}`);
+  const workingRow1229 = JSON.stringify(`.sidebar-row[data-session-id=${JSON.stringify(claudeWorking627.sessionId)}]`);
+  await post627(claudeWorking627.sessionId, { session_id: 'sim-627-w', hook_event_name: 'UserPromptSubmit', prompt: 'fix 1229' });
+  for (const w of [s, s2]) await w.waitFor(`(() => { const r = document.querySelector(${workingRow1229}); return !!r && r.dataset.state === 'working' && !r.hasAttribute('data-attention'); })()`, "claudeWorking627's row working, wanting nothing", 5000);
+  await sleep(1000);
+  const mark1229 = taskbarHeld1229('taskbar held under a private EMERALD_HOME: ').length;
+  await post627(claudeWorking627.sessionId, { session_id: 'sim-627-w', hook_event_name: 'Stop', last_assistant_message: 'For fix 1229.' });
+  for (const w of [s, s2]) await w.waitFor(`document.querySelector(${workingRow1229})?.dataset.attention === 'done'`, "claudeWorking627's row done", 5000);
+  await sleep(1000);
+  const counts1229 = taskbarHeld1229('taskbar held under a private EMERALD_HOME: ').slice(mark1229).map((l) => /: (\d+) wanting, /.exec(l)?.[1] ?? 'cleared');
+  const most1229 = Math.max(await s.evalJs(`document.querySelectorAll('.sidebar-row[data-attention]').length`), await s2.evalJs(`document.querySelectorAll('.sidebar-row[data-attention]').length`));
+  expect(counts1229.length >= 1 && counts1229.every((c) => c === String(most1229)), `the held badge lines since the Stop name one count, the largest over the windows (${most1229}), got ${JSON.stringify(counts1229)}`);
+  await s.evalJs(`window.emerald.request('session.ack', { sessionId: ${JSON.stringify(claudeWorking627.sessionId)} })`);
+  for (const w of [s, s2]) await w.waitFor(`!document.querySelector(${workingRow1229})?.hasAttribute('data-attention')`, "claudeWorking627's row acknowledged", 5000);
+  step("fix 1229: with two windows open the taskbar is one signal for the app, its held lines naming one count, the largest over the windows, and both windows' buttons painted alike");
+
+  // M9 fix 1230: a plain row click on a session on a pane of the second
+  // window only raises that window (a harness window is left where it is,
+  // and main.log says so), which switches to the session's tab and focuses
+  // its pane; no chooser and no mirror in the first window. The second
+  // window goes to plus867's tab first, so the raise has a tab to switch.
+  await s2.evalJs(`document.querySelector(${JSON.stringify(tabSel867(plus867))}).click()`);
+  await until867(async () => (await currentIn867(s2)) === plus867, "the second window on plus867's tab", 5000);
+  const bareRow1230 = JSON.stringify(`.sidebar-row[data-session-id=${JSON.stringify(bare627.sessionId)}]`);
+  await s.waitFor(`document.querySelector(${bareRow1230})?.dataset.place === 'away'`, "bare627's row in the first window reads away", 5000);
+  const bareWords1230 = await s.evalJs(`document.querySelector(${bareRow1230}).querySelector('.sidebar-row-shown')?.textContent ?? null`);
+  expect(bareWords1230 === 'in another window', `bare627's row in the first window reads in another window, got ${JSON.stringify(bareWords1230)}`);
+  const mark1230 = mainLog867().length;
+  await s.evalJs(`document.querySelector(${bareRow1230}).click()`);
+  const raised1230 = `show in window ${second867}: left where it is under EMERALD_WINDOW=background, for session ${bare627.sessionId}`;
+  await until867(() => mainLog867().slice(mark1230).includes(raised1230), `main.log's line ${raised1230}`, 5000);
+  await until867(async () => (await currentIn867(s2)) === bare627.tabId, "the second window switched to bare627's tab", 5000);
+  const L1230 = await getTabs(s);
+  const secondWin1230 = L1230.windows.find((w) => w.id === second867);
+  const bareTab1230 = L1230.tabs.find((t) => t.id === bare627.tabId);
+  expect(secondWin1230?.currentTabId === bare627.tabId && bareTab1230?.focusedPaneId === barePane867.id, `the second window on bare627's tab with its pane focused, got ${JSON.stringify({ secondWin1230, focused: bareTab1230?.focusedPaneId })}`);
+  await sleep(500);
+  expect(await s.evalJs(`!document.querySelector('.show-chooser')`), 'no chooser in the first window');
+  const firstWin1230 = L1230.windows.find((w) => w.id === 'first');
+  const mirrored1230 = L1230.tabs.filter((t) => firstWin1230.tabIds.includes(t.id)).some((t) => JSON.stringify(t.root).includes(JSON.stringify(bare627.sessionId)));
+  const idleRoot1230 = L1230.tabs.find((t) => t.id === claudeIdle627.tabId)?.root;
+  expect(!mirrored1230 && idleRoot1230?.sessionId === claudeIdle627.sessionId, `no mirror of bare627 in the first window, claudeIdle627's tab still on its own session, got ${JSON.stringify({ mirrored1230, idleRoot1230 })}`);
+  step('fix 1230: a row click on a session shown in another window raises that window, its main.log line saying the harness window was left where it is, and that window switches to the tab and focuses the pane, with no chooser and no mirror here');
 
   // (f) Closing the second window closes its tabs and keeps their sessions.
   const firstTabs867 = (await stripIds867(s)).length;

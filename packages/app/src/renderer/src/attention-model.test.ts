@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ATTENTION_STATES, RECENT_INPUT_MS, acknowledge, answeringSession, attentionState, canMarkUnread, chiming, emptyAttention, hushAll, isAttentionSound, isRecentInput, markUnread, nextSound, observe, setHushed, taskbarCounts, waitOverlay, waitingOrder } from './attention-model.ts';
+import { ATTENTION_STATES, RECENT_INPUT_MS, acknowledge, adoptAttention, answeringSession, attentionCount, attentionState, canMarkUnread, chiming, emptyAttention, hushAll, isAttentionSound, isRecentInput, markUnread, nextSound, observe, parseSharedAttention, setHushed, shareAttention, taskbarCounts, waitOverlay, waitingOrder } from './attention-model.ts';
 import type { AttentionModel } from './attention-model.ts';
 import type { SessionState } from '@emerald/shared';
 
@@ -299,4 +299,166 @@ test('taskbarCounts reads working by the attention word and live as not exited (
   ];
   assert.deepEqual(taskbarCounts(sessions), { working: 1, live: 6 });
   assert.deepEqual(taskbarCounts([]), { working: 0, live: 0 });
+});
+
+// M9 fix 1231: one attention set for the app. Each window observes the same
+// pushes; the person's word travels as shareAttention's write, tied to each
+// session's turn by (state, stateSince).
+type Turned = { id: string; state: SessionState; stateSince: number };
+const turns = (pairs: Record<string, [SessionState, number]>): Turned[] => Object.entries(pairs).map(([id, [state, stateSince]]) => ({ id, state, stateSince }));
+const byId = (list: Turned[]) => new Map(list.map((s) => [s.id, s]));
+
+test('fix 1231: an acknowledge in one window, adopted at equal turns, stops the other window pulse', () => {
+  const before = turns({ a: ['working', 100], b: ['working', 100] });
+  const after = turns({ a: ['done', 200], b: ['needs-input', 210] });
+  let A = observe(emptyAttention(), before).model;
+  let B = observe(emptyAttention(), before).model;
+  A = observe(A, after).model;
+  B = observe(B, after).model;
+  assert.deepEqual(ids(A), ['a', 'b']);
+  assert.deepEqual(ids(B), ['a', 'b']);
+  A = acknowledge(A, 'a');
+  B = adoptAttention(B, shareAttention(A, after), byId(after));
+  assert.deepEqual(ids(B), ids(A));
+  assert.deepEqual([...B.hushed].sort(), [...A.hushed].sort());
+  assert.deepEqual([...B.hushed], ['b']);
+});
+
+test('fix 1231: the settle race, storage first: the word waits in ahead and the push applies it', () => {
+  const before = turns({ q: ['working', 100] });
+  const asked = turns({ q: ['needs-input', 300] });
+  let A = observe(emptyAttention(), before).model;
+  let B = observe(emptyAttention(), before).model;
+  const settledA = observe(A, asked, 'q');
+  A = settledA.model;
+  assert.deepEqual(settledA.settled, ['q']);
+  B = adoptAttention(B, shareAttention(A, asked), byId(before));
+  assert.equal(B.ahead.get('q')?.since, 300);
+  const o = observe(B, asked);
+  assert.deepEqual(o.arrived, []);
+  assert.deepEqual(o.settled, []);
+  assert.deepEqual(ids(o.model), []);
+  assert.equal(o.model.ahead.size, 0);
+});
+
+test('fix 1231: the settle race, push first: the adopt at equal turns clears the pulse', () => {
+  const before = turns({ q: ['working', 100] });
+  const asked = turns({ q: ['needs-input', 300] });
+  let A = observe(emptyAttention(), before).model;
+  const B = observe(emptyAttention(), before).model;
+  A = observe(A, asked, 'q').model;
+  const o = observe(B, asked);
+  assert.deepEqual(o.arrived, ['q']);
+  const B2 = adoptAttention(o.model, shareAttention(A, asked), byId(asked));
+  assert.deepEqual(ids(B2), []);
+  assert.equal(B2.ahead.size, 0);
+});
+
+test('fix 1231: a new window starts empty and takes the other windows set from an answer', () => {
+  const before = turns({ a: ['working', 100], b: ['working', 100], c: ['idle', 50] });
+  const after = turns({ a: ['done', 200], b: ['errored', 220], c: ['idle', 50] });
+  let A = observe(observe(emptyAttention(), before).model, after).model;
+  A = setHushed(A, 'b', true);
+  let B = observe(emptyAttention(), after).model;
+  assert.deepEqual(ids(B), []);
+  B = adoptAttention(B, shareAttention(A, after, 'ask-1'), byId(after));
+  assert.deepEqual(ids(B), ['a', 'b']);
+  assert.deepEqual([...B.hushed], ['b']);
+  // An adopt that changes nothing is the very same model.
+  assert.equal(adoptAttention(B, shareAttention(A, after), byId(after)), B);
+});
+
+test('fix 1231: a stale word is dropped, and an ahead word the observe has passed is deleted unapplied', () => {
+  const old = turns({ s: ['done', 200] });
+  const now = turns({ s: ['needs-input', 400] });
+  let A = observe(observe(emptyAttention(), turns({ s: ['working', 100] })).model, old).model;
+  A = acknowledge(A, 's');
+  let B = observe(observe(emptyAttention(), turns({ s: ['working', 100] })).model, old).model;
+  B = observe(B, now).model;
+  assert.deepEqual(ids(B), ['s']);
+  assert.equal(adoptAttention(B, shareAttention(A, old), byId(now)), B);
+  const working = turns({ s: ['working', 100] });
+  const C0 = observe(emptyAttention(), working).model;
+  const C1 = adoptAttention(C0, { v: 1, answers: null, entries: [{ id: 's', state: 'done', since: 200, wanting: false, hushed: false, mutedUnseen: false }] }, byId(working));
+  assert.equal(C1.ahead.size, 1);
+  const o = observe(C1, now);
+  assert.equal(o.model.ahead.size, 0);
+  assert.deepEqual(o.arrived, ['s']);
+});
+
+test('fix 1231: parseSharedAttention refuses a bad write whole', () => {
+  assert.equal(parseSharedAttention(null), null);
+  assert.equal(parseSharedAttention('not json'), null);
+  assert.equal(parseSharedAttention(JSON.stringify({ v: 2, answers: null, entries: [] })), null);
+  assert.equal(parseSharedAttention(JSON.stringify({ v: 1, answers: null, entries: [{ id: 'a', state: 'done', since: '200', wanting: true, hushed: false }] })), null);
+});
+
+test('fix 1231: shareAttention round-trips through parseSharedAttention', () => {
+  const before = turns({ a: ['working', 100], b: ['working', 100] });
+  const after = turns({ a: ['done', 200], b: ['needs-input', 210] });
+  const A = setHushed(observe(observe(emptyAttention(), before).model, after).model, 'b', true);
+  const shared = shareAttention(A, after, 'x');
+  assert.deepEqual(parseSharedAttention(JSON.stringify(shared)), shared);
+  assert.equal(shared.entries.length, 2);
+});
+
+// M9 fix 1232: a session muted on its record counts on the taskbar button
+// and is drawn nowhere: no pulse, chime, toast or flash.
+type Muted = { id: string; state: SessionState; stateSince: number; muted?: boolean };
+const mute = (pairs: Record<string, [SessionState, number, boolean?]>): Muted[] => Object.entries(pairs).map(([id, [state, stateSince, muted]]) => ({ id, state, stateSince, ...(muted === undefined ? {} : { muted }) }));
+
+test('fix 1232: a muted arrival is not arrived and not wanting, and it counts', () => {
+  let m = observe(emptyAttention(), mute({ a: ['working', 100, true], b: ['working', 100, true] })).model;
+  const o = observe(m, mute({ a: ['done', 200, true], b: ['needs-input', 210, true] }));
+  assert.deepEqual(o.arrived, []);
+  assert.deepEqual(ids(o.model), []);
+  assert.deepEqual([...o.model.mutedUnseen].sort(), ['a', 'b']);
+  assert.equal(attentionCount(o.model), 2);
+  assert.equal(chiming(o.model), false);
+  m = o.model;
+  // Acknowledge drops it from the count.
+  m = acknowledge(m, 'a');
+  assert.deepEqual([...m.mutedUnseen], ['b']);
+  assert.equal(attentionCount(m), 1);
+});
+
+test('fix 1232: muting a pulsing session moves it at the next observe; unmuting pulses it hushed with no arrival', () => {
+  let m = observe(emptyAttention(), mute({ a: ['working', 100] })).model;
+  m = observe(m, mute({ a: ['done', 200] })).model;
+  assert.deepEqual(ids(m), ['a']);
+  let o = observe(m, mute({ a: ['done', 200, true] }));
+  assert.deepEqual(ids(o.model), []);
+  assert.deepEqual([...o.model.mutedUnseen], ['a']);
+  assert.equal(attentionCount(o.model), 1);
+  o = observe(o.model, mute({ a: ['done', 200, false] }));
+  assert.deepEqual(o.arrived, []);
+  assert.deepEqual(ids(o.model), ['a']);
+  assert.deepEqual([...o.model.hushed], ['a']);
+  assert.equal(o.model.mutedUnseen.size, 0);
+  // Its next arrival chimes as any.
+  o = observe(observe(o.model, mute({ a: ['working', 300] })).model, mute({ a: ['done', 400] }));
+  assert.deepEqual(o.arrived, ['a']);
+  assert.equal(o.model.hushed.size, 0);
+});
+
+test('fix 1232: leaving the attention states or the list drops a muted session from the count', () => {
+  let m = observe(emptyAttention(), mute({ a: ['working', 100, true], b: ['working', 100, true] })).model;
+  m = observe(m, mute({ a: ['done', 200, true], b: ['errored', 200, true] })).model;
+  assert.equal(attentionCount(m), 2);
+  m = observe(m, mute({ a: ['working', 300, true] })).model;
+  assert.equal(attentionCount(m), 0);
+});
+
+test('fix 1232: the shared form carries mutedUnseen across an adopt', () => {
+  const before = mute({ a: ['working', 100, true] });
+  const after = mute({ a: ['needs-input', 200, true] });
+  const A = observe(observe(emptyAttention(), before).model, after).model;
+  let B = observe(emptyAttention(), after).model;
+  assert.equal(attentionCount(B), 0);
+  B = adoptAttention(B, shareAttention(A, after), new Map(after.map((s) => [s.id, s])));
+  assert.deepEqual([...B.mutedUnseen], ['a']);
+  assert.equal(attentionCount(B), 1);
+  const A2 = acknowledge(A, 'a');
+  B = adoptAttention(B, shareAttention(A2, after), new Map(after.map((s) => [s.id, s])));
+  assert.equal(attentionCount(B), 0);
 });

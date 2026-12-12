@@ -255,6 +255,125 @@ export function createTaskbarPolicy(
   };
 }
 
+// One request for the app (M9 fix 1229). Each window reports its own
+// attention counts, which differ while the attention set is per window, and
+// two windows each running a policy of their own painted two numbers on one
+// combined taskbar button, the last painter winning every 900 ms: the
+// badge danced. So every window's last request is kept here, keyed on its
+// webContents id, and one policy is fed the largest of each count over the
+// windows (the dock's rule since fix 1024, which never under-counts). A lower
+// count from another window leaves the largest where it was, so the policy
+// sees no change and paints nothing. The flash is the incoming request's
+// own and is never stored, so a later report from another window does not
+// flash again.
+export function createAppSignal(policy: { set(req: AttentionRequest): void }): {
+  set(key: number, req: AttentionRequest): void;
+  drop(key: number): void;
+} {
+  const last = new Map<number, { wanting: number; working: number; live: number }>();
+  const send = (flash: boolean) => {
+    let wanting = 0;
+    let working = 0;
+    let live = 0;
+    for (const r of last.values()) {
+      if (r.wanting > wanting) wanting = r.wanting;
+      if (r.working > working) working = r.working;
+      if (r.live > live) live = r.live;
+    }
+    policy.set({ wanting, flash, working, live });
+  };
+  return {
+    set(key, req) {
+      // The policy's own test, so its "ignored" reads the same through here.
+      if (typeof req.wanting !== 'number' || !Number.isFinite(req.wanting) || req.wanting < 0) return;
+      last.set(key, { wanting: Math.floor(req.wanting), working: countOf(req.working), live: countOf(req.live) });
+      send(req.flash === true);
+    },
+    drop(key) {
+      if (!last.delete(key)) return;
+      send(false);
+    },
+  };
+}
+
+// Every window's taskbar button painted alike (M9 fix 1229). The app's one
+// policy paints through `window`, which hands each call to every member in
+// the order added, so a combined button reads one number and two uncombined
+// buttons read the same one. The flash goes to the front window alone: it
+// goes with the chime, which is the front window's, and Windows stops a
+// flash only when that window comes to the foreground, so flashing a window
+// the person is already in would leave the button orange while they use the
+// app. The last bar, tooltip and corner (badge or glint) are kept and
+// replayed to a window opened later, so it shows the app's state at once.
+// Under a private home the policy paints nothing and this says how many
+// buttons it holds; the prefix is not the badge line's, so no read of that
+// line matches it.
+export function createTaskbarFanOut(opts: { held: boolean; windows: boolean; log: TaskbarLog; front: () => number | null }): {
+  window: TaskbarWindow;
+  add(key: number, win: TaskbarWindow): void;
+  remove(key: number): void;
+  size(): number;
+} {
+  const members = new Map<number, TaskbarWindow>();
+  let lastProgress: { fraction: number | null } | null = null;
+  let lastTooltip: string | null = null;
+  let lastCorner: { kind: 'overlay'; count: number | null; bright: boolean } | { kind: 'glint'; frame: Buffer | null; description: string } | null = null;
+  const heldLine = () => {
+    if (!(opts.held && opts.windows)) return;
+    const n = members.size;
+    opts.log(`taskbar buttons held under a private EMERALD_HOME: ${n} ${n === 1 ? 'window' : 'windows'}`);
+  };
+  const each = (fn: (w: TaskbarWindow) => void) => {
+    for (const w of members.values()) fn(w);
+  };
+  const window: TaskbarWindow = {
+    flashFrame(on) {
+      if (!on) {
+        each((w) => w.flashFrame(false));
+        return;
+      }
+      const key = opts.front();
+      const target = key === null ? undefined : members.get(key);
+      if (target !== undefined) target.flashFrame(true);
+      else each((w) => w.flashFrame(true));
+    },
+    setOverlay(count, bright) {
+      lastCorner = { kind: 'overlay', count, bright };
+      each((w) => w.setOverlay(count, bright));
+    },
+    setProgress(fraction) {
+      lastProgress = { fraction };
+      each((w) => w.setProgress(fraction));
+    },
+    setTooltip(text) {
+      lastTooltip = text;
+      each((w) => w.setTooltip(text));
+    },
+    setGlint(frame, description) {
+      lastCorner = { kind: 'glint', frame, description };
+      each((w) => w.setGlint(frame, description));
+    },
+  };
+  return {
+    window,
+    add(key, win) {
+      members.set(key, win);
+      if (lastProgress !== null) win.setProgress(lastProgress.fraction);
+      if (lastTooltip !== null) win.setTooltip(lastTooltip);
+      if (lastCorner !== null) {
+        if (lastCorner.kind === 'overlay') win.setOverlay(lastCorner.count, lastCorner.bright);
+        else win.setGlint(lastCorner.frame, lastCorner.description);
+      }
+      heldLine();
+    },
+    remove(key) {
+      if (!members.delete(key)) return;
+      heldLine();
+    },
+    size: () => members.size,
+  };
+}
+
 const SIZE = 16;
 export type BadgeColour = { r: number; g: number; b: number };
 // Classic's needs-you amber, the badge's disc by default.

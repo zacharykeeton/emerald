@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { BROWSER_ELEMENT_REF, BROWSER_FILTER_CHARS, BROWSER_FILTER_REF, BROWSER_PROFILE, BROWSER_TIMEOUT_MS, browserUrl, closePane, dragOffset, pagePoint, currentTab, findPane, focusPane, paneShowingIn, replaceTab, setPaneView, splitPane, VIEWPORT_MAX, VIEWPORT_MIN, viewportFits, viewportOf, withViewport } from '@emerald/shared';
+import { BROWSER_ELEMENT_REF, BROWSER_FILTER_CHARS, BROWSER_FILTER_REF, BROWSER_PROFILE, BROWSER_ASK_WAIT_S, BROWSER_TIMEOUT_MAX_MS, BROWSER_TIMEOUT_MS, askWaitOf, browserUrl, closePane, dragOffset, pagePoint, currentTab, findPane, focusPane, paneShowingIn, replaceTab, setPaneView, splitPane, VIEWPORT_MAX, VIEWPORT_MIN, viewportFits, viewportOf, withViewport } from '@emerald/shared';
 import type { BrowserAnswer, BrowserFilter, BrowserPaneView, BrowserVerb } from '@emerald/shared';
 import { integerOption, parse, positionals, readText } from '../args.ts';
 import { browserTarget } from '../browser-target.ts';
@@ -28,6 +28,8 @@ const options = {
   name: { type: 'string' },
   within: { type: 'string' },
   selector: { type: 'string' },
+  wait: { type: 'string' },
+  'no-ask': { type: 'boolean', default: false },
 } as const;
 
 // The first daemon that relays browser.run (M9 fix 672).
@@ -44,6 +46,11 @@ const BROWSER_CLOSE_LEVEL = 76;
 const BROWSER_UPLOAD_SELECTOR_LEVEL = 76;
 // The first daemon that keeps a browser view's viewport (M9 fix 1206).
 const BROWSER_VIEWPORT_LEVEL = 86;
+// The first daemon and window that answer ask (M9 fix 1235).
+const BROWSER_ASK_LEVEL = 87;
+// M9 fix 1236: the verbs that drive the page, each of which asks the person
+// by itself on a paused page; events, resume and ask itself do not.
+const DRIVING: readonly BrowserVerb[] = ['snapshot', 'click', 'hover', 'drag', 'fill', 'key', 'eval', 'screenshot', 'wait', 'navigate', 'upload'];
 
 const USAGE = [
   'emmer browser <verb> [<args>] [--pane <id>] [--json]',
@@ -63,8 +70,10 @@ const USAGE = [
   '  upload <ref>|--selector <css> <path>  a file set on a file input; --selector names the input by CSS, for a hidden one the snapshot does not list',
   '  events                        what happened since the last read: a window the page tried to open, a download, a console error',
   "  resume                        drive the pane again after the person's click or key paused it",
+  '  ask [--wait <s>]              the person asked on the pane for a page their click or key paused; Yes, or no answer in the wait, hands it back',
   "the target is the one browser pane on the layout tab holding this session's pane (else the tab in front); --pane <id> names one when there are several",
-  "a click or a key of the person's in a driven page pauses every command but events and resume (exit 77)",
+  "a click or a key of the person's in a driven page pauses it; the next verb but events and resume asks the person on the pane, and Yes or no answer in the wait (15 s by default, set on the app menu) hands it back; exit 77 is their No",
+  '--no-ask stops at a paused page with exit 77 at once; --wait <s> sets the wait for this call, 1 to 60 seconds',
   'a newline, a % or a double quote in <text> or <js> does not survive emmer.cmd or Windows PowerShell 5.1 on the command line; --stdin or --file <path> reads it verbatim',
 ].join('\n');
 
@@ -86,6 +95,7 @@ const ARGS: Record<BrowserVerb | 'open' | 'close' | 'viewport', string[]> = {
   upload: ['ref', 'path'],
   events: [],
   resume: [],
+  ask: [],
 };
 
 function badUrl(url: string): CliError {
@@ -141,6 +151,21 @@ export async function runBrowser(argv: string[]): Promise<number> {
     if (s < 1 || s > 120) throw usageError('--timeout takes 1 to 120 seconds');
     timeoutMs = s * 1000;
   }
+  // M9 fix 1235: the ask's wait for this call, 1 to 60 seconds; fix 1236
+  // takes it on every driving verb too, and --no-ask stops at a paused page.
+  const driving = (DRIVING as readonly string[]).includes(verb);
+  let waitS: number | null = null;
+  if (v.wait !== undefined) {
+    waitS = askWaitOf(v.wait);
+    if (waitS === null) throw usageError('--wait takes 1 to 60 seconds');
+    if (verb !== 'ask' && !driving) throw usageError('--wait is for ask and the verbs that drive the page');
+  }
+  if (v['no-ask'] && !driving) throw usageError('--no-ask is for snapshot, click, hover, drag, fill, key, eval, screenshot, wait, navigate and upload');
+  if (v['no-ask'] && v.wait !== undefined) throw usageError('--no-ask and --wait together');
+  // The ask's own budget outlasts the window's ceiling on it, whatever the wait.
+  if (verb === 'ask') timeoutMs = BROWSER_TIMEOUT_MAX_MS;
+  const askArgs = waitS === null ? [] : [String(waitS)];
+  if (verb === 'ask') args.push(...askArgs);
   if (verb === 'navigate' || verb === 'open') {
     const url = browserUrl(args[0]!);
     if (url === null) throw badUrl(args[0]!);
@@ -182,8 +207,8 @@ export async function runBrowser(argv: string[]): Promise<number> {
   const filtered = v.name !== undefined || v.within !== undefined;
   const fromPoint = (verb === 'drag' || verb === 'click' || verb === 'hover') && pagePoint(args[0]!) !== null;
   const closing = verb === 'close';
-  const needs = verb === 'viewport' ? BROWSER_VIEWPORT_LEVEL : closing ? BROWSER_CLOSE_LEVEL : selector !== undefined ? BROWSER_UPLOAD_SELECTOR_LEVEL : fromPoint ? (verb === 'drag' ? BROWSER_POINT_LEVEL : BROWSER_CLICK_POINT_LEVEL) : verb === 'drag' || filtered ? BROWSER_DRAG_LEVEL : BROWSER_LEVEL;
-  const what = verb === 'viewport' ? 'emmer browser viewport' : closing ? 'emmer browser close' : selector !== undefined ? 'emmer browser upload --selector' : fromPoint ? `emmer browser ${verb} from a point` : verb === 'drag' ? 'emmer browser drag' : filtered ? 'emmer browser snapshot --name and --within' : 'emmer browser';
+  const needs = verb === 'ask' ? BROWSER_ASK_LEVEL : verb === 'viewport' ? BROWSER_VIEWPORT_LEVEL : closing ? BROWSER_CLOSE_LEVEL : selector !== undefined ? BROWSER_UPLOAD_SELECTOR_LEVEL : fromPoint ? (verb === 'drag' ? BROWSER_POINT_LEVEL : BROWSER_CLICK_POINT_LEVEL) : verb === 'drag' || filtered ? BROWSER_DRAG_LEVEL : BROWSER_LEVEL;
+  const what = verb === 'ask' ? 'emmer browser ask' : verb === 'viewport' ? 'emmer browser viewport' : closing ? 'emmer browser close' : selector !== undefined ? 'emmer browser upload --selector' : fromPoint ? `emmer browser ${verb} from a point` : verb === 'drag' ? 'emmer browser drag' : filtered ? 'emmer browser snapshot --name and --within' : 'emmer browser';
   const own = process.env['EMERALD_SESSION_ID'];
   // M9 fix 969: close puts away only a pane this session opened, so a
   // caller outside emerald has none.
@@ -238,15 +263,39 @@ export async function runBrowser(argv: string[]): Promise<number> {
       const { sessions } = await client.request('session.list', {});
       by = sessions.find((s) => s.id === own)?.name ?? 'emmer';
     }
-    const res = await client.request('browser.run', { paneId: pane.id, verb: verb as BrowserVerb, args, by, timeoutMs, ...(filtered ? { filter } : {}) });
-    if (res.apps === 0) throw new CliError(NO_WINDOW, EXIT.noWindow);
-    if (res.drivers === 0) throw new CliError(`the window is older than ${what} (it needs level ${needs}); quit Emerald and open it again`);
-    // M9 fix 1184: every window the run went to closed before any answered.
-    if (res.closed === true) throw new CliError('sent to the window; the window closed before it answered', EXIT.noAnswer);
-    if (res.answered === false || res.answer === undefined) {
-      throw new CliError(`sent to the window; it did not answer within ${Math.round((timeoutMs + 5000) / 1000)} s`, EXIT.noAnswer);
+    // One browser.run; 'older' is a window that does not drive this verb.
+    const sendRun = async (runVerb: BrowserVerb, runArgs: string[], budget: number, withFilter: boolean): Promise<BrowserAnswer | 'older'> => {
+      const res = await client.request('browser.run', { paneId: pane.id, verb: runVerb, args: runArgs, by, timeoutMs: budget, ...(withFilter ? { filter } : {}) });
+      if (res.apps === 0) throw new CliError(NO_WINDOW, EXIT.noWindow);
+      if (res.drivers === 0) return 'older';
+      // M9 fix 1184: every window the run went to closed before any answered.
+      if (res.closed === true) throw new CliError('sent to the window; the window closed before it answered', EXIT.noAnswer);
+      if (res.answered === false || res.answer === undefined) {
+        throw new CliError(`sent to the window; it did not answer within ${Math.round((budget + 5000) / 1000)} s`, EXIT.noAnswer);
+      }
+      return res.answer;
+    };
+    const older = () => new CliError(`the window is older than ${what} (it needs level ${needs}); quit Emerald and open it again`);
+    const first = await sendRun(verb as BrowserVerb, args, timeoutMs, filtered);
+    if (first === 'older') throw older();
+    let answer: BrowserAnswer = first;
+    // M9 fix 1236: a driving verb on a page the person paused asks them on
+    // the pane, once per call, and runs again on their Yes or their silence.
+    // A daemon older than the ask is never sent one; a window older than it
+    // keeps the paused answer.
+    if (!answer.ok && answer.reason === 'paused' && driving && !v['no-ask'] && level >= BROWSER_ASK_LEVEL) {
+      const fromWindow = (answer.data as { wait?: unknown } | undefined)?.wait;
+      const n = waitS ?? (typeof fromWindow === 'number' && Number.isInteger(fromWindow) ? fromWindow : BROWSER_ASK_WAIT_S);
+      process.stderr.write(`emmer: asked the person on pane ${shortId(pane.id)}; Yes, or no answer in ${n} s, hands it back\n`);
+      const asked = await sendRun('ask', askArgs, BROWSER_TIMEOUT_MAX_MS, false);
+      if (asked !== 'older') {
+        if (asked.ok) {
+          const again = await sendRun(verb as BrowserVerb, args, timeoutMs, filtered);
+          if (again === 'older') throw older();
+          answer = again;
+        } else answer = asked;
+      }
     }
-    const answer: BrowserAnswer = res.answer;
     const code = answer.ok ? EXIT.ok : answerCode(answer);
     if (v.json) {
       printJson({ pane: pane.id, tab: tab.name, verb, ...answer });

@@ -1,12 +1,14 @@
 // M9 fix 1222: the model and effort picks both faces send, moved out of
 // ChatView.tsx: the learned names (fix 1150), `/model <alias>` and
-// `/effort <level>` typed into the session through sendPrompt. Each face
-// closes its own menu before it calls a pick and hands in its own read of
-// Claude Code's input (`inputFirst`) and its own way of showing a refusal.
+// `/effort <level>` typed into the session through sendPick (fix 1237,
+// which refuses while a switch dialog is up and holds the chain until the
+// pick's own dialog is drawn). Each face closes its own menu before it
+// calls a pick and hands in its own read of Claude Code's input
+// (`inputFirst`) and its own way of showing a refusal.
 import { useEffect, useRef, useState } from 'react';
 import { markKind } from '@emerald/shared';
 import type { SessionInfo } from '@emerald/shared';
-import { sendPrompt } from './actions.ts';
+import { sendPick } from './actions.ts';
 import { LEARNED_ALIASES, MODEL_LEARN_MS, carryRead, modelToLearn, noticeOf, noticeRefusal, pickRoute } from './chat-model.ts';
 import { loadModelNames, rememberModelName } from './model-names.ts';
 import { TITLE_PICK_BLOCKED } from './model-pick-model.ts';
@@ -89,7 +91,7 @@ export function useModelPick(
     const sid = session.id;
     void optsRef.current.inputFirst().then((ok) => {
       if (ok)
-        void sendPrompt(sid, `/model ${alias}`).then((outcome) => {
+        void sendPick(sid, `/model ${alias}`).then((outcome) => {
           if (outcome.kind === 'refused') {
             optsRef.current.refuse(outcome.reason);
             return;
@@ -108,7 +110,7 @@ export function useModelPick(
     const sid = session.id;
     void optsRef.current.inputFirst().then((ok) => {
       if (ok)
-        void sendPrompt(sid, `/effort ${level}`).then((outcome) => {
+        void sendPick(sid, `/effort ${level}`).then((outcome) => {
           if (outcome.kind === 'refused') optsRef.current.refuse(outcome.reason);
           else optsRef.current.onEffortSent?.(level, live);
         });

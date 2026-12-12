@@ -25,37 +25,112 @@ function optionText(row: string): string {
   return unframed(row).replace(/^❯\s*/, '');
 }
 
+const squash = (text: string): string => text.replace(/\s+/g, '');
+
+// A line of the dialog as drawn: its first and last row, and its rows'
+// texts joined by single spaces.
+interface Run {
+  start: number;
+  end: number;
+  text: string;
+}
+
+// M9 fix 1239: one line of a dialog read across the rows a narrow pane wrapped it onto.
+// From row `at` (its text from `first`, which takes off the pointer or the
+// digit; every row under it through `unframed`) rows below `stop` are added
+// one at a time while their words, whitespace dropped, are still a start of
+// `want` (once as long, start with it). Ink wraps with wrap-ansi's
+// `trim: false`, so a space falling just past a full row is drawn on a row
+// of its own, which reads blank: one blank row is stepped over inside a
+// line (Claude Code 2.1.346 at 8 columns drew
+// `Yes, I trust this folder` as `Yes,`, `I t`, `rust`, a blank, `this`,
+// `fol`, `der`). `whole` returns the run the moment its words equal `want`'s;
+// `start` returns it when it stops (a blank row, `stop` or the screen's end)
+// with its words starting with `want`'s.
+function wrappedRun(rows: readonly string[], at: number, want: string, mode: 'whole' | 'start', first: (row: string) => string = unframed, stop = rows.length): Run | null {
+  const goal = squash(want);
+  const parts: string[] = [];
+  let got = '';
+  let end = at;
+  const last = Math.min(rows.length, stop);
+  for (let i = at; i < last; i++) {
+    const text = i === at ? first(rows[i]!) : unframed(rows[i]!);
+    if (text === '') {
+      // A blank row ends the run, unless it is one lone wrapped space
+      // followed by a row that goes on with it: in a line still short of
+      // `want`, or, past it, in a run `stop` bounds (a Yes drawn above its
+      // No, whose model name can wrap too).
+      const inside = got.length < goal.length || (mode === 'start' && stop < rows.length);
+      if (i === at || !inside || i + 1 >= last || unframed(rows[i + 1]!) === '') break;
+      continue;
+    }
+    parts.push(text);
+    got += squash(text);
+    end = i;
+    if (got.length < goal.length ? !goal.startsWith(got) : !got.startsWith(goal)) return null;
+    if (mode === 'whole' && got === goal) return { start: at, end, text: parts.join(' ') };
+    if (mode === 'whole' && got.length > goal.length) return null;
+  }
+  if (mode === 'start' && parts.length > 0 && got.startsWith(goal)) return { start: at, end, text: parts.join(' ') };
+  return null;
+}
+
+// The other option facing `other`, its nearer edge at most three rows from
+// `other`'s (the tolerance the one-row read had): first above, its run
+// kept from running into `other` by `stop`, then below.
+function besideRun(rows: readonly string[], other: Run, find: (at: number, stop: number) => Run | null): Run | null {
+  for (let at = other.start - 1; at >= 0; at--) {
+    const run = find(at, other.start);
+    if (run !== null && other.start - run.end <= 3) return run;
+  }
+  for (let at = other.end + 1; at <= Math.min(rows.length - 1, other.end + 3); at++) {
+    const run = find(at, rows.length);
+    if (run !== null) return run;
+  }
+  return null;
+}
+
+const HEADING = 'Accessing workspace:';
+
 export function trustDialog(rows: readonly string[]): TrustDialog | null {
-  let yes = -1;
-  for (let i = rows.length - 1; i >= 0; i--) {
-    if (optionText(rows[i]!) === YES) {
-      yes = i;
-      break;
+  let yes: Run | null = null;
+  for (let i = rows.length - 1; i >= 0 && yes === null; i--) yes = wrappedRun(rows, i, YES, 'whole', optionText);
+  if (yes === null) return null;
+  const y = yes;
+  let noLabel = NO[0]!;
+  const no = besideRun(rows, y, (at, stop) => {
+    for (const label of NO) {
+      const run = wrappedRun(rows, at, label, 'whole', optionText, stop);
+      if (run !== null) {
+        noLabel = label;
+        return run;
+      }
     }
-  }
-  if (yes < 0) return null;
-  let no = -1;
-  for (let i = Math.max(0, yes - 3); i <= Math.min(rows.length - 1, yes + 3); i++) {
-    if (i !== yes && NO.includes(optionText(rows[i]!))) {
-      no = i;
-      break;
-    }
-  }
-  if (no < 0) return null;
-  const order = no < yes ? [no, yes] : [yes, no];
-  const options = order.map((i) => {
-    const label = optionText(rows[i]!);
-    return { label, pick: (i === yes ? 'yes' : 'no') as 'yes' | 'no', pointer: unframed(rows[i]!).startsWith('❯') };
+    return null;
   });
-  const first = order[0]!;
+  if (no === null) return null;
+  // The labels are the constants, never the joined rows, since a word the
+  // TUI broke inside reads with a space in it; the pointer sits on an
+  // option's first row.
+  const order = no.start < y.start ? [no, y] : [y, no];
+  const options = order.map((run) => ({ label: run === y ? YES : noLabel, pick: (run === y ? 'yes' : 'no') as 'yes' | 'no', pointer: unframed(rows[run.start]!).startsWith('❯') }));
+  const first = order[0]!.start;
   let start = -1;
+  // The heading's last row: the path is read from under it.
+  let heading = -1;
   for (let i = first - 1; i >= 0; i--) {
     if (rows[i]!.includes('Accessing workspace')) {
       start = i;
+      heading = i;
+      break;
+    }
+    const run = wrappedRun(rows, i, HEADING, 'whole');
+    if (run !== null) {
+      start = i;
+      heading = run.end;
       break;
     }
   }
-  const heading = start;
   if (start < 0) {
     // No heading: the rows above the options up to the frame's top or a
     // rule, whichever comes first.
@@ -73,6 +148,12 @@ export function trustDialog(rows: readonly string[]): TrustDialog | null {
   let path: 'before' | 'in' | 'past' = heading < 0 ? 'past' : 'before';
   let pathDropped = false;
   for (let i = start; i < first; i++) {
+    // A heading wrapped onto several rows is one line, so the cards read it
+    // whole, a word broken inside included (M9 fix 1239).
+    if (heading > start && i <= heading) {
+      if (i === start) lines.push(HEADING);
+      continue;
+    }
     const text = unframed(rows[i]!);
     if (i > heading && path !== 'past') {
       if (text !== '') {
@@ -133,42 +214,40 @@ function switchOption(row: string): { text: string; key: string | null; pointer:
 }
 
 export function switchDialog(rows: readonly string[]): SwitchDialog | null {
-  let no = -1;
-  for (let i = rows.length - 1; i >= 0; i--) {
-    if (switchOption(rows[i]!).text === SWITCH_NO) {
-      no = i;
-      break;
-    }
-  }
-  if (no < 0) return null;
-  let yes = -1;
-  for (let i = Math.max(0, no - 3); i <= Math.min(rows.length - 1, no + 3); i++) {
-    if (i !== no && switchOption(rows[i]!).text.startsWith(SWITCH_YES)) {
-      yes = i;
-      break;
-    }
-  }
-  if (yes < 0) return null;
-  const top = Math.min(yes, no);
-  const bottom = Math.max(yes, no);
+  // M9 fix 1239: each option, and the title, read across the rows a narrow
+  // pane wrapped it onto (wrappedRun).
+  const words = (row: string) => switchOption(row).text;
+  let no: Run | null = null;
+  for (let i = rows.length - 1; i >= 0 && no === null; i--) no = wrappedRun(rows, i, SWITCH_NO, 'whole', words);
+  if (no === null) return null;
+  const n = no;
+  const yes = besideRun(rows, n, (at, stop) => wrappedRun(rows, at, SWITCH_YES, 'start', words, stop));
+  if (yes === null) return null;
+  const top = yes.start < n.start ? yes : n;
+  const bottom = top === yes ? n : yes;
+  // The title, upward from the options to the rule over the dialog, two
+  // blank rows in a row or the screen's top. A count of blank rows cannot
+  // bound it, since a narrow pane wraps the paragraph with a lone space on
+  // a row of its own here and there, and no row window can, since the
+  // paragraph runs to dozens of rows at a few columns.
   let title: SwitchDialog['title'] | null = null;
-  for (let i = top - 1; i >= Math.max(0, top - 12); i--) {
+  for (let i = top.start - 1; i >= 0 && title === null; i--) {
     const text = unframed(rows[i]!);
-    const found = SWITCH_TITLES.find((t) => t === text);
-    if (found !== undefined) {
-      title = found;
-      break;
-    }
+    if (text === '' && rows[i]!.includes('─')) break;
+    if (text === '' && i + 1 < top.start && unframed(rows[i + 1]!) === '') break;
+    title = SWITCH_TITLES.find((t) => wrappedRun(rows, i, t, 'whole') !== null) ?? null;
   }
   if (title === null) return null;
   // The dialog takes the prompt box's place, so a prompt box under the
   // options is a reply quoting them, not the dialog.
-  for (let i = bottom + 1; i < rows.length; i++) {
+  for (let i = bottom.end + 1; i < rows.length; i++) {
     if (/^[❯>](\s|$)/.test(unframed(rows[i]!))) return null;
   }
-  const options = [top, bottom].map((i) => {
-    const o = switchOption(rows[i]!);
-    return { label: o.text, pick: (i === yes ? 'yes' : 'no') as 'yes' | 'no', key: o.key, pointer: o.pointer };
+  // No's label is the constant; Yes's names a model or a level, so it is
+  // the joined rows (a word broken inside reads with a space in it).
+  const options = [top, bottom].map((run) => {
+    const o = switchOption(rows[run.start]!);
+    return { label: run === n ? SWITCH_NO : run.text, pick: (run === yes ? 'yes' : 'no') as 'yes' | 'no', key: o.key, pointer: o.pointer };
   });
   return { title, options };
 }

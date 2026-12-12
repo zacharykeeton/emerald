@@ -5,6 +5,8 @@ import {
   PULSE_MS,
   TASKBAR_GLINT_FILL,
   badgeColour,
+  createAppSignal,
+  createTaskbarFanOut,
   createTaskbarPolicy,
   drawBadge,
   drawGlint,
@@ -397,4 +399,140 @@ test('PULSE_MS is the sidebar needs-pulse, 1.8 s, and the glint is the title gem
   // Read as text: the main project cannot import the renderer's file.
   const gem = fs.readFileSync(new URL('../renderer/src/title-gem-model.ts', import.meta.url), 'utf8');
   assert.equal(/export const GLINT_FILL = '(#[0-9a-f]{6})';/.exec(gem)?.[1], TASKBAR_GLINT_FILL);
+});
+
+// M9 fix 1229: one signal for the app. Keys 1 and 2 stand for two windows'
+// webContents ids.
+const req = (wanting: number, flash = false) => ({ wanting, flash, working: 0, live: 0 });
+
+test('app signal: the count is the largest over the windows, and a lower count from another window paints nothing (M9 fix 1229)', () => {
+  const s = setup();
+  const app = createAppSignal(s.policy);
+  app.set(1, req(3));
+  app.set(2, req(2));
+  assert.deepEqual(s.calls, ['overlay 3 bright']);
+  assert.equal(s.pulses.length, 1, 'one pulse for the app');
+  app.set(2, req(1));
+  assert.deepEqual(s.calls, ['overlay 3 bright'], 'a lower count from the other window changes nothing');
+  app.set(1, req(1));
+  assert.deepEqual(s.calls.slice(1), ['overlay 1 bright']);
+  app.drop(1);
+  assert.deepEqual(s.calls.slice(2), [], 'key 2 still says 1');
+  app.drop(2);
+  assert.deepEqual(s.calls.slice(2), ['flash false', 'overlay none']);
+  assert.equal(s.pulses[0]!.stopped, true);
+  assert.equal(s.pulses.length, 1);
+});
+
+test('app signal: held, one line per change of the app\'s count whatever window reports it (M9 fix 1229)', () => {
+  const s = setup({ held: true });
+  const app = createAppSignal(s.policy);
+  app.set(1, req(2));
+  app.set(2, req(2, true));
+  app.set(1, req(1));
+  app.set(2, req(1));
+  app.drop(1);
+  app.set(2, req(0));
+  assert.deepEqual(s.logs, [
+    'taskbar held under a private EMERALD_HOME: 2 wanting, no flash',
+    'taskbar held under a private EMERALD_HOME: 2 wanting, flash',
+    'taskbar held under a private EMERALD_HOME: 1 wanting, no flash',
+    'taskbar held under a private EMERALD_HOME: cleared',
+  ]);
+});
+
+test('app signal: a count that is not a finite number of zero or more is ignored whole, and the flash is never kept (M9 fix 1229)', () => {
+  const s = setup();
+  const app = createAppSignal(s.policy);
+  app.set(1, req(NaN, true));
+  assert.deepEqual(s.calls, []);
+  app.set(1, req(2, true));
+  app.set(2, req(1));
+  assert.deepEqual(s.calls, ['flash true', 'overlay 2 bright']);
+});
+
+test('app signal on the dock of a Mac: the largest over the windows (M9 fix 1229)', () => {
+  const s = setup({ windows: false, dock: true });
+  const app = createAppSignal(s.policy);
+  app.set(1, req(2));
+  app.set(2, req(5));
+  app.drop(2);
+  app.drop(1);
+  assert.deepEqual(s.calls, ['overlay 2 bright', 'overlay 5 bright', 'overlay 2 bright', 'flash false', 'overlay none']);
+});
+
+function recorder(): TaskbarWindow & { calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    flashFrame: (on) => calls.push(`flash ${on}`),
+    setOverlay: (count, bright) => calls.push(count === null ? 'overlay none' : `overlay ${count} ${bright ? 'bright' : 'dim'}`),
+    setProgress: (fraction) => calls.push(fraction === null ? 'progress none' : `progress ${fraction}`),
+    setTooltip: (text) => calls.push(`tooltip ${text}`),
+    setGlint: (frame, description) => calls.push(`${glintName(frame)} ${description}`),
+  };
+}
+
+test('fan-out: one call reaches every window alike, the flash only the front, and a window added late is shown the app\'s state (M9 fix 1229)', () => {
+  let front: number | null = null;
+  const logs: string[] = [];
+  const f = createTaskbarFanOut({ held: false, windows: true, log: (m) => logs.push(m), front: () => front });
+  const a = recorder();
+  const b = recorder();
+  const c = recorder();
+  const d = recorder();
+  f.add(1, a);
+  f.add(2, b);
+  assert.equal(f.size(), 2);
+  f.window.setOverlay(2, true);
+  f.window.setProgress(0.5);
+  f.window.setTooltip('1 working, 2 want you');
+  assert.deepEqual(a.calls, ['overlay 2 bright', 'progress 0.5', 'tooltip 1 working, 2 want you']);
+  assert.deepEqual(b.calls, a.calls);
+  front = 2;
+  f.window.flashFrame(true);
+  assert.deepEqual(b.calls.slice(3), ['flash true']);
+  assert.equal(a.calls.length, 3, 'the window behind is not flashed');
+  f.window.flashFrame(false);
+  assert.deepEqual(a.calls.slice(3), ['flash false']);
+  assert.deepEqual(b.calls.slice(4), ['flash false']);
+  f.add(3, c);
+  assert.deepEqual(c.calls, ['progress 0.5', 'tooltip 1 working, 2 want you', 'overlay 2 bright'], 'replayed in order, no flash');
+  f.window.setGlint(drawGlint(1), '1 session working');
+  f.add(4, d);
+  assert.deepEqual(d.calls, ['progress 0.5', 'tooltip 1 working, 2 want you', 'glint 1 1 session working'], 'the glint was the last corner call');
+  f.remove(1);
+  const aBefore = a.calls.length;
+  f.window.setOverlay(1, false);
+  assert.equal(a.calls.length, aBefore, 'a removed window is painted no more');
+  assert.equal(b.calls.at(-1), 'overlay 1 dim');
+  front = null;
+  f.window.flashFrame(true);
+  for (const w of [b, c, d]) assert.equal(w.calls.at(-1), 'flash true');
+  assert.equal(f.size(), 3);
+  assert.deepEqual(logs, [], 'not held, no lines');
+});
+
+test('fan-out: held, a line per change of the windows and no member touched (M9 fix 1229)', () => {
+  const logs: string[] = [];
+  const f = createTaskbarFanOut({ held: true, windows: true, log: (m) => logs.push(m), front: () => null });
+  const a = recorder();
+  const b = recorder();
+  f.add(1, a);
+  f.add(2, b);
+  f.remove(1);
+  assert.deepEqual(logs, [
+    'taskbar buttons held under a private EMERALD_HOME: 1 window',
+    'taskbar buttons held under a private EMERALD_HOME: 2 windows',
+    'taskbar buttons held under a private EMERALD_HOME: 1 window',
+  ]);
+  assert.deepEqual(a.calls, []);
+  assert.deepEqual(b.calls, []);
+  for (const o of [{ held: false, windows: true }, { held: true, windows: false }]) {
+    const lines: string[] = [];
+    const g = createTaskbarFanOut({ ...o, log: (m) => lines.push(m), front: () => null });
+    g.add(1, recorder());
+    g.remove(1);
+    assert.deepEqual(lines, [], JSON.stringify(o));
+  }
 });

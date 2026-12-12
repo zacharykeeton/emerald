@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mkTemp, removeTemps } from '@emerald/shared/test-temp';
-import { HistoryWatcher, readAgentsRunning, readTranscriptCost, readUsage, scanBytesRead, scanHistory } from './history.ts';
+import { HistoryWatcher, readAgentsRunning, readTranscriptCost, readUsage, scanBytesRead, scanHistory, searchConversations } from './history.ts';
 import { CHUNK_BYTES, COUNT_CAP_BYTES } from '../renderer/src/history-model.ts';
 import { appendedBytesRead } from './appended-read.ts';
 import { fetchUsage } from './usage.ts';
@@ -430,6 +430,28 @@ test('scanHistory: the prompt count stops at 4 MB on the sweep as on the head re
     if (was === undefined) delete process.env['EMERALD_CLAUDE_HOME'];
     else process.env['EMERALD_CLAUDE_HOME'] = was;
   }
+});
+
+// M9 fix 1243: one pass per window; a second search from the same window
+// cancels the first, another window's does not, and empty words answer at
+// once.
+test('searchConversations: a second search from the same owner cancels the first, another owner does not, an empty text answers at once', async () => {
+  const folder = path.join(home, 'projects', 'C--x-1243');
+  fs.mkdirSync(folder, { recursive: true });
+  // Enough files that a pass is still reading when the next one starts.
+  for (let i = 0; i < 40; i += 1) fs.writeFileSync(path.join(folder, `conv-1243-${i}.jsonl`), line({ type: 'user', cwd: 'C:\\x', timestamp: '2026-12-01T10:00:00.000Z', message: { role: 'user', content: `ledger ${i}` } }));
+  const lines: string[] = [];
+  const first = searchConversations(1, 'ledger', () => {}, (m) => lines.push(m));
+  const other = searchConversations(2, 'ledger', () => {}, (m) => lines.push(m));
+  const second = searchConversations(1, 'ledger', () => {}, (m) => lines.push(m));
+  const [a, b, c] = await Promise.all([first, other, second]);
+  assert.equal(a.cancelled, true);
+  assert.equal(b.cancelled, false);
+  assert.equal(c.cancelled, false);
+  assert.ok(c.sessions.length >= 40);
+  assert.ok(lines.some((l) => /^history search: \d+ of \d+ conversations, [\d.]+ MB in \d+ ms, \d+ with a hit$/.test(l)), lines.join('\n'));
+  const empty = await searchConversations(1, '   ', () => {}, log);
+  assert.deepEqual(empty, { sessions: [], done: 0, total: 0, bytes: 0, ms: 0, capped: false, cancelled: true });
 });
 
 test.after(removeTemps);

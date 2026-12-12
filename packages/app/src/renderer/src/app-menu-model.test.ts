@@ -15,6 +15,8 @@ test('appMenuItems: Open a file (M9 fix 341, its chord since fix 364), then What
       ['toggle-skin', 'Skin: Classic', ''],
       ['theme', 'Theme: follow Windows', ''],
       ['toggle-usage-record', 'Usage record: off', ''],
+      ['keep-awake', 'Keep awake: While a session works', ''],
+      ['browser-ask-wait', 'Browser ask wait: 15 s', ''],
       ['check-updates', 'Check for updates', ''],
     ],
   );
@@ -89,10 +91,51 @@ test('appMenuItems: the theme item after the skin names the pick and holds a sub
   assert.equal(appMenuItems('0.1.228')[4]!.submenu, undefined, 'the skin item has no submenu');
 });
 
+test('appMenuItems: the keep-awake item after the usage record names the setting and holds a submenu of Off, While a session works and Always while Emerald is open (M9 fix 1242)', () => {
+  const items = (keepAwake?: { mode: 'off' | 'working' | 'always'; held: boolean; working: number }) => appMenuItems('0.1.228', null, 'classic', false, false, 'win32', undefined, keepAwake);
+  const def = items()[7]!;
+  assert.equal(def.action, 'keep-awake');
+  assert.equal(def.label, 'Keep awake: While a session works');
+  assert.ok(def.title!.startsWith('Keeps the computer from going to sleep'));
+  assert.equal(items({ mode: 'off', held: false, working: 0 })[7]!.label, 'Keep awake: Off');
+  assert.equal(items({ mode: 'always', held: false, working: 0 })[7]!.label, 'Keep awake: Always while Emerald is open');
+  assert.deepEqual(items({ mode: 'working', held: true, working: 2 })[7]!.submenu, [
+    { pick: 'off', label: 'Off', hint: '', checked: false },
+    { pick: 'working', label: 'While a session works', hint: 'holding, 2 working', checked: true },
+    { pick: 'always', label: 'Always while Emerald is open', hint: '', checked: false },
+  ]);
+  assert.deepEqual(
+    items({ mode: 'always', held: true, working: 0 })[7]!.submenu!.map((p) => [p.checked, p.hint]),
+    [
+      [false, ''],
+      [false, ''],
+      [true, 'holding'],
+    ],
+  );
+  assert.ok(def.submenu!.every((p) => p.hint === ''), 'no hint while main holds nothing');
+  assert.equal(items().at(-1)!.action, 'check-updates');
+});
+
 // M9 fix 1025: off Windows the hint names the release that is out.
 test('appMenuItems: off Windows available names the release, not a retry', () => {
   const update: UpdateState = { phase: 'available', current: '0.1.1015', latest: '0.1.1030', percent: null, message: null };
   assert.equal(appMenuItems('0.1.1015', update, 'classic', false, false, 'darwin').at(-1)!.hint, '0.1.1030 available');
   assert.equal(appMenuItems('0.1.1015', update, 'classic', false, false, 'win32').at(-1)!.hint, 'retry 0.1.1030');
   assert.equal(appMenuItems('0.1.1015', update).at(-1)!.hint, 'retry 0.1.1030');
+});
+
+test('appMenuItems: the browser ask wait row before Check for updates names the wait and holds the five picks (M9 fix 1236)', () => {
+  const row = appMenuItems('0.1.1235', null, 'classic', false, false, 'win32', undefined, undefined, 30).at(-2)!;
+  assert.equal(row.action, 'browser-ask-wait');
+  assert.equal(row.label, 'Browser ask wait: 30 s');
+  assert.deepEqual(
+    row.submenu!.map((p) => [p.pick, p.label, p.checked]),
+    [
+      ['5', '5 s', false],
+      ['10', '10 s', false],
+      ['15', '15 s', false],
+      ['30', '30 s', true],
+      ['60', '60 s', false],
+    ],
+  );
 });

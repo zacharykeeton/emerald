@@ -197,8 +197,10 @@ export const BINDINGS: readonly Binding[] = [
   { action: 'shade-all', label: 'Shade or lift all', plain: cs('KeyU'), prefixed: chord('KeyU') },
   { action: 'shade-pane', label: 'Shade or lift pane', plain: cs('KeyK'), prefixed: chord('KeyK') },
   // M9 fix 1220, its chord since M9 fix 1221: the prefix then X, free
-  // after the prefix (Q is kept free by the tests); no plain chord yet.
-  { action: 'toggle-collapse', label: 'Collapse or expand pane', plain: null, prefixed: chord('KeyX') },
+  // after the prefix (Q is kept free by the tests). M9 fix 1233: the plain
+  // Ctrl+Shift+X too, the user's pick; free in this table, in Monaco and
+  // in main's menu, and xterm sends nothing for a Ctrl+Shift letter.
+  { action: 'toggle-collapse', label: 'Collapse or expand pane', plain: cs('KeyX'), prefixed: chord('KeyX') },
 ];
 
 export function chordMatches(c: Chord, ev: KeyLike): boolean {

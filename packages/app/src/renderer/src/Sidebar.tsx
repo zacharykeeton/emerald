@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { failedToast } from './toast-store.ts';
 import type { CSSProperties } from 'react';
 import type { SavedPrompt, SessionInfo } from '@emerald/shared';
-import { ackIfDone, clearExited, killSession, newGroupTab, openViewBeside, pauseRemoval, removeSession, renameSession, resumeAll, resumeSession, roomBesideFocused, sendPrompt, setKeepWhole, setSessionComment, showSession, showSessionBeside, showSessionInNewTab, setFolderLabel, startShellBeside, startShellBesideFocused, sweepSessions, unpauseRemoval } from './actions.ts';
+import { ackIfDone, clearExited, killSession, newGroupTab, openViewBeside, pauseRemoval, removeSession, renameSession, resumeAll, resumeSession, roomBesideFocused, sendPrompt, setKeepWhole, setSessionComment, setSessionMuted, showSession, showSessionBeside, showSessionInNewTab, setFolderLabel, startShellBeside, startShellBesideFocused, sweepSessions, unpauseRemoval } from './actions.ts';
 import { observeBand } from './band-visibility.ts';
 import { holdsOnStart, removalWords, secondsLeft } from './close-countdown-model.ts';
 import { NEEDS_INPUT_WORD, activityText, agentLineText, compactPercent, contextPercentText, contextText, describeState, formatUsd, hasState, idleClock, idleClockTitle, modelEffortWords, needsInputWords, resumeTitle, shellCommand, stateMarker, tasksText, tokensRowText, workingMotion } from '@emerald/shared';
@@ -43,14 +43,14 @@ import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, cycleAttentionSound, markSessionU
 import { useNow } from './use-now.ts';
 import { FOLDER_LABEL_MAX, LOAD_SPAN_MS, Limits, loadCeiling, loadPeak } from '@emerald/shared';
 import { SIDEBAR_FILTERS, emptyFilterText, filterCounts, filterGroups } from './sidebar-filter-model.ts';
-import { wouldReplace } from './show-model.ts';
+import { inAnotherWindow, wouldReplace } from './show-model.ts';
 import type { ShowOffscreen } from './show-model.ts';
 import type { FilterCounts, SidebarFilter } from './sidebar-filter-model.ts';
 import { canMarkUnread, attentionState, waitOverlay } from './attention-model.ts';
 import type { AttentionSound } from './attention-model.ts';
 import type { ChimeMode } from '../../preload/api.ts';
 import { PanesIcon } from './icons.tsx';
-import { HushButton, SpeakerIcon } from './HushButton.tsx';
+import { HushButton, MutedMark, SpeakerIcon } from './HushButton.tsx';
 import { RollingFigure } from './RollingFigure.tsx';
 import { plainKeyFor } from './keys-model.ts';
 import { PANES, commitsPath, statsPath } from './tabs-model.ts';
@@ -158,7 +158,9 @@ export function Sidebar() {
   const counts = filterCounts(sessions.values(), onPanes);
   // With a file or view tab in front (M9 fix 269) no pane is on screen,
   // so every row on the current tab reads on that tab, as one a tab away.
-  const shown = shownSessions(layout, tabs.active === PANES, zoomedPaneId);
+  // M9 fix 1230: the whole layout too, so a session on a pane of another
+  // window only reads `in another window` rather than `on no pane`.
+  const shown = shownSessions(layout, tabs.active === PANES, zoomedPaneId, allLayout);
   const warn = (what: string) => (err: unknown) => console.warn(`[emerald] ${what} failed`, err);
   const showHere = (id: string) => void showSession(id).then(() => ackIfDone(id)).catch(warn('show'));
   const showBeside = (id: string) => void showSessionBeside(id).then(() => ackIfDone(id)).catch(warn('show beside'));
@@ -166,9 +168,16 @@ export function Sidebar() {
   // A click on a row: beside with Shift held; else, when the session is
   // on no pane and a live one, or a view (M9 fix 95), sits in the focused
   // pane, whatever was remembered, or the chooser under the row while
-  // nothing is.
+  // nothing is. M9 fix 1230: a session on a pane of another window and of
+  // none of this one raises that window, whose page shows it, with no
+  // chooser whatever showOffscreen says; Shift-click and the row menu still
+  // mirror it here.
   const onShow = (id: string, shift: boolean, rect: DOMRect) => {
     if (shift) return showBeside(id);
+    if (inAnotherWindow(layout, allLayout, id)) {
+      window.emerald.notify.showInWindow(id);
+      return;
+    }
     const replacing = wouldReplace(layout, sessions, id);
     if (replacing === null || showOffscreen === 'replace') return showHere(id);
     if (showOffscreen === 'beside') return showBeside(id);
@@ -950,7 +959,8 @@ function Row({ session, now, loadCeiling, shown, renaming, commenting, prompting
   // Where the session is (M9 fix 249): focused, on screen, on another
   // tab, or on no pane; data-shown keeps its two values (the ground and
   // the edge mean shown and focused, and the scripts read it as on
-  // screen or not), data-place carries all five for the word's dimming.
+  // screen or not), data-place carries every place for the word's dimming
+  // (away, in another window, since M9 fix 1230).
   const where = shown.get(session.id);
   const onScreen = where?.place === 'focused' || where?.place === 'shown' ? where.place : undefined;
   const place = shownData(where, session.state === 'exited');
@@ -1106,6 +1116,7 @@ function Row({ session, now, loadCeiling, shown, renaming, commenting, prompting
       data-dragging={dragging || undefined}
       data-attention={wanting}
       data-hushed={hushed}
+      data-muted={session.muted === true ? true : undefined}
       data-color={session.color ?? undefined}
       data-flash={stalled.has(session.id) ? 'stalled' : undefined}
       data-removing={counting ? removalSeconds : undefined}
@@ -1202,6 +1213,7 @@ function Row({ session, now, loadCeiling, shown, renaming, commenting, prompting
             the row pulses. attention.ts leaves a press on it alone (it is
             neither an ack nor a hush of the rest), so the row goes on
             pulsing under it. A second press lets the chime through again. */}
+        {session.muted === true && <MutedMark />}
         {hushable && wait === null && <HushButton sessionId={session.id} hushed={hushed === true} />}
         {!resumeOnAgentLine && resumeButton}
         <button
@@ -1447,6 +1459,14 @@ function RowMenu({ menu, session, onScreen, showOffscreen, onShowHere, onShowBes
   const hosted = session.kind === 'shell' && session.claudeSessionId !== null;
   const level = daemon?.featureLevel ?? 0;
   const keepable = (session.kind === 'claude' && level >= 66) || (hosted && level >= 68);
+  // The mute (M9 fix 1232), on the session's record from level 87.
+  const mutable = level >= 87;
+  const muted = session.muted === true;
+  const muteTitle = !mutable
+    ? 'The daemon is older than this window; restart it to mute a session'
+    : muted
+      ? `Let ${session.name} pulse, chime and notify again (emmer set --unmute)`
+      : `No pulse, chime, toast or taskbar flash for ${session.name} until unmuted, a permission ask included; it still counts on the taskbar button (emmer set --mute)`;
   const keepTitle = keepable
     ? `Skip Claude Code's idle compaction for ${session.name}, so its conversation stays whole when its cache is about to go cold (emmer set --keep-whole)`
     : session.kind !== 'claude' && !hosted
@@ -1454,8 +1474,8 @@ function RowMenu({ menu, session, onScreen, showOffscreen, onShowHere, onShowBes
       : 'The daemon is older than this window; restart it to keep a session whole';
   // Mark unread (M14): back to pulsing, for a row to come back to later.
   const pulsing = attention.wanting.has(session.id);
-  const markable = canMarkUnread(session.state) && !pulsing;
-  const markTitle = pulsing ? 'Already pulsing' : markable ? `Pulse ${session.name} until you click or type` : 'Wait for the turn to end';
+  const markable = canMarkUnread(session.state) && !pulsing && !muted;
+  const markTitle = muted ? 'Muted; unmute it first' : pulsing ? 'Already pulsing' : markable ? `Pulse ${session.name} until you click or type` : 'Wait for the turn to end';
   // Hush (M9 fix 190): the row's button, for the person who reaches the
   // row by right-click; the same guard as the button.
   const hushed = attention.hushed.has(session.id);
@@ -1499,6 +1519,15 @@ function RowMenu({ menu, session, onScreen, showOffscreen, onShowHere, onShowBes
         { label: 'Remove', onClick: onRemove, disabled: !exited, title: exited ? `Forget ${session.name}` : 'Kill it first' },
         { label: 'Mark unread', onClick: onMarkUnread, disabled: !markable, title: markTitle, separator: true },
         { label: hushed ? 'Unhush' : 'Hush', onClick: () => onHush(!hushed), disabled: !hushable, title: hushTitle },
+        {
+          label: muted ? 'Unmute' : 'Mute',
+          disabled: !mutable,
+          title: muteTitle,
+          onClick: () => {
+            onClose();
+            void setSessionMuted(session.id, !muted).catch((err: unknown) => console.warn('[emerald] mute failed', err));
+          },
+        },
         // M64: the session's changes as a diff to comment on and send
         // back, above Open transcript: the two items that open a
         // read-only tab for a row, kept together.

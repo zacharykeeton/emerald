@@ -1137,3 +1137,208 @@ function parseObject(line: string): Record<string, unknown> | null {
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
+
+// M9 fix 1243: the search inside the conversations, its pure half. The
+// Sessions tab's Enter and `emmer history search` (fix 1244) both read
+// every transcript through searchTranscripts (history-search.ts, the node
+// half), which folds each file's whole-line chunks through searchFoldText.
+// What is searched is the person's prompts and Claude's replies alone:
+// never a tool call or its input, a tool's result, a thinking block, a
+// meta line, a compaction's summary, a side chain, a title or a subagent's
+// file. A message (one prompt, or one text part of a reply) is a hit when
+// every word is somewhere in it, case insensitively.
+
+// The most characters a hit's line shows, the hits kept per conversation
+// (the rest only counted), and the conversations with a hit after which a
+// pass stops.
+export const SEARCH_LINE_CHARS = 160;
+export const SEARCH_HITS_KEPT = 3;
+export const SEARCH_SESSION_CAP = 50;
+
+export interface SearchHit {
+  who: 'you' | 'agent';
+  line: string;
+  // [start, end) offsets into line, sorted, overlaps merged.
+  marks: Array<[number, number]>;
+  // The line's timestamp, epoch ms.
+  at: number | null;
+}
+
+export interface SearchSession {
+  id: string;
+  path: string;
+  title: string | null;
+  cwd: string | null;
+  // The file's mtime, ms.
+  lastAt: number;
+  // The first SEARCH_HITS_KEPT hits in file order, and every hit counted.
+  hits: SearchHit[];
+  count: number;
+}
+
+export interface SearchProgress {
+  done: number;
+  total: number;
+  sessions: SearchSession[];
+}
+
+export interface SearchResult extends SearchProgress {
+  bytes: number;
+  ms: number;
+  capped: boolean;
+  cancelled: boolean;
+}
+
+// The box's text as search words: split on whitespace, lowercased, blanks
+// and repeats dropped.
+export function searchWords(text: string): string[] {
+  const words: string[] = [];
+  for (const w of text.toLowerCase().split(/\s+/)) {
+    if (w !== '' && !words.includes(w)) words.push(w);
+  }
+  return words;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// The line a hit shows: of the message's lines, the first holding the most
+// distinct words, cut to a window of SEARCH_LINE_CHARS around the first
+// word in it when longer, with an ellipsis at a cut end; the marks are
+// every occurrence of every word in the shown line, found on the line
+// itself so no index drifts through a lowercase that changes length.
+export function hitLine(text: string, words: readonly string[]): { line: string; marks: Array<[number, number]> } {
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '');
+  let best = lines[0] ?? '';
+  let most = -1;
+  for (const l of lines) {
+    const lower = l.toLowerCase();
+    const n = words.filter((w) => lower.includes(w)).length;
+    if (n > most) {
+      most = n;
+      best = l;
+    }
+  }
+  let line = best;
+  if (line.length > SEARCH_LINE_CHARS) {
+    const lower = line.toLowerCase();
+    const first = Math.min(...words.map((w) => lower.indexOf(w)).filter((i) => i >= 0), line.length);
+    const len = line.length;
+    let start = Math.max(0, (first === len ? 0 : first) - 40);
+    let end = start + SEARCH_LINE_CHARS;
+    if (end >= len) {
+      // The window reaches the end: pull it back to end there, one
+      // character short for the leading ellipsis when the start is cut.
+      end = len;
+      start = Math.max(0, len - SEARCH_LINE_CHARS);
+      if (start > 0) start += 1;
+    } else {
+      end -= start > 0 ? 2 : 1;
+    }
+    line = `${start > 0 ? '…' : ''}${line.slice(start, end)}${end < len ? '…' : ''}`;
+  }
+  const found: Array<[number, number]> = [];
+  for (const w of words) {
+    const re = new RegExp(escapeRegExp(w), 'gi');
+    for (let m = re.exec(line); m !== null; m = re.exec(line)) found.push([m.index, m.index + m[0].length]);
+  }
+  found.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const marks: Array<[number, number]> = [];
+  for (const [s, e] of found) {
+    const last = marks[marks.length - 1];
+    if (last !== undefined && s <= last[1]) last[1] = Math.max(last[1], e);
+    else marks.push([s, e]);
+  }
+  return { line, marks };
+}
+
+export interface SearchState {
+  words: string[];
+  // One needle per word as it appears inside a JSON string (Claude Code's
+  // writer escapes only ", \ and control characters), so a raw line that
+  // fails any needle cannot hold a hit and is not parsed.
+  needles: RegExp[];
+  since: number | null;
+  cwd: string | null;
+  firstPrompt: string | null;
+  aiTitle: string | null;
+  customTitle: string | null;
+  hits: SearchHit[];
+  count: number;
+}
+
+export function searchState(words: readonly string[], since: number | null = null): SearchState {
+  return {
+    words: [...words],
+    needles: words.map((w) => new RegExp(escapeRegExp(JSON.stringify(w).slice(1, -1)), 'i')),
+    since,
+    cwd: null,
+    firstPrompt: null,
+    aiTitle: null,
+    customTitle: null,
+    hits: [],
+    count: 0,
+  };
+}
+
+// A fold over whole-line chunks, as usageFold is: a fold fed a file in two
+// chunks cut at a newline answers as one fed it whole. Until the state
+// holds the cwd and the first prompt every line is parsed; after that only
+// a line every needle passes, or a title line (the cost cut, the idea of
+// context-history.ts's WORTH_PARSING).
+export function searchFoldText(state: SearchState, text: string): void {
+  for (const raw of text.split('\n')) {
+    const settled = state.cwd !== null && state.firstPrompt !== null;
+    if (settled && !state.needles.every((n) => n.test(raw)) && !raw.includes('"custom-title"') && !raw.includes('"ai-title"')) continue;
+    const o = parseObject(raw);
+    if (o === null) continue;
+    if (o['type'] === 'custom-title' && typeof o['customTitle'] === 'string') {
+      state.customTitle = o['customTitle'].trim() || state.customTitle;
+      continue;
+    }
+    if (o['type'] === 'ai-title' && typeof o['aiTitle'] === 'string') {
+      if (state.aiTitle === null) state.aiTitle = o['aiTitle'].trim() || null;
+      continue;
+    }
+    if (o['isSidechain'] === true) continue;
+    if (state.cwd === null && typeof o['cwd'] === 'string' && o['cwd'] !== '') state.cwd = o['cwd'];
+    if (bashInputOf(o) !== null) continue;
+    const at = lineTime(o);
+    const early = state.since !== null && at !== null && at < state.since;
+    const prompt = notificationOf(o, at) === null ? promptOf(o) : null;
+    if (prompt !== null) {
+      if (state.firstPrompt === null) state.firstPrompt = prompt;
+      if (!early) searchMessage(state, 'you', prompt, at);
+      continue;
+    }
+    if (early || o['type'] !== 'assistant') continue;
+    const message = o['message'];
+    if (!isObject(message) || !Array.isArray(message['content'])) continue;
+    for (const part of message['content']) {
+      if (isObject(part) && part['type'] === 'text' && typeof part['text'] === 'string' && part['text'].trim() !== '') searchMessage(state, 'agent', part['text'], at);
+    }
+  }
+}
+
+function searchMessage(state: SearchState, who: SearchHit['who'], text: string, at: number | null): void {
+  if (state.words.length === 0) return;
+  const lower = text.toLowerCase();
+  if (!state.words.every((w) => lower.includes(w))) return;
+  state.count += 1;
+  if (state.hits.length < SEARCH_HITS_KEPT) state.hits.push({ who, ...hitLine(text, state.words), at });
+}
+
+// A searched conversation's title: the last /rename, else Claude's
+// ai-title, else the first prompt's first line cut at 60 characters.
+export function searchTitle(state: SearchState): string | null {
+  if (state.customTitle !== null) return state.customTitle;
+  if (state.aiTitle !== null) return state.aiTitle;
+  if (state.firstPrompt === null) return null;
+  const first = state.firstPrompt.split('\n').map((l) => l.trim()).find((l) => l !== '') ?? '';
+  if (first === '') return null;
+  return first.length > 60 ? `${first.slice(0, 59)}…` : first;
+}

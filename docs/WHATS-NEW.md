@@ -2,6 +2,34 @@
 
 The notes the app opens after an install, newest batch first. Each section is one batch of fixes, written for someone who was not there: an opening line on the batch and whether the daemon needs a restart, then Highlights, the few changes worth trying first and how to try them, and Details, a paragraph for every other change you can see. Click a heading to fold or unfold its section; the older batches open folded. The longer record of every batch, with the measurements and the gotchas, is kept in the working repository and not published; this file is the short version, and the app's What's New tab shows it (Ctrl+Shift+P, then `what`, brings it back once it has been closed).
 
+## Fixes 1229 to 1244, 2026-12-11
+
+Sixteen fixes: a session that asks on the page before it drives a browser page you took, a session muted for good, a search inside the prompts and replies of every conversation, the computer kept awake while a session works, two windows that agree on the taskbar's number and on what you have seen, a plain key and a chevron for the pane collapse, and a few small ones. Look first at the app menu's new `Keep awake` and `Browser ask wait` rows under the mark at the top left, and press Enter in the Sessions tab's search box. The daemon goes to level 87; the update stops the old one, so nothing asks for a restart, and your sessions come back through Resume.
+
+### Highlights
+
+**A session asks before it drives a page you took.** A click or a key of yours in a page a session is driving still pauses it for you; now the session's next step asks you on the page itself, with a strip across its top, `<session> wants to drive this page`, a countdown and two buttons, Let it drive and Keep it. Let it drive, or no answer in the wait, hands the page back and the session carries on; Keep it keeps the page, and the session is told no for a minute unless you press Resume. A click in the page restarts the countdown, and the strip never takes your keyboard. If you have already moved on, to another pane, tab, window or app, or minimized the window, the page is handed back at once with no strip. The wait is 15 s; the app menu's `Browser ask wait` row sets it to 5, 10, 15, 30 or 60 s. A session can also ask with `emmer browser ask`, or pass `--no-ask` to stop at a paused page as before.
+
+**Mute a session.** Mute on a sidebar row's menu silences a session for good, not for one pulse as Hush does: its row never pulses, chimes, posts a notification or flashes the taskbar, a permission ask included, while it still counts in the taskbar button's number. A dimmed crossed speaker marks the row, the mute is kept across a restart and a resume, and Unmute on the same menu lets it through again. `emmer set --mute` and `--unmute` do the same, and `emmer ls` shows `[muted]`.
+
+**Search inside the conversations.** Typing in the Sessions tab's search box still narrows the rows by title, folder, branch and model; press Enter and it also searches the prompts and replies of every Claude Code conversation on this PC, never the tool calls or their output. The hits are listed under In the conversations, newest first, each with up to three matching lines and the words marked, and a click on one opens the Turns tab at that turn with its reply whole. A search over a couple of hundred conversations takes a few seconds. From a terminal, `emmer history search <words>` reads the same, with `--since 3d` or `--folder <path>` to narrow it.
+
+**Keep the computer awake.** The app menu's `Keep awake` row keeps the computer from going to sleep on its idle timer while a session works: a Claude session working or waiting on a background task, or a shell running a command. That is the default, on battery too; Off and Always while Emerald is open sit beside it. The hold lets go a minute after the last session stops and when Emerald closes, the screen still turns off on its own timer, and a remote host is not held. While it holds, the checked pick says how many sessions are working, `holding, 2 working`.
+
+### Details
+
+**Two windows, one taskbar number.** With two windows open both taskbar buttons wear the same badge, the larger of the two windows' counts, breathing on one clock, so a combined button no longer flips between two numbers. A click, a key, a hush or a Mark unread in one window now holds in every window, and a window opened or reloaded starts from what the others have seen.
+
+**A row in another window.** A sidebar row whose session is on a pane of another window only reads `in another window`, and a click on it brings that window to the front with the pane focused. Shift-click and the row menu's Show here still show it in this window too.
+
+**The pane collapse.** Ctrl+Shift+X collapses or expands the focused pane, as the prefix then `x` does, and the collapse button's tooltip, the collapsed bar's and the pane menu's Collapse and Expand rows name it. The collapse button is now a chevron pointing the way the pane's edge moves when you click it, away from its neighbour while open and toward it while collapsed, so it no longer reads as a second zoom button.
+
+**A model pick while Claude Code asks.** A model or effort pick, from a pane's title or the chat view, made while Claude Code's `Switch model?` or `Change effort level?` question is up is refused with `Claude Code is asking 'Switch model?'; answer it first` and types nothing, where before its letters were lost and its Enter answered yes.
+
+**Folder trust on a narrow pane.** A Claude started in a new folder on a narrow pane now shows its folder trust card and asks for you, where before the wrapped dialog was missed and the row stayed at starting; the `Switch model?` confirmation is read the same way.
+
+**The remote kit's Node.** The Node Emerald copies to a remote host is now 24.24.0, a security release; each host gets it once, about 32 MB, at its first connect after the update, and the old one is removed.
+
 ## Fixes 1220 to 1228, 2026-12-09
 
 Nine fixes: a pane collapsed to a bar beside its neighbour, the model and effort menu on a pane title's model words, an Azure DevOps style `:::mermaid` block drawn as its diagram, a clean file tab moved to another window by a drag past the edge, and a few small ones. Look first at the new collapse button beside the zoom on a pane's title bar, and click the model's words on a Claude pane's title. The daemon stays at level 86, so nothing asks for a restart.

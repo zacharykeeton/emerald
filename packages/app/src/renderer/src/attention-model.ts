@@ -62,6 +62,40 @@ export interface AttentionModel {
   // count, wanting or not (M9 fix 41): a question after a finished reply
   // is more urgent than the reply, so done to needs-input chimes again.
   seen: ReadonlyMap<string, AttentionState>;
+  // M9 fix 1231: another window's word on a turn this window has not
+  // observed yet (adoptAttention), applied by the observe that reaches that
+  // turn and dropped by one that passes it.
+  ahead: ReadonlyMap<string, SharedEntry>;
+  // M9 fix 1232: sessions muted on their record whose arrival nobody has
+  // looked at since. They count on the taskbar button (attentionCount) and
+  // are drawn nowhere: a muted session never enters wanting, so no pulse,
+  // chime, toast or flash, a permission ask included.
+  mutedUnseen: ReadonlySet<string>;
+}
+
+// M9 fix 1231: the attention set is one for the app. Every window computes
+// the arrivals from the same daemon pushes; what travels between windows,
+// through localStorage, is the person's word (an acknowledge, a hush, a
+// mark unread, a settle), each entry tied to the turn it is about by the
+// session's state and its stateSince, so a receiver can tell a word on the
+// turn it is looking at from one on a turn it has not reached or has left.
+export interface SharedEntry {
+  id: string;
+  state: AttentionState;
+  since: number;
+  wanting: boolean;
+  hushed: boolean;
+  // M9 fix 1232: counted on the button with no pulse (mutedUnseen).
+  mutedUnseen: boolean;
+}
+
+export interface SharedAttention {
+  v: 1;
+  // The ask a write answers (attention.ts), null for a write after an act.
+  // It also makes an answer differ from the stored value, since setItem of
+  // the same string fires no storage event in the other windows.
+  answers: string | null;
+  entries: SharedEntry[];
 }
 
 export interface Observed {
@@ -75,7 +109,13 @@ export interface Observed {
 }
 
 export function emptyAttention(): AttentionModel {
-  return { wanting: new Set(), hushed: new Set(), seen: new Map() };
+  return { wanting: new Set(), hushed: new Set(), seen: new Map(), ahead: new Map(), mutedUnseen: new Set() };
+}
+
+// M9 fix 1232: the number the taskbar button wears: every pulsing session
+// and every muted one nobody has looked at.
+export function attentionCount(model: AttentionModel): number {
+  return model.wanting.size + model.mutedUnseen.size;
 }
 
 // Whether the repeat should run: something wants attention and is not hushed.
@@ -88,10 +128,12 @@ export function chiming(model: AttentionModel): boolean {
 // nothing changed, so a caller can skip a store update. `answering` is the
 // session the person is typing into (fix 701, answeringSession), whose
 // arrival is settled rather than announced.
-export function observe(model: AttentionModel, sessions: Iterable<{ id: string; state: SessionState; stale?: boolean; compactFrom?: SessionInfo['compactFrom'] }>, answering: string | null = null): Observed {
+export function observe(model: AttentionModel, sessions: Iterable<{ id: string; state: SessionState; stale?: boolean; compactFrom?: SessionInfo['compactFrom']; stateSince?: number; muted?: boolean }>, answering: string | null = null): Observed {
   const seen = new Map<string, AttentionState>();
   const wanting = new Set(model.wanting);
   const hushed = new Set(model.hushed);
+  const ahead = new Map(model.ahead);
+  const mutedUnseen = new Set(model.mutedUnseen);
   const arrived: string[] = [];
   const settled: string[] = [];
   for (const session of sessions) {
@@ -99,20 +141,48 @@ export function observe(model: AttentionModel, sessions: Iterable<{ id: string; 
     const state = attentionState(session);
     seen.set(id, state);
     const before = model.seen.get(id);
-    if (ATTENTION_STATES.has(state)) {
+    // M9 fix 1231: another window's word on this very turn, heard before
+    // this window's push of it, is applied in place of the arrival rules:
+    // the person already looked (or hushed, or marked) there, so this is
+    // neither an arrival nor a settle. A word on a turn this push has passed
+    // is dropped; one on a later turn waits.
+    const muted = session.muted === true;
+    let worded = false;
+    const word = ahead.get(id);
+    if (word !== undefined && session.stateSince !== undefined) {
+      if (word.state === state && word.since === session.stateSince) {
+        ahead.delete(id);
+        takeFlags(wanting, hushed, mutedUnseen, word);
+        worded = true;
+      } else if (word.since < session.stateSince) ahead.delete(id);
+    }
+    let arrival = false;
+    if (worded) {
+      // Taken from the other window as it stands.
+    } else if (ATTENTION_STATES.has(state)) {
       // A session still pulsing for done that goes to needs-input arrives
       // again: the set already has it, but the chime is for the change.
       if (before !== undefined && before !== state) {
+        arrival = true;
         if (id === answering) {
           // Someone is typing into this very pane: they see it, so it is
           // seen, and a pulse it carried from before ends with it.
           wanting.delete(id);
           hushed.delete(id);
+          mutedUnseen.delete(id);
           settled.push(id);
+        } else if (muted) {
+          // M9 fix 1232: a muted session's arrival counts on the button
+          // and nothing else: not wanting, so no pulse, and not arrived,
+          // so no chime, flash or toast, a permission ask included.
+          wanting.delete(id);
+          hushed.delete(id);
+          mutedUnseen.add(id);
         } else {
           wanting.add(id);
           // A change of state is news, so a hush on the old state is over.
           hushed.delete(id);
+          mutedUnseen.delete(id);
           arrived.push(id);
         }
       }
@@ -121,6 +191,22 @@ export function observe(model: AttentionModel, sessions: Iterable<{ id: string; 
       // marked unread while idle or exited stays until the next change.
       wanting.delete(id);
       hushed.delete(id);
+      mutedUnseen.delete(id);
+    }
+    // M9 fix 1232: a mute or an unmute with no arrival. Muted while it
+    // pulsed (or another window's word said wanting): counted, not drawn.
+    // Unmuted while counted: it pulses, hushed, since an unmute is no
+    // arrival; its next arrival chimes as any.
+    if (!arrival) {
+      if (muted && wanting.has(id)) {
+        wanting.delete(id);
+        hushed.delete(id);
+        mutedUnseen.add(id);
+      } else if (!muted && mutedUnseen.has(id)) {
+        mutedUnseen.delete(id);
+        wanting.add(id);
+        hushed.add(id);
+      }
     }
   }
   // A session that is gone from the list wants nothing.
@@ -130,8 +216,91 @@ export function observe(model: AttentionModel, sessions: Iterable<{ id: string; 
       hushed.delete(id);
     }
   }
-  if (arrived.length === 0 && settled.length === 0 && sameSet(wanting, model.wanting) && sameSet(hushed, model.hushed) && sameMap(seen, model.seen)) return { model, arrived, settled };
-  return { model: { wanting, hushed, seen }, arrived, settled };
+  for (const id of mutedUnseen) if (!seen.has(id)) mutedUnseen.delete(id);
+  if (arrived.length === 0 && settled.length === 0 && sameSet(wanting, model.wanting) && sameSet(hushed, model.hushed) && sameSet(mutedUnseen, model.mutedUnseen) && sameMap(seen, model.seen) && ahead.size === model.ahead.size) return { model, arrived, settled };
+  return { model: { wanting, hushed, seen, ahead, mutedUnseen }, arrived, settled };
+}
+
+// M9 fix 1231: the model as another window should hear it, one entry per
+// session this window has observed and the list still holds.
+export function shareAttention(model: AttentionModel, sessions: Iterable<{ id: string; stateSince: number }>, answers: string | null = null): SharedAttention {
+  const entries: SharedEntry[] = [];
+  for (const s of sessions) {
+    const state = model.seen.get(s.id);
+    if (state === undefined) continue;
+    entries.push({ id: s.id, state, since: s.stateSince, wanting: model.wanting.has(s.id), hushed: model.hushed.has(s.id), mutedUnseen: model.mutedUnseen.has(s.id) });
+  }
+  return { v: 1, answers, entries };
+}
+
+// A write read back from localStorage; anything malformed drops the whole
+// write, so a write is never half applied.
+export function parseSharedAttention(raw: string | null): SharedAttention | null {
+  if (raw === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (v['v'] !== 1 || !Array.isArray(v['entries'])) return null;
+  const answers = v['answers'];
+  if (answers !== null && typeof answers !== 'string') return null;
+  const entries: SharedEntry[] = [];
+  for (const e of v['entries'] as unknown[]) {
+    if (typeof e !== 'object' || e === null) return null;
+    const r = e as Record<string, unknown>;
+    if (typeof r['id'] !== 'string' || typeof r['state'] !== 'string' || typeof r['since'] !== 'number' || typeof r['wanting'] !== 'boolean' || typeof r['hushed'] !== 'boolean' || typeof r['mutedUnseen'] !== 'boolean') return null;
+    entries.push({ id: r['id'], state: r['state'] as AttentionState, since: r['since'], wanting: r['wanting'], hushed: r['hushed'], mutedUnseen: r['mutedUnseen'] });
+  }
+  return { v: 1, answers, entries };
+}
+
+// Another window's word taken into this one. At equal turns the flags are
+// the writer's; a turn this window has not observed yet is held in ahead
+// for its observe; a turn this window has already passed is dropped, since
+// its own observe is past it. Every write carries every session, so ahead
+// is replaced by this write's. The very same model when nothing changed.
+export function adoptAttention(model: AttentionModel, shared: SharedAttention, sessions: ReadonlyMap<string, { stateSince: number }>): AttentionModel {
+  const wanting = new Set(model.wanting);
+  const hushed = new Set(model.hushed);
+  const mutedUnseen = new Set(model.mutedUnseen);
+  const ahead = new Map<string, SharedEntry>();
+  for (const entry of shared.entries) {
+    const mine = model.seen.get(entry.id);
+    const listed = sessions.get(entry.id);
+    if (mine === undefined) {
+      ahead.set(entry.id, entry);
+      continue;
+    }
+    if (listed === undefined) continue;
+    if (mine === entry.state && listed.stateSince === entry.since) takeFlags(wanting, hushed, mutedUnseen, entry);
+    else if (entry.since > listed.stateSince) ahead.set(entry.id, entry);
+  }
+  if (sameSet(wanting, model.wanting) && sameSet(hushed, model.hushed) && sameSet(mutedUnseen, model.mutedUnseen) && sameAhead(ahead, model.ahead)) return model;
+  return { ...model, wanting, hushed, mutedUnseen, ahead };
+}
+
+function takeFlags(wanting: Set<string>, hushed: Set<string>, mutedUnseen: Set<string>, entry: SharedEntry): void {
+  if (entry.wanting) wanting.add(entry.id);
+  else wanting.delete(entry.id);
+  // Hushed stays a subset of wanting.
+  if (entry.wanting && entry.hushed) hushed.add(entry.id);
+  else hushed.delete(entry.id);
+  // A muted session is counted or pulsing, never both.
+  if (entry.mutedUnseen && !entry.wanting) mutedUnseen.add(entry.id);
+  else mutedUnseen.delete(entry.id);
+}
+
+function sameAhead(a: ReadonlyMap<string, SharedEntry>, b: ReadonlyMap<string, SharedEntry>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, x] of a) {
+    const y = b.get(k);
+    if (y === undefined || y.state !== x.state || y.since !== x.since || y.wanting !== x.wanting || y.hushed !== x.hushed || y.mutedUnseen !== x.mutedUnseen) return false;
+  }
+  return true;
 }
 
 // Someone clicked or typed on one session (M9 fix 189): its pulse stops,
@@ -145,8 +314,11 @@ export function acknowledge(model: AttentionModel, id: string): AttentionModel {
   const wanting = new Set(model.wanting);
   wanting.delete(id);
   const hushed = new Set(wanting);
-  if (sameSet(wanting, model.wanting) && sameSet(hushed, model.hushed)) return model;
-  return { ...model, wanting, hushed };
+  // M9 fix 1232: a muted session looked at stops counting too.
+  const mutedUnseen = new Set(model.mutedUnseen);
+  mutedUnseen.delete(id);
+  if (sameSet(wanting, model.wanting) && sameSet(hushed, model.hushed) && sameSet(mutedUnseen, model.mutedUnseen)) return model;
+  return { ...model, wanting, hushed, mutedUnseen };
 }
 
 // A press that names no session (the rail, the tab strip, a blank bit of

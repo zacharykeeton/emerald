@@ -33,7 +33,8 @@ export function listRows(sessions: SessionInfo[], now: number, order: SidebarOrd
       // Claude that runs `emmer ls --json` reads the whole output into its
       // own context, so it is left out.
       const { context: _context, ...row } = s;
-      rows.push({ ...row, tasks: s.tasks ?? [], label: describeState(s, now).text, inStateMs: Math.max(0, now - s.stateSince), group: group.key, groupLabel: labels?.get(group.key) ?? null });
+      // M9 fix 1232: muted as a boolean on every row, absent read as false.
+      rows.push({ ...row, muted: s.muted === true, tasks: s.tasks ?? [], label: describeState(s, now).text, inStateMs: Math.max(0, now - s.stateSince), group: group.key, groupLabel: labels?.get(group.key) ?? null });
     }
   }
   return rows;
@@ -131,6 +132,8 @@ const command: Command = {
         // The checkpoint (emmer set): the phase beside the badge, the
         // comment on a line of its own under the row.
         const phase = s.phase === null ? '' : ` [${s.phase}]`;
+        // The mute (M9 fix 1232), after the phase.
+        const muted = s.muted === true ? ' [muted]' : '';
         // Which layout tab shows it, once there is more than one to tell apart.
         const tab = layout.tabs.length > 1 && tabs.has(s.id) ? `  [${tabs.get(s.id)}]` : '';
         // The team (M46): agents out, agents returned, background shells
@@ -140,7 +143,7 @@ const command: Command = {
         // What a needs-input row waits on (M55), at the end so the columns
         // hold: the tool call as a question, as on the row's agent line.
         const waiting = waitingOnText(s);
-        println(`  ${shortId(s.id)}  ${label}${progress}${phase}  ${age}  ${runningKind(s).padEnd(6)}  ${s.name}${team === '' ? '' : `  ${team}`}${tab}${waiting === null ? '' : `  ${waiting}`}`);
+        println(`  ${shortId(s.id)}  ${label}${progress}${phase}${muted}  ${age}  ${runningKind(s).padEnd(6)}  ${s.name}${team === '' ? '' : `  ${team}`}${tab}${waiting === null ? '' : `  ${waiting}`}`);
         if (s.comment !== null) println(`            ${s.comment}`);
         // The team's members under the row (M9 fix 90), as the sidebar
         // lists them when the row is unfolded; a subagent's line leads with

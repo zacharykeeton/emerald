@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { failedToast } from './toast-store.ts';
-import { describeState, folderName, formatDuration, formatUsd } from '@emerald/shared';
-import type { SessionInfo, Turn } from '@emerald/shared';
+import { describeState, folderName, formatDuration, formatUsd, searchWords } from '@emerald/shared';
+import type { SearchSession, SessionInfo, Turn } from '@emerald/shared';
 import type { HistoryScan, HistorySession, TranscriptTurns } from '../../preload/api.ts';
 import { resumeSession, resumeTranscript, showSessionAuto } from './actions.ts';
 import { focusTerminal } from './focus.ts';
 import { useTranscriptCost } from './history-cost.ts';
-import { focusedProject, groupByProject, matches, promptsText } from './history-model.ts';
+import { focusedProject, groupByProject, hitPieces, hitsCountText, hitsNoteText, matches, promptsText } from './history-model.ts';
+import { clearHistorySearch, requestTurnJump, runHistorySearch, useHistoryHits } from './history-search-store.ts';
 import { Menu } from './Menu.tsx';
 import { useFocusedSession } from './shown-sessions.ts';
 import { publishHistoryTitles } from './history-index.ts';
@@ -217,14 +218,23 @@ export function HistoryPanel() {
             placeholder="Search sessions"
             value={search}
             spellCheck={false}
-            onChange={(e) => setHistorySearch(e.target.value)}
+            onChange={(e) => {
+              // M9 fix 1243: an edit drops the hits, which were found for
+              // the words before it.
+              clearHistorySearch();
+              setHistorySearch(e.target.value);
+            }}
             onKeyDown={(ev) => {
               // Escape clears and hands the keyboard back, as the files
               // filter does; no key here should reach a chord.
               if (ev.key === 'Escape') {
+                clearHistorySearch();
                 setHistorySearch('');
                 focusTerminal();
               }
+              // M9 fix 1243: Enter searches inside the conversations; a
+              // second Enter starts it again.
+              if (ev.key === 'Enter' && searchWords(search).length > 0) runHistorySearch(search);
               ev.stopPropagation();
             }}
           />
@@ -233,6 +243,7 @@ export function HistoryPanel() {
               className="files-filter-clear"
               title="Clear"
               onClick={() => {
+                clearHistorySearch();
                 setHistorySearch('');
                 focusTerminal();
               }}
@@ -261,6 +272,7 @@ export function HistoryPanel() {
             </div>
           );
         })}
+        <ConversationHits search={search} scan={scan} now={now} />
       </div>
       {menu !== null && <RowMenu menu={menu} own={live.get(menu.session.id)} onAct={act} onClose={() => setMenu(null)} />}
     </div>
@@ -457,6 +469,52 @@ function TurnLines({ turn, whole }: { turn: Turn; whole: boolean }) {
           <span className="history-turn-text">{whole ? turn.reply.trim() : firstLine(turn.reply)}</span>
         </div>
       )}
+    </div>
+  );
+}
+
+// M9 fix 1243: the search inside the conversations, under the rows. With
+// words in the box and no search run, a hint that Enter searches; once run,
+// the conversations with a hit, newest first, each with up to three lines
+// marked. No element here is a .history-row, .history-group or
+// .files-empty, which verify:history counts. A hit's click opens the
+// Turns tab at its turn, where the reply shows whole.
+function ConversationHits({ search, scan, now }: { search: string; scan: HistoryScan | null; now: number }) {
+  const hits = useHistoryHits();
+  if (hits === null) {
+    if (searchWords(search).length === 0) return null;
+    return <div className="history-hits-hint">Enter searches inside the conversations</div>;
+  }
+  const note = hitsNoteText(hits);
+  const open = (s: SearchSession, at: number | null) => {
+    requestTurnJump(s.path, at);
+    openTranscriptTab(s.path, 'turns');
+  };
+  return (
+    <div className="history-hits" data-state={hits.state}>
+      <div className="history-hits-heading">
+        In the conversations <span className="history-hits-count">{hitsCountText(hits.sessions.length, hits.capped)}</span>
+      </div>
+      {note !== null && <div className="history-hits-note">{note}</div>}
+      {hits.sessions.map((s) => {
+        const title = scan?.sessions.find((x) => x.id === s.id)?.title ?? s.title ?? s.id.slice(0, 8);
+        const facts = [s.cwd === null ? null : folderName(s.cwd), `${formatDuration(s.lastAt, now)} ago`].filter((x): x is string => x !== null).join(' · ');
+        return (
+          <div key={s.id} className="history-hit-session" data-id={s.id} title={s.path}>
+            <div className="history-hit-title" onClick={() => open(s, s.hits[0]?.at ?? null)} onMouseDown={(ev) => ev.preventDefault()}>
+              {title}
+            </div>
+            <div className="history-hit-facts">{facts}</div>
+            {s.hits.map((h, i) => (
+              <div key={i} className="history-hit" data-at={h.at ?? ''} title={h.line} onClick={() => open(s, h.at)} onMouseDown={(ev) => ev.preventDefault()}>
+                <span className="history-hit-who">{h.who === 'you' ? 'You:' : 'Agent:'}</span>{' '}
+                {hitPieces(h.line, h.marks).map((p, j) => (p.mark ? <mark key={j}>{p.text}</mark> : <span key={j}>{p.text}</span>))}
+              </div>
+            ))}
+            {s.count > s.hits.length && <div className="history-hit-more">{`and ${s.count - s.hits.length} more in this conversation`}</div>}
+          </div>
+        );
+      })}
     </div>
   );
 }

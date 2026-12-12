@@ -5,7 +5,8 @@ import { adoptFrames, allBrowserSlots, browserSlot, dropPageState, framePageStat
 import type { WebviewLike } from './browser-layer.ts';
 import { browserZoomKept } from './daemon-model.ts';
 import { localPageFolders, normalizePath } from './files-model.ts';
-import { wireDrivenPage } from './browser-drive-store.ts';
+import { answerAsk, useBrowserAsk, wireDrivenPage } from './browser-drive-store.ts';
+import type { ShownAsk } from './browser-drive-store.ts';
 import { editTab, getState, useStore } from './store.ts';
 import { getUiState, useUi } from './ui.ts';
 import { paneDropLight } from './drop-zone-model.ts';
@@ -244,6 +245,7 @@ interface FrameProps {
 // the element to its partition and strips node and a preload from it
 // (browser-guard.ts); a page's new window goes to the system browser.
 function Frame({ frameId, paneId, url, root, profile, zoom, viewport, dropZone, dropWord }: FrameProps) {
+  const ask = useBrowserAsk(paneId);
   const hostRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<WebviewLike | null>(null);
   const profileRef = useRef(profile);
@@ -464,7 +466,53 @@ function Frame({ frameId, paneId, url, root, profile, zoom, viewport, dropZone, 
         <div className="browser-host" ref={hostRef} />
       </div>
       {error !== null && <div className="browser-error">{error}</div>}
+      {ask !== null && <AskStrip paneId={paneId} ask={ask} />}
       {dropZone !== null && <div className="drop-overlay" data-drop-zone={dropZone} data-drop-word={dropWord ?? undefined} />}
+    </div>
+  );
+}
+
+// M9 fix 1235: a session's ask to drive a page the person paused, across
+// the top of the page. It never takes the keyboard: no autofocus, both
+// buttons out of the tab order, and a press on either is prevented, so the
+// focus stays where it was (the page, which the person was typing in). A
+// press here is the host's, not the guest's, so it neither pauses,
+// restarts the count nor focuses anything. A press in the host over a page
+// that held the keyboard still takes the focus out of the page with the
+// press prevented (verify:browser-drive's first run read the body focused
+// after Let it drive): the browser moves the focus to the window's own
+// frame, and that lands after the click's handlers, so a put-back in the
+// handler alone is undone. The element that held it at the press gets it
+// back then and twice after, each time only while nothing else holds it.
+function AskStrip({ paneId, ask }: { paneId: string; ask: ShownAsk }) {
+  const held = useRef<Element | null>(null);
+  const press = (ev: { preventDefault(): void }) => {
+    ev.preventDefault();
+    held.current = document.activeElement;
+  };
+  const pick = (answer: 'yes' | 'no') => {
+    const before = held.current;
+    held.current = null;
+    answerAsk(paneId, answer);
+    if (!(before instanceof HTMLElement)) return;
+    const putBack = () => {
+      const now = document.activeElement;
+      if (before.isConnected && now !== before && (now === null || now === document.body)) before.focus({ preventScroll: true });
+    };
+    putBack();
+    setTimeout(putBack, 0);
+    setTimeout(putBack, 150);
+  };
+  return (
+    <div className="browser-ask" role="alert" data-token={ask.token}>
+      <span className="browser-ask-text">{`${ask.by} wants to drive this page`}</span>
+      <span className="browser-ask-count">{ask.count}</span>
+      <button type="button" className="browser-ask-yes" tabIndex={-1} onMouseDown={press} onClick={() => pick('yes')}>
+        Let it drive
+      </button>
+      <button type="button" className="browser-ask-no" tabIndex={-1} onMouseDown={press} onClick={() => pick('no')}>
+        Keep it
+      </button>
     </div>
   );
 }

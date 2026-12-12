@@ -74,6 +74,8 @@ export interface PersistedSession {
   scheme: string | null;
   // The keep-whole mark (M9 fix 773), so it outlives a restart and a resume.
   keepWhole: boolean;
+  // The mute (M9 fix 1232), so it outlives a restart and a resume.
+  muted: boolean;
   createdAt: number;
   // Both null while the session is live. A session that was still live when
   // the daemon died loads with both null: nobody saw it exit.
@@ -135,6 +137,7 @@ export function toPersisted(info: SessionInfo, lastScreen: KeptScreen | null = n
     color: info.color ?? pickSessionColor([]),
     scheme: info.scheme ?? null,
     keepWhole: info.keepWhole === true,
+    muted: info.muted === true,
     createdAt: info.createdAt,
     exitCode: exited ? (info.exitCode ?? null) : null,
     // stateSince is when the state became exited.
@@ -309,6 +312,9 @@ function validateEntry(value: unknown, taken: string[]): PersistedSession | null
   // Files written before M9 fix 773 have no mark; anything but true reads
   // as not marked.
   const keepWhole = value['keepWhole'] === true;
+  // Files written before M9 fix 1232 have no mute; anything but true reads
+  // as not muted.
+  const muted = value['muted'] === true;
   // Files written by a daemon whose pty gave no exit code (M9 fix 831) have
   // no key, and a value of the wrong shape reads as unknown too, rather than
   // dropping the session over it.
@@ -318,7 +324,7 @@ function validateEntry(value: unknown, taken: string[]): PersistedSession | null
   // Files written before M57 have no removed records.
   const removedAt = value['removedAt'] ?? null;
   if (removedAt !== null && typeof removedAt !== 'number') return null;
-  return { id, kind, name, autoName, spawnCwd, args, shell, cwd, groupCwd, claudeSessionId, remoteSessionId, startHead, conversation, transcriptPath, spans, commits, touched, lastPrompt, lastReply, lastPromptAt, lastReplyAt, model, contextPercent, contextWindow, tokens, costUsd, tasks, lastScreen, comment, phase, color, scheme, keepWhole, createdAt, exitCode: exitCodeRead, exitedAt, removedAt };
+  return { id, kind, name, autoName, spawnCwd, args, shell, cwd, groupCwd, claudeSessionId, remoteSessionId, startHead, conversation, transcriptPath, spans, commits, touched, lastPrompt, lastReply, lastPromptAt, lastReplyAt, model, contextPercent, contextWindow, tokens, costUsd, tasks, lastScreen, comment, phase, color, scheme, keepWhole, muted, createdAt, exitCode: exitCodeRead, exitedAt, removedAt };
 }
 
 // The transcript of the conversation resumePlan would resume (the first of

@@ -116,6 +116,8 @@ test('a name, a comment and a scheme past their bounds are refused before the lo
     await assert.rejects(client.request('session.rename', { sessionId, name: 'a\nb' }), { code: 'bad-request', message: 'name must be one line of at most 200 characters' });
     await assert.rejects(client.request('session.set', { sessionId, comment: 'x'.repeat(2001) }), { code: 'bad-request', message: 'comment must be at most 2000 characters' });
     await assert.rejects(client.request('session.set', { sessionId, scheme: 's'.repeat(65) }), { code: 'bad-request', message: 'scheme must be at most 64 characters' });
+    // M9 fix 1232: the mute's shape, checked before the lookup too.
+    await assert.rejects(client.request('session.set', { sessionId, muted: 'yes' as unknown as boolean }), { code: 'bad-request', message: 'muted must be true or false' });
     // At the bound the name reaches the manager, which knows no such session.
     await assert.rejects(client.request('session.rename', { sessionId, name: 'a'.repeat(200) }), { code: 'not-found' });
   } finally {
@@ -424,7 +426,7 @@ test('browser.run relays a command to a window at level 63 and holds the reply (
     const took = Date.now() - started;
     assert.ok(took >= 1050 && took < 3000, `answered false after ${took} ms`);
 
-    await assert.rejects(cli.request('browser.run', { ...ask, verb: 'frob' } as never), { code: 'bad-request', message: 'verb must be one of snapshot, click, hover, drag, fill, key, eval, screenshot, wait, navigate, upload, events, resume' });
+    await assert.rejects(cli.request('browser.run', { ...ask, verb: 'frob' } as never), { code: 'bad-request', message: 'verb must be one of snapshot, click, hover, drag, fill, key, eval, screenshot, wait, navigate, upload, events, resume, ask' });
     // M9 fix 673: resume is a verb, relayed like the rest.
     const resumed = waitFor(app, (m) => m.type === 'browser.requested' && m.verb === 'resume');
     const resumeReply = cli.request('browser.run', { ...ask, verb: 'resume' });
@@ -926,6 +928,48 @@ test('browser.run relays an upload by a CSS selector to a window at level 76 alo
     const runId = (push as { runId: number }).runId;
     assert.deepEqual(push, { type: 'browser.requested', runId, paneId: 'pane-1234567890', verb: 'upload', args: ['#hidden-up', 'C:\\f.txt'], by: 'alpha', timeoutMs: 1000 });
     const answer = { ok: true, text: 'set #hidden-up to C:\\f.txt' };
+    await app.request('browser.done', { runId, answer });
+    assert.deepEqual(await reply, { apps: 1, drivers: 1, answered: true, answer });
+    app.close();
+    cli.close();
+  } finally {
+    await own.close();
+  }
+});
+
+test('browser.run relays ask to a window at level 87 alone (M9 fix 1235)', async () => {
+  const pipe = `${PIPE}-browser-ask`;
+  const own = new PipeServer(manager, layouts, { pipePath: pipe, daemonVersion: 'test', log: silentLogger, browserRunSlackMs: 100 });
+  await own.listen();
+  try {
+    const cli = await PipeClient.connect(pipe);
+    await cli.request('hello', { client: 'cli', protocolVersion: PROTOCOL_VERSION });
+    const ask = { paneId: 'pane-1234567890', verb: 'ask' as const, args: ['5'], by: 'alpha', timeoutMs: 120000 };
+
+    // A window at 86 drives the other verbs and is counted as no driver for ask, with no push.
+    const old = await PipeClient.connect(pipe);
+    await old.request('hello', { client: 'app', protocolVersion: PROTOCOL_VERSION, featureLevel: 86 });
+    await old.request('subscribe', { topics: ['app'] });
+    const heardOld: ServerMessage[] = [];
+    old.on('message', (m: ServerMessage) => heardOld.push(m));
+    assert.deepEqual(await cli.request('browser.run', ask), { apps: 1, drivers: 0 });
+    assert.deepEqual(heardOld.filter((m) => m.type === 'browser.requested'), []);
+    const oldGone = new Promise<void>((resolve) => {
+      const tick = () => (own.clientCount === 1 ? resolve() : setTimeout(tick, 20));
+      tick();
+    });
+    old.close();
+    await oldGone;
+
+    const app = await PipeClient.connect(pipe);
+    await app.request('hello', { client: 'app', protocolVersion: PROTOCOL_VERSION, featureLevel: 87 });
+    await app.request('subscribe', { topics: ['app'] });
+    const requested = waitFor(app, (m) => m.type === 'browser.requested');
+    const reply = cli.request('browser.run', ask);
+    const push = await requested;
+    const runId = (push as { runId: number }).runId;
+    assert.deepEqual(push, { type: 'browser.requested', runId, paneId: 'pane-1234567890', verb: 'ask', args: ['5'], by: 'alpha', timeoutMs: 120000 });
+    const answer = { ok: true, text: 'handed back by the person' };
     await app.request('browser.done', { runId, answer });
     assert.deepEqual(await reply, { apps: 1, drivers: 1, answered: true, answer });
     app.close();

@@ -20,6 +20,10 @@ import {
   sameTranscriptCost,
   sortNewest,
   transcriptsOf,
+  turnAt,
+  hitsCountText,
+  hitsNoteText,
+  hitPieces,
 } from './history-model.ts';
 import type { HistorySession } from '../../preload/api.ts';
 
@@ -341,4 +345,34 @@ test('buildSession titles a row by the /rename, then the ai-title, then the firs
   assert.equal(buildSession('a', 'p', idx('fix it'), { ...head, title: null }, tail, 1)!.title, 'fix it');
   assert.equal(buildSession('a', 'p', undefined, { ...head, title: null }, tail, 1)!.title, '/model opus');
   assert.equal(buildSession('a', 'p', undefined, { ...head, title: null, firstPrompt: null }, tail, 1)!.title, '(no prompt yet)');
+});
+
+// M9 fix 1243: the search inside the conversations, the panel's words and the Turns tab's turn.
+test('turnAt: the last turn begun at or before the hit, else the first; -1 with no turns', () => {
+  const turns = [{ at: 100 }, { at: null }, { at: 300 }];
+  assert.equal(turnAt([], 200), -1);
+  assert.equal(turnAt(turns, 50), 0);
+  assert.equal(turnAt(turns, 200), 0);
+  assert.equal(turnAt(turns, 300), 2);
+  assert.equal(turnAt(turns, 900), 2);
+  assert.equal(turnAt(turns, null), 0);
+});
+
+test('hitsCountText and hitsNoteText: the heading count and the note while running or when nothing holds the words', () => {
+  assert.equal(hitsCountText(1, false), '1 session');
+  assert.equal(hitsCountText(4, false), '4 sessions');
+  assert.equal(hitsCountText(50, true), 'the 50 newest sessions with a hit');
+  assert.equal(hitsNoteText({ state: 'running', done: 3, total: 9, sessions: [] }), 'Searching the conversations, 3 of 9');
+  assert.equal(hitsNoteText({ state: 'done', done: 9, total: 9, sessions: [] }), 'No prompt or reply holds these words');
+  assert.equal(hitsNoteText({ state: 'done', done: 9, total: 9, sessions: [{}] }), null);
+});
+
+test('hitPieces: the line cut at its marks, each mark a piece of its own', () => {
+  assert.deepEqual(hitPieces('The quorum rule', [[4, 10]]), [
+    { text: 'The ', mark: false },
+    { text: 'quorum', mark: true },
+    { text: ' rule', mark: false },
+  ]);
+  assert.deepEqual(hitPieces('quorum', [[0, 6]]), [{ text: 'quorum', mark: true }]);
+  assert.deepEqual(hitPieces('plain', []), [{ text: 'plain', mark: false }]);
 });

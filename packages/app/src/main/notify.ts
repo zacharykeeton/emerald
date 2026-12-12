@@ -29,6 +29,10 @@ export type { NotifyLog, NotifyOutcome };
 
 export interface Notifier {
   post(req: NotifyRequest, opts?: { always?: boolean }): Promise<NotifyOutcome>;
+  // M9 fix 1230: the raise a notification's click makes, for a sidebar row
+  // whose session is on a pane of another window: that window lifted and
+  // its page told to show the session.
+  show(sessionId: string): void;
 }
 
 // Electron's Notification as the policy's toast: its `failed` event
@@ -56,6 +60,9 @@ function electronToast(title: string, body: string, actions?: readonly string[])
 export interface NotifyWindows {
   focused: () => boolean;
   forSession: (sessionId: string) => BrowserWindow | null;
+  // M9 fix 1230: main's liftWindow, which restores, shows and focuses a
+  // window but leaves a harness window (EMERALD_WINDOW=background) where it is.
+  lift: (w: BrowserWindow) => void;
 }
 
 export function createNotifier(windows: NotifyWindows, onClick: (sessionId: string) => void, log: NotifyLog): Notifier {
@@ -64,11 +71,7 @@ export function createNotifier(windows: NotifyWindows, onClick: (sessionId: stri
   const held = process.env['EMERALD_HOME'] !== undefined && logFile === undefined && !always;
   const raise = (sessionId: string): void => {
     const w = windows.forSession(sessionId);
-    if (w !== null && !w.isDestroyed()) {
-      if (w.isMinimized()) w.restore();
-      w.show();
-      w.focus();
-    }
+    if (w !== null && !w.isDestroyed()) windows.lift(w);
     onClick(sessionId);
   };
   // M9 fix 1199: a toast answer the renderer would not send raises the
@@ -79,7 +82,7 @@ export function createNotifier(windows: NotifyWindows, onClick: (sessionId: stri
     if (process.env['EMERALD_HOME'] !== undefined) log('notification answer dropped, the window left where it is under a private EMERALD_HOME');
     else raise(sessionId);
   });
-  return createNotifyPolicy({
+  const policy = createNotifyPolicy({
     logFile,
     always,
     held,
@@ -96,4 +99,5 @@ export function createNotifier(windows: NotifyWindows, onClick: (sessionId: stri
     },
     log,
   });
+  return { post: (req, opts) => policy.post(req, opts), show: raise };
 }

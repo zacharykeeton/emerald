@@ -146,7 +146,9 @@ export const PROTOCOL_VERSION = 1;
 //  85: M9 fix 1191, former.list and former.set, a folder's former folders (former-folders.json), counted with it by activity.totals, which names them in former
 //  86: M9 fix 1204, hosts.set and hosts.json take shell 'cmd', a Windows host whose ssh shell is cmd.exe
 //  86: M9 fix 1206, viewport on a browser view, { width, height? } in CSS pixels from 200 to 3840, the page held at that size inside its pane; dropped, never refused, outside those bounds
-export const DAEMON_FEATURE_LEVEL = 86;
+//  87: M9 fix 1232, muted on SessionInfo and session.set, a session the person muted for good, kept on its record
+//  87: M9 fix 1235, browser.run takes the verb ask, relayed to a window at level 87 alone, answered when the person picks on the pane's strip, the wait runs out or the person has left the pane
+export const DAEMON_FEATURE_LEVEL = 87;
 
 // The level at which the daemon keeps the remote hosts record and pushes
 // hosts.changed (M9 fix 1080).
@@ -274,8 +276,9 @@ export interface Requests {
   // any lower-case hex; it cannot be cleared, every session has one.
   // scheme (M9 fix 244) is a colour scheme's name for this session alone,
   // null clears it back to the window's pick. keepWhole (M9 fix 773) marks
-  // a Claude session whose idle compaction the emerald mod skips.
-  'session.set':    { req: { sessionId: string; comment?: string | null; phase?: SessionPhase | null; color?: string; scheme?: string | null; keepWhole?: boolean }; res: {} };
+  // a Claude session whose idle compaction the emerald mod skips. muted
+  // (M9 fix 1232) mutes a session for good.
+  'session.set':    { req: { sessionId: string; comment?: string | null; phase?: SessionPhase | null; color?: string; scheme?: string | null; keepWhole?: boolean; muted?: boolean }; res: {} };
   'session.ack':    { req: { sessionId: string };                                          res: {} };   // done -> idle when you look at it
   // since: only the bytes after that sequence number; next is the number to
   // pass back for the bytes after these, and oldest is set when the ring had

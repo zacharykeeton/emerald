@@ -718,6 +718,12 @@ export interface SessionInfo {
   // Persisted and kept across a resume; a Claude session only. Optional so
   // a record or a fixture from before the field reads as not marked.
   keepWhole?: boolean;
+  // M9 fix 1232: the person's mute: no pulse, chime, toast or taskbar flash
+  // for this session, a permission ask included, while it still counts on
+  // the taskbar button. Persisted and kept across a resume and a restart.
+  // Optional so a record or a fixture from before the field reads as not
+  // muted.
+  muted?: boolean;
   // M9 fix 812: the state and stateSince an automatic PreCompact found at
   // idle, waiting or done, which its PostCompact puts the row back to. Set
   // and cleared by the reducer; not persisted. Optional so a record or a

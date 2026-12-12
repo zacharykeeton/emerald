@@ -290,6 +290,30 @@ test('compactAsk skips the engine\'s own compaction of a Claude session marked t
     assert.equal(manager.get(id2).info.keepWhole, false, "the mark goes with the shell's Claude");
     assert.equal(manager.get(id2).info.claudeSessionId, null);
     assert.throws(() => manager.set(id2, { keepWhole: true }), refused, 'a plain shell again is refused');
+
+    // M9 fix 1232: the mute lands on the record and in the file, false
+    // clears it, and a shell takes it as well as a Claude session.
+    manager.set('keep-1', { muted: true });
+    assert.equal(manager.get('keep-1').info.muted, true);
+    assert.equal(store.load().find((p) => p.id === 'keep-1')!.muted, true, 'the mute is written to the file');
+    manager.set(id2, { muted: true });
+    assert.equal(manager.get(id2).info.muted, true, 'a shell is muted too');
+    assert.equal(store.load().find((p) => p.id === id2)!.muted, true);
+    const mutedInfo = manager.get(id2).info;
+    manager.set(id2, { muted: true });
+    assert.equal(manager.get(id2).info, mutedInfo, 'the same mute again changes nothing');
+    manager.set('keep-1', { muted: false });
+    assert.equal(manager.get('keep-1').info.muted, false);
+    assert.equal(store.load().find((p) => p.id === 'keep-1')!.muted, false, 'and cleared');
+    // The store's reload gives it back.
+    const reloaded = new SessionManager(silentLogger, { staleCheckIntervalMs: 0, store });
+    try {
+      reloaded.restore();
+      assert.equal(reloaded.get(id2).info.muted, true, 'a restart keeps the mute');
+      assert.equal(reloaded.get('keep-1').info.muted, false);
+    } finally {
+      reloaded.close();
+    }
   } finally {
     manager.killAll();
     manager.close();

@@ -2,6 +2,7 @@
 // so node:test reaches it. browser-driver.ts runs the verbs on a guest's
 // debugger; this file turns what the debugger answers into the lines the
 // CLI prints, and the CLI's words into what the debugger takes.
+import { askWaitOf } from '@emerald/shared';
 
 // The roles a snapshot gives a ref, the controls a click or a fill can
 // act on; a heading is printed with no ref, as a landmark to read by.
@@ -450,10 +451,54 @@ export function downloadName(taken: ReadonlySet<string> | readonly string[], nam
 // which kind: a mouse press or a key press that is not a modifier alone,
 // on a pane a command has driven, not paused already, and outside the
 // driver's own dispatches (synthetic counts those in flight).
-export function pauseFor(state: { driven: boolean; paused: boolean; synthetic: number }, input: { kind: 'mouse'; type: string } | { kind: 'key'; type: string; key: string }): 'click' | 'key' | null {
+export type PersonInput = { kind: 'mouse'; type: string } | { kind: 'key'; type: string; key: string };
+export function pauseFor(state: { driven: boolean; paused: boolean; synthetic: number }, input: PersonInput): 'click' | 'key' | null {
   if (!state.driven || state.paused || state.synthetic > 0) return null;
+  return personPress(input);
+}
+
+// M9 fix 1235: the input half of pauseFor, also what restarts an ask's
+// count: a mouse press, or a key press that is not a modifier alone.
+export function personPress(input: PersonInput): 'click' | 'key' | null {
   if (input.kind === 'mouse') return input.type === 'mouseDown' ? 'click' : null;
   if (input.type !== 'keyDown' && input.type !== 'rawKeyDown') return null;
   if (input.key === 'Control' || input.key === 'Shift' || input.key === 'Alt' || input.key === 'Meta') return null;
   return 'key';
 }
+
+// M9 fix 1235: the ask on a paused page. The quiet after a No, during
+// which a new ask answers No at once; an ask's whole life however often
+// the person's own presses restart its count, 10 s inside the CLI's 120 s
+// budget; and how long main waits for the window's first word (shown, or
+// left), as typeInto waits for the keyboard.
+export const BROWSER_ASK_QUIET_MS = 60_000;
+export const BROWSER_ASK_MAX_MS = 110_000;
+export const BROWSER_ASK_SHOWN_MS = 2000;
+
+export type AskStart = 'not-paused' | 'quiet' | 'left' | 'ask';
+// What an ask does at its start, in this order: a page not paused has
+// nothing to hand back, a No a minute ago stands, a window the person is
+// not at hands over at once with no strip, else the strip is drawn.
+export function askStart(s: { paused: boolean; now: number; quietUntil: number; windowHere: boolean }): AskStart {
+  if (!s.paused) return 'not-paused';
+  if (s.now < s.quietUntil) return 'quiet';
+  if (!s.windowHere) return 'left';
+  return 'ask';
+}
+
+// The wait for one ask: the call's own --wait when it is good, else the setting.
+export function askWaitMs(arg: string | undefined, settingS: number): number {
+  const own = arg === undefined ? null : askWaitOf(arg);
+  return (own ?? settingS) * 1000;
+}
+
+// The words an ask answers with, shared by the driver and its test.
+export const ASK_ANSWERS = {
+  notPaused: { ok: true, text: 'was not paused' },
+  yes: { ok: true, text: 'handed back by the person' },
+  silence: (n: number) => ({ ok: true, text: `handed back with no answer in ${n} s` }),
+  left: { ok: true, text: 'handed back; the person had left the pane' },
+  resumeButton: { ok: true, text: 'handed back by the Resume button' },
+  resumeCli: { ok: true, text: 'handed back by emmer browser resume' },
+  kept: { ok: false, reason: 'paused', text: 'the person kept the page' },
+} as const;

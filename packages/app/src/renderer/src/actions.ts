@@ -66,6 +66,8 @@ import { copiedNote } from './copy-note.ts';
 import { refusalReason, refusedText, type RefusedVerb } from './toast-model.ts';
 import { showToast } from './toast-store.ts';
 import { FREE_MOVE_WAIT_MS, askQuestion, freeAnswerKeys, freeOption, submitMoves } from './screen-prompt-model.ts';
+import { PICK_SETTLE_MS, PICK_SETTLE_POLL_MS, liveSwitchDialog, pickSettle, switchRefusal } from './chat-model.ts';
+import type { PickSettle } from './chat-model.ts';
 
 // Layout and session actions shared by the sidebar, the picker and the
 // keybindings, so the rules live in one place.
@@ -559,6 +561,49 @@ export function sendPrompt(sessionId: string, text: string, opts: { typed?: bool
   return chainOn(promptChains, sessionId, () => sendNow(sessionId, text, opts.typed === true));
 }
 
+// M9 fix 1237: a model or effort pick (`/model <alias>`, `/effort <level>`)
+// from either face. On the same chain as sendPrompt, so its read runs after
+// the previous pick's Enter and hold. A "Switch model?" or "Change effort
+// level?" dialog on the screen, at rest or mid-turn, refuses with its title
+// and nothing is typed, since the pick's letters would land in the dialog
+// and its Enter answer Yes. After the send the chain is held until the
+// pick's own dialog is drawn or the input is back empty (two empty frames
+// in a row, so a frame between the input's clear and the dialog's draw does
+// not end the hold), up to PICK_SETTLE_MS, so a second pick queued behind
+// reads that dialog.
+export function sendPick(sessionId: string, text: string): Promise<PromptOutcome> {
+  return chainOn(promptChains, sessionId, async () => {
+    const session = getState().sessions.get(sessionId);
+    if (session === undefined || markKind(session) !== 'claude') return sendNow(sessionId, text, false);
+    try {
+      const sc = await window.emerald.request('pty.screen', { sessionId });
+      const dialog = liveSwitchDialog(sc.rows);
+      if (dialog !== null) return { kind: 'refused', reason: switchRefusal(dialog.title) };
+    } catch (err) {
+      console.warn('[emerald] pick screen read failed', err);
+    }
+    const out = await sendNow(sessionId, text, false);
+    if (out.kind === 'refused') return out;
+    const until = Date.now() + PICK_SETTLE_MS;
+    let empties = 0;
+    while (Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, PICK_SETTLE_POLL_MS));
+      let settle: PickSettle;
+      try {
+        settle = pickSettle(await window.emerald.request('pty.screen', { sessionId }));
+      } catch {
+        break;
+      }
+      if (settle === 'dialog') break;
+      if (settle === 'empty') {
+        empties++;
+        if (empties >= 2) break;
+      } else empties = 0;
+    }
+    return out;
+  });
+}
+
 // M9 fix 803: a free answer to an AskUserQuestion, typed into its Type
 // something row: the row's digit when the pointer is elsewhere (read until
 // the pointer is there, since the keys after it must land in the field),
@@ -735,6 +780,13 @@ export function setSessionScheme(sessionId: string, scheme: string | null): Prom
 export function setKeepWhole(sessionId: string, on: boolean): Promise<void> {
   recordUse('set-keep-whole');
   return window.emerald.request('session.set', { sessionId, keepWhole: on }).then(() => undefined);
+}
+
+// The mute (M9 fix 1232): the daemon keeps it on the record, so it holds
+// across a restart, a resume and every window.
+export function setSessionMuted(sessionId: string, on: boolean): Promise<void> {
+  recordUse('set-mute');
+  return window.emerald.request('session.set', { sessionId, muted: on }).then(() => undefined);
 }
 
 // Ask a Claude session's mod for its context breakdown (M9 fix 1036): the

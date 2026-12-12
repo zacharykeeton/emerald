@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assistantText, compactNoteText, editCounts, effortFold, effortOf, effortState, forkAgentIds, modRowLine, movesEnd, movesHead, parseSteps, parseTurns, resultText, saidFold, saidState, stepFold, stepFoldEntry, stepFork, stepList, stepState, usageFold, usageList, usageOf, usageState } from './transcript.ts';
+import { SEARCH_HITS_KEPT, SEARCH_LINE_CHARS, assistantText, compactNoteText, hitLine, searchFoldText, searchState, searchTitle, searchWords, editCounts, effortFold, effortOf, effortState, forkAgentIds, modRowLine, movesEnd, movesHead, parseSteps, parseTurns, resultText, saidFold, saidState, stepFold, stepFoldEntry, stepFork, stepList, stepState, usageFold, usageList, usageOf, usageState } from './transcript.ts';
 import { Limits } from './limits.ts';
 import type { Step, StepTurn } from './transcript.ts';
 
@@ -1004,4 +1004,117 @@ test('stepFork: a bash output folded onto a fork fills the fork\'s run and leave
   assert.deepEqual(drawn.kind === 'bash' ? drawn.out : undefined, { stdout: 'hi', stderr: '' });
   const filed = stepList(state)[0]!.steps[0]!;
   assert.equal(filed.kind === 'bash' ? filed.out : undefined, null);
+});
+
+// M9 fix 1243: the search inside the conversations, its pure half.
+const searchUser = (text: string, at: string, extra: Record<string, unknown> = {}) => line({ type: 'user', isSidechain: false, cwd: 'C:\\w\\a', timestamp: at, message: { role: 'user', content: text }, ...extra });
+const searchReply = (content: unknown[], at: string, extra: Record<string, unknown> = {}) => assistant(content, { cwd: 'C:\\w\\a', timestamp: at, ...extra });
+const searchFixture =
+  [
+    searchUser('find the quorum file', '2026-12-01T10:00:00.000Z'),
+    searchReply([{ type: 'thinking', thinking: 'quorum rule here' }, { type: 'text', text: 'Here they are.\nThe Quorum rule is in notes.md.' }], '2026-12-01T10:00:05.000Z'),
+    searchReply([{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'grep quorum notes.md' } }], '2026-12-01T10:00:06.000Z'),
+    line({ type: 'user', timestamp: '2026-12-01T10:00:07.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'quorum: 3' }] } }),
+    searchReply([{ type: 'text', text: 'quorum in the side chain' }], '2026-12-01T10:00:08.000Z', { isSidechain: true }),
+    searchUser('<task-notification><summary>quorum task done</summary></task-notification>', '2026-12-01T10:00:09.000Z'),
+    searchReply([{ type: 'text', text: 'alpha only' }, { type: 'text', text: 'beta only' }], '2026-12-01T10:00:10.000Z'),
+    searchReply([{ type: 'text', text: 'alpha and beta together' }], '2026-12-01T10:00:11.000Z'),
+  ].join('\n') + '\n';
+
+test('searchWords: lowercased, split on whitespace, blanks and repeats dropped', () => {
+  assert.deepEqual(searchWords('  Quorum  rule\tQUORUM\n'), ['quorum', 'rule']);
+  assert.deepEqual(searchWords('   '), []);
+});
+
+test('searchFoldText: prompts and reply text parts are hits; tool calls, results, thinking, side chains and notifications are not', () => {
+  const state = searchState(searchWords('quorum'));
+  searchFoldText(state, searchFixture);
+  assert.equal(state.count, 2);
+  assert.deepEqual(
+    state.hits.map((h) => [h.who, h.line]),
+    [
+      ['you', 'find the quorum file'],
+      ['agent', 'The Quorum rule is in notes.md.'],
+    ],
+  );
+  assert.deepEqual(state.hits[1]!.marks, [[4, 10]]);
+  assert.equal(state.hits[0]!.at, Date.parse('2026-12-01T10:00:00.000Z'));
+  assert.equal(state.cwd, 'C:\\w\\a');
+});
+
+test('searchFoldText: every word in one reply part, never across two', () => {
+  const state = searchState(searchWords('alpha beta'));
+  searchFoldText(state, searchFixture);
+  assert.equal(state.count, 1);
+  assert.equal(state.hits[0]!.line, 'alpha and beta together');
+});
+
+test('searchFoldText: a line before since gives no hit, and the first prompt is still kept', () => {
+  const state = searchState(['quorum'], Date.parse('2026-12-01T10:00:03.000Z'));
+  searchFoldText(state, searchFixture);
+  assert.equal(state.count, 1);
+  assert.equal(state.hits[0]!.who, 'agent');
+  assert.equal(state.firstPrompt, 'find the quorum file');
+});
+
+test('searchFoldText: past SEARCH_HITS_KEPT every hit is counted and three kept', () => {
+  const lines = Array.from({ length: 5 }, (_, i) => searchUser(`ledger ${i}`, `2026-12-01T10:0${i}:00.000Z`)).join('\n');
+  const state = searchState(['ledger']);
+  searchFoldText(state, lines);
+  assert.equal(SEARCH_HITS_KEPT, 3);
+  assert.equal(state.count, 5);
+  assert.deepEqual(
+    state.hits.map((h) => h.line),
+    ['ledger 0', 'ledger 1', 'ledger 2'],
+  );
+});
+
+test('searchFoldText: a word holding a quote is found through its escaped needle', () => {
+  const state = searchState(searchWords('say "hi"'));
+  searchFoldText(state, `${searchUser('first', '2026-12-01T10:00:00.000Z')}\n${searchUser('then say "hi" back', '2026-12-01T10:01:00.000Z')}\n`);
+  assert.equal(state.count, 1);
+  assert.equal(state.hits[0]!.line, 'then say "hi" back');
+});
+
+test('searchFoldText: a fold fed two chunks cut at a newline answers as one fed the whole', () => {
+  const whole = searchState(['quorum']);
+  searchFoldText(whole, searchFixture);
+  const cut = searchFixture.indexOf('\n', searchFixture.length / 2) + 1;
+  const split = searchState(['quorum']);
+  searchFoldText(split, searchFixture.slice(0, cut));
+  searchFoldText(split, searchFixture.slice(cut));
+  assert.deepEqual({ ...split, needles: null }, { ...whole, needles: null });
+});
+
+test('hitLine: a long line is a window around the first word with an ellipsis at each cut end, no longer than SEARCH_LINE_CHARS', () => {
+  const text = `${'a'.repeat(200)} quorum ${'b'.repeat(193)}`;
+  const { line: shown, marks } = hitLine(text, ['quorum']);
+  assert.equal(shown.length, SEARCH_LINE_CHARS);
+  assert.ok(shown.startsWith('…') && shown.endsWith('…'));
+  assert.equal(shown.slice(1, 41), `${'a'.repeat(39)} `);
+  assert.deepEqual(marks, [[41, 47]]);
+  // Near the end, the window ends there and only the start is cut.
+  const tail = hitLine(`${'a'.repeat(390)} quorum`, ['quorum']);
+  assert.equal(tail.line.length, SEARCH_LINE_CHARS);
+  assert.ok(tail.line.startsWith('…') && tail.line.endsWith('quorum'));
+});
+
+test('hitLine: the line with the most words, and overlapping marks merged', () => {
+  const r = hitLine('one quorum\n  quorums rule here  \n', ['quorum', 'orums', 'rule']);
+  assert.equal(r.line, 'quorums rule here');
+  assert.deepEqual(r.marks, [
+    [0, 7],
+    [8, 12],
+  ]);
+});
+
+test('searchTitle: the last rename, else the ai title, else the first prompt cut at 60', () => {
+  const s = searchState(['x']);
+  assert.equal(searchTitle(s), null);
+  searchFoldText(s, `${searchUser(`${'p'.repeat(70)}\nmore`, '2026-12-01T10:00:00.000Z')}\n`);
+  assert.equal(searchTitle(s), `${'p'.repeat(59)}…`);
+  searchFoldText(s, `${line({ type: 'ai-title', aiTitle: 'Claude named it' })}\n`);
+  assert.equal(searchTitle(s), 'Claude named it');
+  searchFoldText(s, `${line({ type: 'custom-title', customTitle: 'one' })}\n${line({ type: 'custom-title', customTitle: 'two' })}\n`);
+  assert.equal(searchTitle(s), 'two');
 });

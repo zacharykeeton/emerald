@@ -8,6 +8,7 @@ import { startOtherWindowWrites } from './other-window.ts';
 import { startWindowDropTarget } from './window-drop.ts';
 import { platformMark } from './mac-window-model.ts';
 import { startErrorStacks } from './error-stack.ts';
+import { startKeepAwake } from './ui.ts';
 import './style.css';
 
 // M9 fix 1023: a Mac window's <html> says so before the first paint, so
@@ -33,6 +34,8 @@ startMarkClock();
 startWindowZoom();
 // M9 fix 927: this window as the target of another window's drag.
 startWindowDropTarget();
+// M9 fix 1242: main hears the keep-awake setting before it holds anything.
+startKeepAwake();
 
 // No StrictMode: its double-mounted effects would attach and detach the PTY
 // twice in development, producing two replays.

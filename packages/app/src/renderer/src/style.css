@@ -16733,3 +16733,99 @@ div.rail-context-head-row:hover {
 .pane-title[data-squeeze="10"] .pane-collapse {
   display: none;
 }
+
+/* M9 fix 1232: the mute's mark on a row, the hush button's crossed speaker
+   without its border, dimmed, so a mute never reads as a hush. */
+.sidebar-row-muted {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+/* M9 fix 1235: a session's ask to drive a page the person paused, a strip
+   across the top of the page over its scroll box. No animation; the count
+   changes its text alone. */
+.browser-ask { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; box-sizing: border-box; background: var(--title-bg); border-bottom: 1px solid var(--line-strong); }
+.browser-ask-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-ask-count { flex: none; color: var(--focus); font-variant-numeric: tabular-nums; }
+.browser-ask-yes, .browser-ask-no { flex: none; }
+
+/* M9 fix 1243: the search inside the conversations, under the Sessions
+   tab's rows, and the hit's turn in the Turns tab. Static. */
+.history-hits {
+  border-top: 1px solid var(--gutter);
+}
+
+.history-hits-heading {
+  padding: 5px 8px;
+  color: var(--fg);
+  font-weight: 600;
+  user-select: none;
+}
+
+.history-hits-count {
+  color: var(--muted);
+  font-weight: normal;
+  margin-left: 4px;
+}
+
+.history-hits-hint,
+.history-hits-note {
+  padding: 4px 8px 4px 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.history-hit-session {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid var(--gutter);
+  user-select: none;
+}
+
+.history-hit-title {
+  color: var(--fg);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.history-hit-facts,
+.history-hit-more {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.history-hit {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.history-hit:hover,
+.history-hit-title:hover {
+  background: var(--row-hover);
+}
+
+.history-hit-who {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.history-hit mark {
+  background: var(--find-match);
+  color: inherit;
+  border-radius: 2px;
+}
+
+.transcript-turn[data-hit] {
+  box-shadow: inset 2px 0 0 var(--find-active-border);
+}

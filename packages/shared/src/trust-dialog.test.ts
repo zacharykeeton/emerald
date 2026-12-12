@@ -130,6 +130,114 @@ test('trustDialog reads the form for a folder whose settings pre-approve tools, 
   assert.equal(d.pathDropped, true);
 });
 
+// M9 fix 1239: the trust dialog as Claude Code 2.1.346 drew it at 8 x 42, a
+// real Claude spawned on no pane under a private home and its screen read
+// over the pipe (scratch driver emerald-wt/trust-narrow-capture1239.mjs; the
+// same 41 rows on four reads over 7 s). Every line wraps; the heading and
+// the folder's path had scrolled off. The blank rows inside a line (`rust`,
+// blank, `this`) are Ink's wrap with trim off drawing the space after a full
+// row on a row of its own.
+const CAPTURED_8 = [
+  ' moment', ' to', ' review', '', " what's", ' in', ' this', ' folder', '', ' first.',
+  ' Claude', " Code'", ' ll be', ' able', ' to', ' read,', ' edit,', ' and ex', ' ecute', ' files', ' here.',
+  ' Securi', ' ty', ' guide', '',
+  ' ❯ No,', '   exit', '   Yes,', '   I t', '   rust', '', '   this', '   fol', '   der', '',
+  ' enter', ' to con', ' firm ·', ' esc', ' to', ' cancel',
+];
+
+test('trustDialog reads the dialog a narrow pane wrapped, its options joined across rows (M9 fix 1239)', () => {
+  assert.ok(CAPTURED_8.every((r) => r.length <= 8));
+  const d = trustDialog(CAPTURED_8);
+  assert.ok(d);
+  assert.deepEqual(d.options, [
+    { label: 'No, exit', pick: 'no', pointer: true },
+    { label: 'Yes, I trust this folder', pick: 'yes', pointer: false },
+  ]);
+  assert.equal(trustKeys(d, 'yes'), '\x1b[B\r');
+  assert.equal(trustKeys(d, 'no'), '\r');
+  // No heading on the screen: the text is every row above the options.
+  assert.equal(d.pathDropped, false);
+  assert.equal(d.lines[0], 'moment');
+  assert.equal(d.lines[d.lines.length - 1], 'guide');
+  assert.equal(switchDialog(CAPTURED_8), null);
+});
+
+// Ink's wrap as a narrow pane draws it (wrap-ansi, hard and trim off): words
+// greedy, a word longer than the row broken hard, and the space after a row
+// filled exactly put on a row of its own, which the screen reads blank.
+function inkWrap(text: string, width: number): string[] {
+  const rows: string[] = [];
+  let row = '';
+  for (const word of text.split(' ')) {
+    if (row !== '' && row.length + 1 + word.length <= width) {
+      row += ' ' + word;
+      continue;
+    }
+    if (row !== '') {
+      rows.push(row);
+      if (row.length === width) rows.push('');
+    }
+    let rest = word;
+    while (rest.length > width) {
+      rows.push(rest.slice(0, width));
+      rest = rest.slice(width);
+    }
+    row = rest;
+  }
+  if (row !== '') rows.push(row);
+  return rows;
+}
+const text8 = (text: string) => inkWrap(text, 6).map((r) => (r === '' ? '' : ' ' + r));
+// An option at 8 columns: `lead` on its first row, its words in what is
+// left, continuation rows under the words or, with `flush`, at the margin.
+const option8 = (text: string, lead: string, flush = false) =>
+  inkWrap(text, 8 - lead.length).map((r, i) => (r === '' ? '' : (i === 0 ? lead : flush ? ' ' : ' '.repeat(lead.length)) + r));
+
+// CAPTURED rewrapped by hand at 8 columns, the heading and path included.
+const narrowTrust = (flush: boolean) => [
+  '',
+  '─'.repeat(8),
+  ...text8('Accessing workspace:'),
+  '',
+  ...text8('C:\\Users\\someone\\AppData\\Local\\Temp\\emerald-verify\\trust-1792'),
+  '',
+  ...text8('Quick safety check: Is this a project you created or one you trust?'),
+  '',
+  ...text8('Security guide'),
+  '',
+  ...option8('No, exit', ' ❯ ', flush),
+  ...option8('Yes, I trust this folder', '   ', flush),
+  '',
+  ...text8('Enter to confirm · Esc to cancel'),
+];
+
+test('trustDialog joins option rows drawn at the margin or under the words, and is null when the words stop matching (M9 fix 1239)', () => {
+  for (const flush of [false, true]) {
+    const rows = narrowTrust(flush);
+    assert.ok(rows.every((r) => r.length <= 8), JSON.stringify(rows));
+    const d = trustDialog(rows);
+    assert.ok(d, `flush ${flush}`);
+    assert.deepEqual(d.options, [
+      { label: 'No, exit', pick: 'no', pointer: true },
+      { label: 'Yes, I trust this folder', pick: 'yes', pointer: false },
+    ]);
+    assert.equal(trustKeys(d, 'yes'), '\x1b[B\r');
+    // The heading broken inside its words is one line; the path under it is
+    // left out (M9 fix 847).
+    assert.equal(d.pathDropped, true);
+    assert.equal(trustParagraphs(d.lines)[0], 'Accessing workspace:');
+    assert.ok(!d.lines.some((l) => l.includes('1792') || l.includes('trust-')), JSON.stringify(d.lines));
+    assert.equal(d.lines[d.lines.length - 1], 'guide');
+  }
+  const rows = narrowTrust(false);
+  const word = rows.indexOf('   trust');
+  assert.ok(word > 0, JSON.stringify(rows));
+  assert.equal(trustDialog(rows.map((r, i) => (i === word ? '   trusted' : r))), null);
+  // A wrapped Yes with no No within three rows of it.
+  assert.equal(trustDialog([...option8('No, exit', ' ❯ '), '', '', '', '', ...option8('Yes, I trust this folder', '   ')]), null);
+  assert.equal(trustDialog(option8('Yes, I trust this folder', '   ')), null);
+});
+
 test('trustDialog with no heading takes the rows under the rule', () => {
   const rows = ['old output', RULE, ' Is this folder yours?', '', ' ❯ No, exit', '   Yes, I trust this folder'];
   assert.deepEqual(trustDialog(rows)?.lines, ['Is this folder yours?']);
@@ -215,4 +323,60 @@ test('switchDialog is null under a prompt box, for the trust dialog, and without
   assert.equal(switchDialog(EFFORT_ROWS.filter((r) => r !== ' Change effort level?')), null);
   assert.equal(switchDialog([' Change effort level?', '   2. No, go back']), null);
   assert.equal(switchDialog([]), null);
+});
+
+test('switchDialog reads a dialog a narrow pane wrapped: its title and both options joined across rows (M9 fix 1239)', () => {
+  // MODEL_ROWS at 8 columns (no capture of the switch dialog exists; fix
+  // 976's rows are the bundle's strings): the paragraph runs past the old
+  // twelve-row window and a lone wrapped space falls inside the title.
+  const model = [
+    '─'.repeat(8),
+    ...text8('Switch model?'),
+    ...text8('Your next response will be slower and use more tokens'),
+    '',
+    ...text8('This conversation is cached for the current model. Switching to Opus 5.5 means the full history gets re-read on your next message.'),
+    '',
+    ...option8('Yes, switch to Opus 5.5', '   '),
+    ...option8('No, go back', ' ❯ '),
+  ];
+  assert.ok(model.every((r) => r.length <= 8), JSON.stringify(model));
+  assert.ok(model.indexOf(' model?') - model.indexOf(' Switch') > 1, 'a lone wrapped space inside the title');
+  const d = switchDialog(model);
+  assert.ok(d);
+  assert.equal(d.title, 'Switch model?');
+  assert.deepEqual(d.options.map((o) => o.pick), ['yes', 'no']);
+  assert.deepEqual(d.options.map((o) => o.pointer), [false, true]);
+  assert.deepEqual(d.options.map((o) => o.key), [null, null]);
+  assert.equal(d.options[1]!.label, 'No, go back');
+  assert.ok(d.options[0]!.label.startsWith('Yes,'));
+  assert.equal(d.options[0]!.label.replace(/\s+/g, ''), 'Yes,switchtoOpus5.5');
+  assert.equal(trustKeys(d, 'yes'), '\x1b[A\r');
+  // EFFORT_ROWS at 8 columns: the pointer and the digit take six, so the
+  // words wrap at two, every longer word broken hard and a lone space after
+  // nearly every row.
+  const effort = [
+    'old',
+    '─'.repeat(8),
+    ...text8('Change effort level?'),
+    ...text8('Your next response will be slower and use more tokens'),
+    '',
+    ...text8('This conversation is cached for the current effort level. Switching to high means the full history gets re-read on your next message.'),
+    '',
+    ...option8('Yes, switch to high', ' ❯ 1. '),
+    ...option8('No, go back', '   2. '),
+    '',
+    ...text8('Enter to confirm · Esc to cancel'),
+  ];
+  assert.ok(effort.every((r) => r.length <= 8), JSON.stringify(effort));
+  const e = switchDialog(effort);
+  assert.ok(e);
+  assert.equal(e.title, 'Change effort level?');
+  assert.deepEqual(e.options.map((o) => o.key), ['1', '2']);
+  assert.deepEqual(e.options.map((o) => o.pointer), [true, false]);
+  assert.equal(e.options[1]!.label, 'No, go back');
+  assert.equal(e.options[0]!.label.replace(/\s+/g, ''), 'Yes,switchtohigh');
+  // Under a prompt box it is a reply quoting the dialog, and without its
+  // title no dialog.
+  assert.equal(switchDialog([...effort, '─'.repeat(8), '❯ ', '─'.repeat(8)]), null);
+  assert.equal(switchDialog(model.filter((r) => r !== ' Switch' && r !== ' model?')), null);
 });

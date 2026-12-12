@@ -12,10 +12,10 @@
 // (emerald:browser-guest), since main never sees the pane tree.
 import fs from 'node:fs';
 import path from 'node:path';
-import { ipcMain, webContents, type DownloadItem, type WebContents } from 'electron';
-import { browserUrl, dragOffset, pagePoint, stepZoomLevel, zoomKeptAcross } from '@emerald/shared';
+import { BrowserWindow, ipcMain, webContents, type DownloadItem, type WebContents } from 'electron';
+import { BROWSER_ASK_PICKS_S, BROWSER_ASK_WAIT_S, browserUrl, dragOffset, pagePoint, stepZoomLevel, zoomKeptAcross } from '@emerald/shared';
 import type { BrowserAnswer, BrowserVerb, Requests, ServerMessage } from '@emerald/shared';
-import { BROWSER_DRAG_PAUSE_MS, BROWSER_DRAG_STEPS, BROWSER_MARK_LINGER_MS, BROWSER_WAIT_POLL_MS, EventLog, centre, downloadName, dragPath, FILL_TARGET_FN, FILL_HELD_FN, fillHeld, fillPlan, fromElectron, holdIdleMs, keySpec, pageThrew, parseRef, parseRegion, pauseFor, pngSize, screenshotLine, screenshotName, shotScale, snapshotOf, waitExpression, type AxNode, type BrowserEvent, type FillTarget, type SnapshotFilter, type SnapshotRow } from './browser-drive-model.ts';
+import { ASK_ANSWERS, BROWSER_ASK_MAX_MS, BROWSER_ASK_QUIET_MS, BROWSER_ASK_SHOWN_MS, BROWSER_DRAG_PAUSE_MS, BROWSER_DRAG_STEPS, BROWSER_MARK_LINGER_MS, BROWSER_WAIT_POLL_MS, EventLog, askStart, askWaitMs, centre, downloadName, dragPath, FILL_TARGET_FN, FILL_HELD_FN, fillHeld, fillPlan, fromElectron, holdIdleMs, keySpec, pageThrew, parseRef, parseRegion, pauseFor, personPress, pngSize, screenshotLine, screenshotName, shotScale, snapshotOf, waitExpression, type AxNode, type BrowserEvent, type FillTarget, type SnapshotFilter, type SnapshotRow } from './browser-drive-model.ts';
 
 // The pane's driven mark, pushed to the window as emerald:browser-drive.
 export type DriveState = { by: string; running: boolean; paused: boolean } | null;
@@ -53,6 +53,26 @@ export interface BrowserDriver {
 
 type Requested = Extract<ServerMessage, { type: 'browser.requested' }>;
 
+// M9 fix 1235: an ask on a paused page, from its send to the window until
+// its answer. One per pane: a second asker joins the waiters.
+interface Asking {
+  token: number;
+  by: string;
+  waitMs: number;
+  until: number;
+  started: number;
+  // Whether the window drew the strip; the count runs from then.
+  shown: boolean;
+  waiters: Array<(answer: BrowserAnswer) => void>;
+  first: NodeJS.Timeout | null;
+  silence: NodeJS.Timeout | null;
+  ceiling: NodeJS.Timeout | null;
+  // The window hosting the page, kept from the start so a guest destroyed
+  // mid-ask changes nothing; and the off for its blur and minimize.
+  host: WebContents | null;
+  off: (() => void) | null;
+}
+
 interface Pane {
   contents: WebContents | null;
   // Full navigations of the main frame since the guest registered.
@@ -81,6 +101,10 @@ interface Pane {
   busy: boolean;
   // M9 fix 966: the page's own zoom read as its window began to reload, for the fresh guest the reload makes for this pane; taken by that guest's first load.
   keptZoom: { url: string; level: number } | null;
+  // M9 fix 1235: the ask counting on this pane, and until when a No keeps
+  // the page with no strip (0 for no quiet).
+  ask: Asking | null;
+  quietUntil: number;
 }
 
 class Failed extends Error {}
@@ -94,7 +118,7 @@ export function wireBrowserDriver(client: DriverClient, opts: DriverOptions): Br
   const paneOf = (id: string): Pane => {
     let p = panes.get(id);
     if (p === undefined) {
-      p = { contents: null, navigations: 0, refs: null, rows: new Map(), regions: new Map(), refsAt: 0, chain: Promise.resolve(), runs: 0, events: new EventLog(), driven: false, paused: false, synthetic: 0, by: 'emmer', hold: null, busy: false, keptZoom: null };
+      p = { contents: null, navigations: 0, refs: null, rows: new Map(), regions: new Map(), refsAt: 0, chain: Promise.resolve(), runs: 0, events: new EventLog(), driven: false, paused: false, synthetic: 0, by: 'emmer', hold: null, busy: false, keptZoom: null, ask: null, quietUntil: 0 };
       panes.set(id, p);
     }
     return p;
@@ -246,6 +270,13 @@ export function wireBrowserDriver(client: DriverClient, opts: DriverOptions): Br
       const h = holder();
       if (h === null) return;
       const [id, pane] = h;
+      // M9 fix 1235: the person's own press in a page whose ask is counting
+      // restarts the count, since they are still at it.
+      if (pane.paused && pane.ask !== null && pane.synthetic === 0) {
+        const press = personPress(input);
+        if (press !== null) restartAsk(id, pane, press);
+        return;
+      }
       const kind = pauseFor(pane, input);
       if (kind === null) return;
       pane.paused = true;
@@ -287,22 +318,181 @@ export function wireBrowserDriver(client: DriverClient, opts: DriverOptions): Br
     }
   };
 
-  const resume = (paneId: string, how: string): boolean => {
+  // tail is everything after "resumed" in the log line (M9 fix 1235: the
+  // ask's handovers read ", the person had left the pane"). A Resume ends
+  // a No's quiet, and one during an ask ends the ask with duringAsk.
+  const resume = (paneId: string, tail: string, duringAsk?: BrowserAnswer): boolean => {
     const p = panes.get(paneId);
-    if (p === undefined || !p.paused) return false;
+    if (p === undefined) return false;
+    p.quietUntil = 0;
+    if (p.ask !== null && duringAsk !== undefined) endAsk(paneId, p, duringAsk);
+    if (!p.paused) return false;
     p.paused = false;
     const mine = ++p.runs;
     opts.push(paneId, { by: p.by, running: false, paused: false });
     setTimeout(() => {
       if (p.runs === mine && !p.paused) opts.push(paneId, null);
     }, BROWSER_MARK_LINGER_MS);
-    opts.log(`browser: pane ${paneId.slice(0, 8)} resumed by ${how}`);
+    opts.log(`browser: pane ${paneId.slice(0, 8)} resumed${tail}`);
     return true;
   };
 
   ipcMain.on('emerald:browser-resume', (event, paneId: unknown) => {
     if (typeof paneId !== 'string' || !opts.isWindow(event.sender)) return;
-    resume(paneId, 'the Resume button');
+    resume(paneId, ' by the Resume button', ASK_ANSWERS.resumeButton);
+  });
+
+  // M9 fix 1235: the ask on a paused page. The window draws a strip across
+  // the top of the page while the person is still at the pane, and their
+  // Yes, their No, the wait running out or their leaving answers it. Main
+  // cannot see the pane tree, so whether the pane is the focused one of the
+  // tab on show is the window's to say; whether the window is in front and
+  // not minimized is main's own read. Under EMERALD_WINDOW=background the
+  // window never holds the OS's focus, so the window reads document.hasFocus()
+  // in place of isFocused(), which the harness's focus emulation answers.
+  const background = process.env['EMERALD_WINDOW'] === 'background';
+  let askWaitS = BROWSER_ASK_WAIT_S;
+  let askSeq = 0;
+  // M9 fix 1236: the ask's wait as set on the app menu, sent by each window
+  // at its start and on each pick; a window starting at the default logs nothing.
+  ipcMain.on('emerald:browser-ask-wait', (event, seconds: unknown) => {
+    if (!opts.isWindow(event.sender) || typeof seconds !== 'number' || !BROWSER_ASK_PICKS_S.includes(seconds)) return;
+    if (seconds === askWaitS) return;
+    askWaitS = seconds;
+    opts.log(`browser: the ask waits ${seconds} s`);
+  });
+  const windowOf = (host: WebContents | null): BrowserWindow | null => {
+    if (host === null || host.isDestroyed()) return null;
+    return BrowserWindow.fromWebContents(host);
+  };
+  const hostOf = (p: Pane): WebContents | null => {
+    const c = p.contents;
+    if (c === null || c.isDestroyed()) return null;
+    return c.hostWebContents ?? null;
+  };
+  const sendAsk = (host: WebContents | null, paneId: string, ask: { token: number; by: string; until: number; readFocus: boolean } | null): void => {
+    if (host === null || host.isDestroyed()) return;
+    host.send('emerald:browser-ask', paneId, ask);
+  };
+  // Ends the ask: its timers and listeners gone, the strip taken down, every
+  // asker answered.
+  function endAsk(paneId: string, p: Pane, answer: BrowserAnswer): void {
+    const a = p.ask;
+    if (a === null) return;
+    p.ask = null;
+    for (const t of [a.first, a.silence, a.ceiling]) if (t !== null) clearTimeout(t);
+    a.off?.();
+    sendAsk(a.host, paneId, null);
+    for (const w of a.waiters) w(answer);
+  }
+  const short8 = (id: string) => id.slice(0, 8);
+  // The ask's own handovers: its answer first, so the resume finds no ask.
+  const handOver = (paneId: string, p: Pane, tail: string, answer: BrowserAnswer): void => {
+    endAsk(paneId, p, answer);
+    resume(paneId, tail);
+  };
+  const handOverLeft = (paneId: string, p: Pane): void => handOver(paneId, p, ', the person had left the pane', ASK_ANSWERS.left);
+  const keep = (paneId: string, p: Pane, line: string): void => {
+    opts.log(`browser: pane ${short8(paneId)} ${line}`);
+    p.quietUntil = Date.now() + BROWSER_ASK_QUIET_MS;
+    endAsk(paneId, p, ASK_ANSWERS.kept);
+  };
+  const armSilence = (paneId: string, p: Pane, a: Asking): void => {
+    if (a.silence !== null) clearTimeout(a.silence);
+    a.silence = setTimeout(() => {
+      if (p.ask !== a) return;
+      handOver(paneId, p, ' by no answer', ASK_ANSWERS.silence(Math.round(a.waitMs / 1000)));
+    }, Math.max(0, a.until - Date.now()));
+  };
+  // The strip is up: the count runs, the ask's whole life is capped, and
+  // (unless under the harness) a blur or a minimize of the window hands over.
+  const countFrom = (paneId: string, p: Pane, a: Asking): void => {
+    a.shown = true;
+    if (a.first !== null) clearTimeout(a.first);
+    a.first = null;
+    opts.log(`browser: pane ${short8(paneId)} asked for ${a.by}, waiting ${Math.round(a.waitMs / 1000)} s`);
+    armSilence(paneId, p, a);
+    a.ceiling = setTimeout(() => {
+      if (p.ask === a) keep(paneId, p, 'kept, the person still in the page at the ask\'s end');
+    }, Math.max(0, a.started + BROWSER_ASK_MAX_MS - Date.now()));
+    const win = windowOf(a.host);
+    if (background || win === null) return;
+    const onMinimize = () => {
+      if (p.ask === a) handOverLeft(paneId, p);
+    };
+    // A blur is read again a tick later, so a focus change inside the
+    // window reported as a blur, if one ever is, costs nothing.
+    const onBlur = () => {
+      setTimeout(() => {
+        if (p.ask === a && (win.isDestroyed() || !win.isFocused())) handOverLeft(paneId, p);
+      }, 0);
+    };
+    win.on('minimize', onMinimize);
+    win.on('blur', onBlur);
+    a.off = () => {
+      if (win.isDestroyed()) return;
+      win.off('minimize', onMinimize);
+      win.off('blur', onBlur);
+    };
+  };
+  function restartAsk(paneId: string, p: Pane, press: 'click' | 'key'): void {
+    const a = p.ask;
+    if (a === null || !a.shown) return;
+    a.until = Date.now() + a.waitMs;
+    armSilence(paneId, p, a);
+    sendAsk(a.host, paneId, { token: a.token, by: a.by, until: a.until, readFocus: background });
+    opts.log(`browser: pane ${short8(paneId)} ask restarted by the person's ${press}`);
+  }
+
+  const askOn = async (req: Requested): Promise<BrowserAnswer> => {
+    const paneId = req.paneId;
+    const p = paneOf(paneId);
+    const existing = p.ask;
+    if (existing !== null) return new Promise<BrowserAnswer>((resolve) => existing.waiters.push(resolve));
+    const host = hostOf(p);
+    const win = windowOf(host);
+    const windowHere = win !== null && !win.isMinimized() && (background || win.isFocused());
+    switch (askStart({ paused: p.paused, now: Date.now(), quietUntil: p.quietUntil, windowHere })) {
+      case 'not-paused':
+        return ASK_ANSWERS.notPaused;
+      case 'quiet':
+        opts.log(`browser: pane ${short8(paneId)} kept, asked again within a minute of a No`);
+        return ASK_ANSWERS.kept;
+      case 'left':
+        p.by = req.by;
+        resume(paneId, ', the person had left the pane');
+        return ASK_ANSWERS.left;
+      case 'ask':
+        break;
+    }
+    // The mark after the handover names the asker.
+    p.by = req.by;
+    const waitMs = askWaitMs(req.args[0], askWaitS);
+    const started = Date.now();
+    const a: Asking = { token: ++askSeq, by: req.by, waitMs, until: started + waitMs, started, shown: false, waiters: [], first: null, silence: null, ceiling: null, host, off: null };
+    p.ask = a;
+    const answered = new Promise<BrowserAnswer>((resolve) => a.waiters.push(resolve));
+    // No word from the window in time is the same as its 'left'.
+    a.first = setTimeout(() => {
+      if (p.ask === a && !a.shown) handOverLeft(paneId, p);
+    }, BROWSER_ASK_SHOWN_MS);
+    sendAsk(host, paneId, { token: a.token, by: a.by, until: a.until, readFocus: background });
+    return answered;
+  };
+
+  ipcMain.on('emerald:browser-asked', (event, token: unknown, answer: unknown) => {
+    if (!opts.isWindow(event.sender) || typeof token !== 'number') return;
+    if (answer !== 'shown' && answer !== 'yes' && answer !== 'no' && answer !== 'left') return;
+    for (const [paneId, p] of panes) {
+      const a = p.ask;
+      if (a === null || a.token !== token) continue;
+      if (answer === 'shown') {
+        if (!a.shown) countFrom(paneId, p, a);
+      } else if (answer === 'yes') handOver(paneId, p, ' by the ask', ASK_ANSWERS.yes);
+      else if (answer === 'no') keep(paneId, p, 'kept by the person');
+      else handOverLeft(paneId, p);
+      return;
+    }
   });
 
   ipcMain.on('emerald:browser-guest', (event, paneId: unknown, id: unknown) => {
@@ -317,10 +507,20 @@ export function wireBrowserDriver(client: DriverClient, opts: DriverOptions): Br
   client.on('message', (msg) => {
     if (msg.type !== 'browser.requested') return;
     const p = paneOf(msg.paneId);
-    p.chain = p.chain.then(() => run(p, msg)).then(
-      (answer) => client.request('browser.done', { runId: msg.runId, answer }).then(() => undefined, (err: unknown) => opts.log(`browser: done for run ${msg.runId} failed: ${err instanceof Error ? err.message : String(err)}`)),
-      (err: unknown) => opts.log(`browser: run ${msg.runId} threw: ${err instanceof Error ? err.message : String(err)}`),
-    );
+    const done = (answer: BrowserAnswer) => client.request('browser.done', { runId: msg.runId, answer }).then(() => undefined, (err: unknown) => opts.log(`browser: done for run ${msg.runId} failed: ${err instanceof Error ? err.message : String(err)}`));
+    const threw = (err: unknown) => opts.log(`browser: run ${msg.runId} threw: ${err instanceof Error ? err.message : String(err)}`);
+    // M9 fix 1235: an ask is answered outside the chain, so a counting ask
+    // holds no events or resume behind it.
+    if (msg.verb === 'ask') {
+      const started = Date.now();
+      opts.log(`browser: ask on pane ${msg.paneId.slice(0, 8)} for ${msg.by}`);
+      askOn(msg).then((answer) => {
+        opts.log(`browser: ask on pane ${msg.paneId.slice(0, 8)} answered ${answer.ok ? 'ok' : answer.reason} in ${Date.now() - started} ms`);
+        return done(answer);
+      }, threw);
+      return;
+    }
+    p.chain = p.chain.then(() => run(p, msg)).then(done, threw);
   });
 
   async function run(p: Pane, req: Requested): Promise<BrowserAnswer> {
@@ -332,9 +532,10 @@ export function wireBrowserDriver(client: DriverClient, opts: DriverOptions): Br
       return { ok: true, text: lines.length === 0 ? 'nothing since the last read' : lines.join('\n'), data: entries };
     }
     if (req.verb === 'resume') {
-      return { ok: true, text: resume(req.paneId, 'emmer browser resume') ? 'resumed' : 'was not paused' };
+      return { ok: true, text: resume(req.paneId, ' by emmer browser resume', ASK_ANSWERS.resumeCli) ? 'resumed' : 'was not paused' };
     }
-    if (p.paused) return { ok: false, reason: 'paused', text: 'paused by the person; emmer browser resume or the Resume button on the pane' };
+    // M9 fix 1236: the window's wait rides along, for the CLI's asked line.
+    if (p.paused) return { ok: false, reason: 'paused', text: 'paused by the person; emmer browser resume or the Resume button on the pane', data: { wait: askWaitS } };
     const contents = p.contents;
     if (contents === null || contents.isDestroyed()) {
       return { ok: false, reason: 'failed', text: `pane ${short} has no page yet (its address is empty, or it is still loading)` };
@@ -730,7 +931,8 @@ export function wireBrowserDriver(client: DriverClient, opts: DriverOptions): Br
       }
       case 'events':
       case 'resume':
-        // Answered in run, before any attach.
+      case 'ask':
+        // Answered before the chain or in run, before any attach.
         break;
     }
     return failed(`unknown verb ${String(v)}`);

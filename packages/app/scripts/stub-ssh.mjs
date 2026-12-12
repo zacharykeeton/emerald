@@ -60,6 +60,11 @@ function modeOf() {
 const env = { ...process.env, USERPROFILE: H, HOME: H, HOMEPATH: H, SSH_CONNECTION: '127.0.0.1 50022 127.0.0.1 22', CLAUDE_CONFIG_DIR: path.join(H, '.claude'), CLAUDE_SETTINGS: path.join(H, '.claude', 'settings.json') };
 delete env['EMERALD_HOME'];
 delete env['EMERALD_PIPE'];
+// A real Windows host's sshd finds Windows' own tar.exe (bsdtar) first; a
+// run started from Git Bash hands this stub Git's usr\bin ahead of it, whose
+// GNU tar reads the C: of the kit's archive path as a host (M9 fix 1241).
+const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+env[pathKey] = `${path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32')};${env[pathKey] ?? ''}`;
 
 // Whether a command is a relay, and its node and home words: the relay's
 // first quoted word is the kit's node, then its CLI, then --home. A function

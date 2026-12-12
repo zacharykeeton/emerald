@@ -11,7 +11,10 @@ import { HeadingUnits } from './roster.tsx';
 import { updateBadge } from './update-model.ts';
 import { setSkin, useSkin } from './skin.ts';
 import { setThemePick, useTheme } from './theme.ts';
-import { setUsageRecord, useUi } from './ui.ts';
+import type { ThemePick } from './theme.ts';
+import { setAskWait, useAskWait } from './browser-drive-store.ts';
+import { setKeepAwake, setUsageRecord, useUi } from './ui.ts';
+import type { KeepAwakeMode, KeepAwakeState } from '../../preload/api.ts';
 import { TitleGem } from './title-gem.tsx';
 import { titleGlint } from './title-gem-model.ts';
 import type { UpdateState } from './update-model.ts';
@@ -29,7 +32,9 @@ export function TitleBar() {
   const { sessions, layout, daemon } = useStore('sessions', 'layout', 'daemon');
   const skin = useSkin();
   const theme = useTheme();
-  const { sidebarCollapsed, usageRecord } = useUi();
+  // M9 fix 1236: the browser ask's wait, a row of the app menu.
+  const askWait = useAskWait();
+  const { sidebarCollapsed, usageRecord, keepAwake } = useUi();
   // The running shells for the units (M9 fix 354): one Set that holds
   // while its members do, so the row renders on a shell starting or
   // stopping and not on every window of its output.
@@ -46,6 +51,11 @@ export function TitleBar() {
   // first push may have gone out before this renderer loaded, then
   // followed by the pushes.
   const [update, setUpdate] = useState<UpdateState | null>(null);
+  // M9 fix 1242: main's keep-awake hold, read each time the menu opens, for the checked pick's hint.
+  const [awake, setAwake] = useState<KeepAwakeState | null>(null);
+  useEffect(() => {
+    if (menuOpen) window.emerald.keepAwake.state().then(setAwake, () => setAwake(null));
+  }, [menuOpen]);
 
   useEffect(
     () =>
@@ -101,14 +111,26 @@ export function TitleBar() {
           onClose={() => setMenuOpen(false)}
           className="app-menu"
           anchor={markRef.current}
-          items={appMenuItems(version, update, skin, usageRecord, windowsSupported(daemon), window.emerald.platform, theme).map((item) =>
+          items={appMenuItems(
+            version,
+            update,
+            skin,
+            usageRecord,
+            windowsSupported(daemon),
+            window.emerald.platform,
+            theme,
+            { mode: keepAwake, held: awake?.held ?? false, working: awake?.working ?? 0 },
+            askWait,
+          ).map((item) =>
             // M9 fix 1033: the theme row opens its submenu (Menu draws the
             // caret alone for an undefined hint); a pick closes the menu,
-            // as the skin item's click does.
+            // as the skin item's click does. M9 fix 1242: the keep-awake row
+            // is a submenu too, the pick switching on the row's action.
             item.submenu !== undefined
               ? {
                   label: item.label,
                   hint: undefined,
+                  title: item.title,
                   onClick: () => undefined,
                   submenu: item.submenu.map((t) => ({
                     label: t.label,
@@ -116,8 +138,20 @@ export function TitleBar() {
                     checked: t.checked,
                     onClick: () => {
                       setMenuOpen(false);
-                      recordUse('set-theme', 'menu');
-                      setThemePick(t.pick);
+                      // M9 fixes 1236 and 1242: the picks are the theme's, keep awake's or the browser ask's wait.
+                      switch (item.action) {
+                        case 'theme':
+                          recordUse('set-theme', 'menu');
+                          setThemePick(t.pick as ThemePick);
+                          break;
+                        case 'keep-awake':
+                          recordUse('set-keep-awake', 'menu');
+                          setKeepAwake(t.pick as KeepAwakeMode);
+                          break;
+                        case 'browser-ask-wait':
+                          setAskWait(Number(t.pick));
+                          break;
+                      }
                     },
                   })),
                 }
@@ -140,7 +174,7 @@ export function TitleBar() {
                       void window.emerald.request('window.open', {}).catch((err: unknown) => console.warn('[emerald] new window failed', err));
                     } else if (item.action === 'toggle-usage-record') {
                       setUsageRecord(!usageRecord);
-                    } else if (item.action !== 'theme') void runAction(item.action, 'menu');
+                    } else if (item.action !== 'theme' && item.action !== 'keep-awake' && item.action !== 'browser-ask-wait') void runAction(item.action, 'menu');
                   },
                 },
           )}

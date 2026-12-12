@@ -23,7 +23,7 @@ import zlib from 'node:zlib';
 // it from here (M9 fix 1118); a move is this line, plus the node-<version>
 // path written out in README.md's uninstall line and the handbook's remote
 // pane paragraph (M9 fix 1164).
-export const KIT_NODE_VERSION = '24.22.3';
+export const KIT_NODE_VERSION = '24.24.0';
 
 // M9 fix 1156's conout files, laid over npm's node-pty in a Windows kit. The
 // mark and the paths repeat scripts/patch-node-pty.mjs's CONOUT_MARK and

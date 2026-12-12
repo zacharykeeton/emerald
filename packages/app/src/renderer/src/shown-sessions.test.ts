@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addTab, currentTab, defaultLayout, replaceTab, setPaneSession, splitPane, switchTab } from '@emerald/shared';
+import { FIRST_WINDOW_ID, addTab, currentTab, defaultLayout, openWindow, replaceTab, setPaneSession, splitPane, switchTab, windowView } from '@emerald/shared';
 import { shownData, shownSessions, shownWords } from './shown-sessions.ts';
 
 // Tab one (Panes, n2) holds a in its focused pane n3 and b in n1 beside
@@ -71,4 +71,19 @@ test('M9 fix 728: under a zoom the panes it hides read covered, behind the Focus
   let layout = twoTabs();
   layout = replaceTab(layout, setPaneSession(currentTab(layout), 'n1', 'a'));
   assert.deepEqual(shownSessions(layout, true, 'n3').get('a'), { place: 'focused' });
+});
+
+test('a session on a pane of another window reads in another window, apart from one on no pane (M9 fix 1230)', () => {
+  // Tab two (n6, holding c) moves to a second window; this window keeps tab one.
+  const all = openWindow(twoTabs(), 'w2', 'n6');
+  const here = windowView(all, FIRST_WINDOW_ID);
+  const shown = shownSessions(here, true, null, all);
+  assert.deepEqual(shown.get('c'), { place: 'away' });
+  assert.equal(shownWords(shown.get('c'), false), 'in another window');
+  assert.equal(shownData(shown.get('c'), false), 'away');
+  assert.deepEqual(shown.get('a'), { place: 'focused' }, "this window's word wins for a session here");
+  assert.deepEqual(shown.get('b'), { place: 'shown' });
+  assert.equal(shownSessions(here, true).get('c'), undefined, 'no whole layout, no word for the other window');
+  assert.deepEqual(shownSessions(here, false, null, all).get('c'), { place: 'away' });
+  assert.equal(shown.get('z'), undefined, 'a session on no pane anywhere');
 });

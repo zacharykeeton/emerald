@@ -1,5 +1,5 @@
 import type { HistorySession, HistoryTranscript, TranscriptCost } from '../../preload/api.ts';
-import { isCompactBoundary, remoteSessionIdOfLine, repeatsPrompt } from '@emerald/shared';
+import { SEARCH_SESSION_CAP, isCompactBoundary, remoteSessionIdOfLine, repeatsPrompt } from '@emerald/shared';
 import type { Turn } from '@emerald/shared';
 import { isBuiltinCommand } from './claude-commands.ts';
 
@@ -474,4 +474,49 @@ export function sameTranscriptCost(a: TranscriptCost | null | undefined, b: Tran
   if (a === undefined) return false;
   if (a === null || b === null) return a === b;
   return a.usd === b.usd && a.tokens.up === b.tokens.up && a.tokens.down === b.tokens.down && a.tokens.cached === b.tokens.cached && a.agents.count === b.agents.count && a.agents.usd === b.agents.usd && a.agents.skipped === b.agents.skipped;
+}
+
+// M9 fix 1243: the words of the search inside the conversations, pure so
+// the unit tests read what the panel draws.
+
+// The heading's count: `1 session`, `N sessions`, or at the cap the
+// newest the pass stopped at.
+export function hitsCountText(n: number, capped: boolean): string {
+  if (capped) return `the ${SEARCH_SESSION_CAP} newest sessions with a hit`;
+  return `${n} ${n === 1 ? 'session' : 'sessions'}`;
+}
+
+// The note under the heading while a pass runs, or when it found nothing;
+// null otherwise.
+export function hitsNoteText(state: { state: 'running' | 'done'; done: number; total: number; sessions: readonly unknown[] }): string | null {
+  if (state.state === 'running') return `Searching the conversations, ${state.done} of ${state.total}`;
+  if (state.sessions.length === 0) return 'No prompt or reply holds these words';
+  return null;
+}
+
+// A hit's line cut into pieces, each mark its own piece, for <mark>.
+export function hitPieces(line: string, marks: ReadonlyArray<readonly [number, number]>): Array<{ text: string; mark: boolean }> {
+  const pieces: Array<{ text: string; mark: boolean }> = [];
+  let at = 0;
+  for (const [s, e] of marks) {
+    if (s > at) pieces.push({ text: line.slice(at, s), mark: false });
+    if (e > s) pieces.push({ text: line.slice(s, e), mark: true });
+    at = Math.max(at, e);
+  }
+  if (at < line.length) pieces.push({ text: line.slice(at), mark: false });
+  return pieces;
+}
+
+// The Turns tab's turn for a hit at a time: the last turn that began at or
+// before it, so a reply's hit lands on the prompt it answered; the first
+// turn for a hit before every turn or with no time; -1 with no turns.
+export function turnAt(turns: ReadonlyArray<{ at: number | null }>, at: number | null): number {
+  if (turns.length === 0) return -1;
+  if (at === null) return 0;
+  let found = -1;
+  for (let i = 0; i < turns.length; i += 1) {
+    const t = turns[i]!.at;
+    if (t !== null && t <= at) found = i;
+  }
+  return found === -1 ? 0 : found;
 }

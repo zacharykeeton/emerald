@@ -1,6 +1,6 @@
 {
   "name": "@emerald/shared",
-  "version": "0.1.1220",
+  "version": "0.1.1229",
   "private": true,
   "description": "Protocol, session, layout types and limits shared by the emmer daemon, app and CLI",
   "license": "MIT",
@@ -33,6 +33,10 @@
     "./claude-home": {
       "types": "./dist/claude-home.d.ts",
       "default": "./dist/claude-home.js"
+    },
+    "./history-search": {
+      "types": "./dist/history-search.d.ts",
+      "default": "./dist/history-search.js"
     },
     "./test-temp": {
       "types": "./dist/test-temp.d.ts",

@@ -4,14 +4,14 @@ import type { DesignNote, LayoutTab, PaneView, SessionState, ShellId, SidebarOrd
 import type { SplitKind } from './pane-menu-model.ts';
 import { SPLIT_OFFER_WITHIN_MS, offerDue, pairAfterStart, parsePairs } from './split-offer-model.ts';
 import type { EmptyKind } from './empty-pane-model.ts';
-import { acknowledge, emptyAttention, hushAll, isAttentionSound, markUnread, nextSound, observe, setHushed } from './attention-model.ts';
-import type { AttentionModel, AttentionSound } from './attention-model.ts';
+import { acknowledge, adoptAttention, emptyAttention, hushAll, isAttentionSound, markUnread, nextSound, observe, setHushed } from './attention-model.ts';
+import type { AttentionModel, AttentionSound, SharedAttention } from './attention-model.ts';
 import type { DropZone, TabDropTarget } from './drop-zone-model.ts';
 import type { CornerAction, CornerNote } from './copy-note.ts';
 import type { HooksBannerState } from './path-banner-model.ts';
 import { emptyFocusHistory, recordFocus, stepFocus } from './focus-history-model.ts';
 import type { FocusEntry, FocusHistory } from './focus-history-model.ts';
-import type { ChimeMode } from '../../preload/api.ts';
+import type { ChimeMode, KeepAwakeMode } from '../../preload/api.ts';
 import { isDirty } from './file-edits.ts';
 import { PANES, WHATS_NEW_PATH, activate, closeAll, closeFile, closeOthers, defaultView, rawAtLine, emptyTabs, isDocument, openFile, pinTab, planPath, renameTabs, setTabQuery, setView, tabKey, tabsFromJson } from './tabs-model.ts';
 import { renamedPath } from './files-model.ts';
@@ -168,7 +168,9 @@ export interface UiState {
   // localStorage: a fresh window folds from its own first scan.
   historyFolds: HistoryFolds;
   // Sessions that went to needs-input, done or errored and nobody has
-  // clicked or typed since (attention-model.ts); per window, starts empty.
+  // clicked or typed since (attention-model.ts); one set for the app since
+  // fix 1231, the person's word in one window carried to the others through
+  // emerald.attentionSet.
   attention: AttentionModel;
   // Whether a session arriving in that set chimes: never, once, or every
   // few seconds until acknowledged. Kept in localStorage.
@@ -222,6 +224,8 @@ export interface UiState {
   // go (M9 fix 441), as in PuTTY; off by default, set from the shade
   // button's menu beside the idle shade. Kept in localStorage.
   copyOnSelect: boolean;
+  // When main keeps the computer awake (M9 fix 1242), set from the app menu; While a session works by default. Kept in localStorage and told to main, which holds it once for the app.
+  keepAwake: KeepAwakeMode;
   // What a plain click on a split button gives (M9 fixes 343, 537): the
   // title buttons, the empty pane's buttons and the pane menu's Split
   // items read this, an empty pane until the person picks a shell or a
@@ -349,6 +353,7 @@ const CHAT_KEY = 'emerald.chatPanes';
 const CLAUDE_OPENS_ON_KEY = 'emerald.claudeOpensOn';
 const SHADE_AFTER_KEY = 'emerald.shadeAfter';
 const COPY_ON_SELECT_KEY = 'emerald.copyOnSelect';
+const KEEP_AWAKE_KEY = 'emerald.keepAwake';
 const SPLIT_KIND_KEY = 'emerald.splitKind';
 const CLOSE_REPLACED_KEY = 'emerald.closeReplaced';
 // M9 fix 1132: the count of empty splits followed by a Claude start, over any
@@ -420,6 +425,7 @@ let state: UiState = {
   chatModes: loadChatModes(),
   shadeAfter: loadShadeAfter(),
   copyOnSelect: loadCopyOnSelect(),
+  keepAwake: loadKeepAwake(),
   splitKind: loadSplitKind(),
   splitOfferPaneId: null,
   splitFolder: new Map(),
@@ -931,6 +937,36 @@ function loadCopyOnSelect(): boolean {
   } catch {
     return false;
   }
+}
+
+// M9 fix 1242: keep awake, While a session works until the person picks
+// otherwise on the app menu. Only the window that writes tells main; a
+// window following the write does not send it again.
+export function setKeepAwake(mode: KeepAwakeMode): void {
+  if (mode !== state.keepAwake) {
+    setState({ ...state, keepAwake: mode });
+    try {
+      localStorage.setItem(KEEP_AWAKE_KEY, mode);
+    } catch {
+      // The setting just will not survive the restart.
+    }
+  }
+  window.emerald.keepAwake.set(mode).catch((err: unknown) => console.warn('[emerald] keep awake: set failed', err));
+}
+
+function loadKeepAwake(): KeepAwakeMode {
+  try {
+    const v = localStorage.getItem(KEEP_AWAKE_KEY);
+    return v === 'off' || v === 'working' || v === 'always' ? v : 'working';
+  } catch {
+    return 'working';
+  }
+}
+
+// Main holds nothing until a window has told it the setting, so each
+// window sends its own at start; two windows sending the same write one line.
+export function startKeepAwake(): void {
+  window.emerald.keepAwake.set(state.keepAwake).catch((err: unknown) => console.warn('[emerald] keep awake: set failed', err));
 }
 
 // M9 fixes 343, 537: the default a split gives, set from a right-click on
@@ -1744,38 +1780,61 @@ export function pruneWindowTabs(liveIds: ReadonlySet<string>): void {
   }
 }
 
+// M9 fix 1231: the hook that writes this window's model for the others
+// (attention.ts), called after each of the person's acts and after an
+// observe that settled something, never after a plain arrival or drop and
+// never after an adopt, so two windows cannot echo each other.
+let shareAttentionHook: ((model: AttentionModel) => void) | null = null;
+
+export function setAttentionShare(fn: ((model: AttentionModel) => void) | null): void {
+  shareAttentionHook = fn;
+}
+
+function setAttentionByAct(attention: AttentionModel): void {
+  if (attention === state.attention) return;
+  setState({ ...state, attention });
+  shareAttentionHook?.(attention);
+}
+
 // Runs the attention model over the session list; returns the sessions that
 // joined the set, for the chime, and the ones settled as they arrived
 // because the person was answering in their pane (M9 fix 701).
-export function observeAttention(sessions: Iterable<{ id: string; state: SessionState; stale?: boolean }>, answering: string | null = null): { arrived: readonly string[]; settled: readonly string[] } {
+export function observeAttention(sessions: Iterable<{ id: string; state: SessionState; stale?: boolean; stateSince: number; muted?: boolean }>, answering: string | null = null): { arrived: readonly string[]; settled: readonly string[] } {
   const { model, arrived, settled } = observe(state.attention, sessions, answering);
   if (model !== state.attention) setState({ ...state, attention: model });
+  // A settle is the person's word (they were typing there), so the other
+  // windows hear it.
+  if (settled.length > 0) shareAttentionHook?.(model);
   return { arrived, settled };
+}
+
+// Another window's word (M9 fix 1231). Never written back.
+export function adoptSharedAttention(shared: SharedAttention, sessions: ReadonlyMap<string, { stateSince: number }>): boolean {
+  const attention = adoptAttention(state.attention, shared, sessions);
+  if (attention === state.attention) return false;
+  setState({ ...state, attention });
+  return true;
 }
 
 // One session looked at (M9 fix 189): its pulse stops and the others'
 // chimes do.
 export function acknowledgeAttention(sessionId: string): void {
-  const attention = acknowledge(state.attention, sessionId);
-  if (attention !== state.attention) setState({ ...state, attention });
+  setAttentionByAct(acknowledge(state.attention, sessionId));
 }
 
 // Input that names no session: every chime stops, every pulse stays.
 export function hushAttention(): void {
-  const attention = hushAll(state.attention);
-  if (attention !== state.attention) setState({ ...state, attention });
+  setAttentionByAct(hushAll(state.attention));
 }
 
 // The row's hush button (M9 fix 190).
 export function setSessionHushed(sessionId: string, on: boolean): void {
-  const attention = setHushed(state.attention, sessionId, on);
-  if (attention !== state.attention) setState({ ...state, attention });
+  setAttentionByAct(setHushed(state.attention, sessionId, on));
 }
 
 // Mark unread from the row menu: back into the set with no chime.
 export function markSessionUnread(sessionId: string): void {
-  const attention = markUnread(state.attention, sessionId);
-  if (attention !== state.attention) setState({ ...state, attention });
+  setAttentionByAct(markUnread(state.attention, sessionId));
 }
 
 // How long a stalled row says so before the note goes; long enough to
@@ -2017,6 +2076,7 @@ onOtherWindowWrite(SHADE_AFTER_KEY, () => setState({ ...state, shadeAfter: loadS
 onOtherWindowWrite(COPY_ON_SELECT_KEY, () => setState({ ...state, copyOnSelect: loadCopyOnSelect() }));
 onOtherWindowWrite(SPLIT_KIND_KEY, () => setState({ ...state, splitKind: loadSplitKind() }));
 onOtherWindowWrite(WRAP_LINES_KEY, () => setState({ ...state, wrapLines: loadWrapLines() }));
+onOtherWindowWrite(KEEP_AWAKE_KEY, () => setState({ ...state, keepAwake: loadKeepAwake() }));
 // M9 fix 949: the sidebar's list choices follow too, since every window
 // lists every session; its width and collapse, the rail's tab, the Changed
 // toggle and the search stay each window's own, as a browser keeps each

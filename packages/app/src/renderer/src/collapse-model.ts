@@ -51,6 +51,27 @@ export function blockTitle(block: CollapseBlock): string {
   }
 }
 
+// M9 fix 1234: the collapse button's chevron, the collapsed bar's own
+// glyph, pointing the way the pane's edge moves on the click. Open it
+// points away from the neighbour, toward the side the pane folds to;
+// collapsed it points toward the neighbour, the way it expands, as the
+// row's bar does.
+export type ChevronWay = 'left' | 'right' | 'up' | 'down';
+
+// The paths in a 12 by 12 box, stroked 1.4 with round caps and joins.
+export const CHEVRON_PATHS: Readonly<Record<ChevronWay, string>> = {
+  left: 'M7.5 2.5L4 6l3.5 3.5',
+  right: 'M4.5 2.5L8 6l-3.5 3.5',
+  up: 'M2.5 7.5L6 4l3.5 3.5',
+  down: 'M2.5 4.5L6 8l3.5-3.5',
+};
+
+export function chevronWay(direction: SplitDirection, side: 'first' | 'second', collapsed: boolean): ChevronWay {
+  const toward: ChevronWay = direction === 'row' ? (side === 'first' ? 'right' : 'left') : side === 'first' ? 'down' : 'up';
+  if (collapsed) return toward;
+  return toward === 'right' ? 'left' : toward === 'left' ? 'right' : toward === 'down' ? 'up' : 'down';
+}
+
 // The side of this split that is a pane leaf collapsed in this split.
 export function collapsedSide(split: SplitNode, collapsed: CollapsedPanes): 'first' | 'second' | null {
   if (split.first.kind === 'pane' && collapsed.get(split.first.id) === split.id) return 'first';

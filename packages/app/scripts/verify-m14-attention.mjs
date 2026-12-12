@@ -527,6 +527,61 @@ try {
   await waitClear('acknowledged from its pane');
   step('Mark unread: the pulse is back, no chime, no line, and the item is off while pulsing');
 
+  // M9 fix 1232: a session muted for good. Notifications are on, the sound
+  // is repeat and nothing pulses here.
+  const rowSel1232 = `.sidebar-row[data-session-id=${JSON.stringify(target)}]`;
+  const rowMuted1232 = () => s.evalJs(`document.querySelector(${JSON.stringify(rowSel1232)})?.dataset.muted ?? null`);
+  // (i) Mute from the row menu; nothing pulses, so a right-click's ack is harmless.
+  await s.rightClick(row.x, row.y);
+  await pickMenu('row-menu', 'Mute');
+  await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1232)})?.dataset.muted === 'true'`, 'fix 1232: the row muted', 5000);
+  const mutedTitle1232 = await s.evalJs(`document.querySelector(${JSON.stringify(`${rowSel1232} .sidebar-row-muted`)})?.title ?? null`);
+  expect(mutedTitle1232 === 'Muted: no pulse, chime, toast or taskbar flash for this session, a permission ask included; it still counts on the taskbar button. Unmute it from the row menu (emmer set --unmute)', `fix 1232: the muted mark's title, got ${JSON.stringify(mutedTitle1232)}`);
+  // (ii) A turn ends while muted: counted, nothing else.
+  await sleep(5200);
+  const chimes1232 = await chimes();
+  const lines1232 = notified().length;
+  await post({ hook_event_name: 'UserPromptSubmit', prompt: 'muted turn' });
+  await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1232)})?.dataset.state === 'working'`, 'fix 1232: working while muted');
+  await post({ hook_event_name: 'Stop', last_assistant_message: 'Muted reply.' });
+  await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1232)})?.dataset.state === 'done'`, 'fix 1232: done while muted');
+  await sleep(700);
+  expect((await rowAttention()) === null && (await titleAttention()) === null, `fix 1232: no pulse on the row or the title for a muted Stop, got ${await rowAttention()} ${await titleAttention()}`);
+  expect((await chimes()) === chimes1232, `fix 1232: no chime for a muted Stop, got ${(await chimes()) - chimes1232}`);
+  expect(notified().length === lines1232, `fix 1232: no notification line for a muted Stop, got ${notified().length - lines1232}`);
+  expect((await s.evalJs(`document.documentElement.dataset.taskbarCount ?? null`)) === '1', `fix 1232: the muted session counts on the taskbar, got ${await s.evalJs(`document.documentElement.dataset.taskbarCount ?? null`)}`);
+  await waitTaskbar('1 wanting, no flash');
+  expect(taskbarLines().at(-1)?.endsWith('1 wanting, no flash') === true, 'fix 1232: the taskbar held line reads one wanting with no flash, got ' + JSON.stringify(taskbarLines().at(-1)));
+  // (iii) A permission ask while muted: still nothing.
+  await post({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+  await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1232)})?.dataset.state === 'needs-input'`, 'fix 1232: needs-input while muted');
+  await sleep(700);
+  expect((await rowAttention()) === null && (await titleAttention()) === null, `fix 1232: no pulse for a muted permission ask, got ${await rowAttention()} ${await titleAttention()}`);
+  expect((await chimes()) === chimes1232 && notified().length === lines1232, `fix 1232: no chime or line for a muted permission ask, got ${(await chimes()) - chimes1232} ${notified().length - lines1232}`);
+  // (iv) Unmute, the menu opened from the row's button with a scripted
+  // click, since a right-click is a mousedown that acknowledges: the
+  // counted ask pulses, hushed, with no chime.
+  await s.evalJs(`document.querySelector(${JSON.stringify(`${rowSel1232} .sidebar-row-menu`)}).click()`);
+  await pickMenu('row-menu', 'Unmute');
+  await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1232)})?.dataset.muted === undefined`, 'fix 1232: the row unmuted', 5000);
+  await waitAttention('needs-input', 'fix 1232: unmuted, the counted ask pulses');
+  expect((await rowHushed()) === 'true', `fix 1232: an unmute is no arrival, so the pulse is hushed, got ${await rowHushed()}`);
+  expect((await chimes()) === chimes1232, `fix 1232: no chime for an unmute, got ${(await chimes()) - chimes1232}`);
+  await acknowledge();
+  await waitClear('fix 1232: the unmuted ask acknowledged');
+  // (v) Its next turn chimes and posts as any.
+  await sleep(5200);
+  await post({ hook_event_name: 'UserPromptSubmit', prompt: 'unmuted turn' });
+  await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1232)})?.dataset.state === 'working'`, 'fix 1232: working once unmuted');
+  await post({ hook_event_name: 'Stop', last_assistant_message: 'Unmuted reply.' });
+  await waitAttention('done', 'fix 1232: done pulses once unmuted');
+  for (let i = 0; i < 30 && (await chimes()) !== chimes1232 + 1; i += 1) await sleep(100);
+  expect((await chimes()) === chimes1232 + 1, `fix 1232: one chime for the unmuted turn, got ${(await chimes()) - chimes1232}`);
+  await waitNotified(lines0 + 2, 'fix 1232: a line for the unmuted turn');
+  await acknowledge();
+  await waitClear('fix 1232: the unmuted turn acknowledged');
+  step('M9 fix 1232: a muted session counted on the taskbar with no pulse, chime, line or flash for a Stop or a permission ask, and once unmuted pulsed hushed, then chimed and posted for its next turn');
+
   // Notifications off from the speaker button's right-click menu, which
   // does not acknowledge: the next arrival pulses and chimes and writes no
   // line.
@@ -549,7 +604,7 @@ try {
   await post({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
   await waitAttention('needs-input', 'needs-input pulses with notifications off');
   await sleep(500);
-  expect(notified().length === lines0 + 1, `no line with notifications off, got ${notified().length - lines0 - 1} more`);
+  expect(notified().length === lines0 + 2, `no line with notifications off, got ${notified().length - lines0 - 2} more`);
   await s.rightClick(speaker.x, speaker.y);
   await pickMenu('attention-menu', 'Chime once');
   await s.waitFor(`document.querySelector('.attention-sound')?.dataset.sound === 'once'`, 'the menu sets the sound too');

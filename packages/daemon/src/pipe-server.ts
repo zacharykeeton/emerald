@@ -188,6 +188,8 @@ export const BROWSER_POINT_LEVEL = 74;
 export const BROWSER_CLICK_POINT_LEVEL = 75;
 // The first app level whose driver takes upload with a CSS selector in place of a ref (M9 fix 970); one to an older window is counted as no driver, since a window at 63 to 75 would refuse #file as a bad ref.
 export const BROWSER_UPLOAD_SELECTOR_LEVEL = 76;
+// The first app level whose driver answers ask (M9 fix 1235); an ask to an older window is counted as no driver, since a window at 63 to 86 would answer it as an unknown verb.
+export const BROWSER_ASK_LEVEL = 87;
 // The first app level whose main process runs a request naming a remote host (M9 fix 1167); an older window never gets the push.
 export const HOST_RELAY_LEVEL = 83;
 // How long a request naming a host waits for the window's host.done (M9 fix 1167): a first contact that copies the kit took 20.7 s on wfs-db.
@@ -757,7 +759,7 @@ export class PipeServer {
     if (apps === 0) return Promise.resolve({ apps: 0 });
     const pointed = (verb === 'drag' || verb === 'click' || verb === 'hover') && pagePoint(args[0] ?? '') !== null;
     const selected = verb === 'upload' && !BROWSER_ELEMENT_REF.test(args[0] ?? '');
-    const need = selected ? BROWSER_UPLOAD_SELECTOR_LEVEL : pointed ? (verb === 'drag' ? BROWSER_POINT_LEVEL : BROWSER_CLICK_POINT_LEVEL) : verb === 'drag' || filter !== undefined ? BROWSER_DRAG_LEVEL : BROWSER_DRIVE_LEVEL;
+    const need = verb === 'ask' ? BROWSER_ASK_LEVEL : selected ? BROWSER_UPLOAD_SELECTOR_LEVEL : pointed ? (verb === 'drag' ? BROWSER_POINT_LEVEL : BROWSER_CLICK_POINT_LEVEL) : verb === 'drag' || filter !== undefined ? BROWSER_DRAG_LEVEL : BROWSER_DRIVE_LEVEL;
     const drivers = [...this.clients].filter((c) => c.subscribed('app') && c.appLevel >= need);
     const short = paneId.slice(0, 8);
     if (drivers.length === 0) {
@@ -1280,7 +1282,7 @@ class ClientConnection {
         this.manager.rename(expectString(req, 'sessionId'), expectName(req));
         return {};
       case 'session.set': {
-        const fields: { comment?: string | null; phase?: SessionPhase | null; color?: string; scheme?: string | null; keepWhole?: boolean } = {};
+        const fields: { comment?: string | null; phase?: SessionPhase | null; color?: string; scheme?: string | null; keepWhole?: boolean; muted?: boolean } = {};
         if (req.comment !== undefined) fields.comment = req.comment === null ? null : expectComment(req);
         if (req.color !== undefined) {
           // The shape the store keeps, so a stored colour and a set one agree.
@@ -1303,6 +1305,11 @@ class ClientConnection {
         if (req.keepWhole !== undefined) {
           if (typeof req.keepWhole !== 'boolean') throw new SessionError('bad-request', 'keepWhole must be true or false');
           fields.keepWhole = req.keepWhole;
+        }
+        // The mute (M9 fix 1232).
+        if (req.muted !== undefined) {
+          if (typeof req.muted !== 'boolean') throw new SessionError('bad-request', 'muted must be true or false');
+          fields.muted = req.muted;
         }
         this.manager.set(expectString(req, 'sessionId'), fields);
         return {};

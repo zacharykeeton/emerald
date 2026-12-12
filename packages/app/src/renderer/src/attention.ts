@@ -4,13 +4,15 @@ import type { AttentionRequest } from '../../preload/api.ts';
 import { ackIfDone, showSessionAuto, shownTab } from './actions.ts';
 import { installAskNotify } from './ask-notify.ts';
 import { askNotice } from './ask-notify-model.ts';
-import { answeringSession, attentionState, chiming, isRecentInput, taskbarCounts } from './attention-model.ts';
+import { answeringSession, attentionCount, attentionState, chiming, isRecentInput, parseSharedAttention, shareAttention, taskbarCounts } from './attention-model.ts';
+import type { AttentionModel } from './attention-model.ts';
 import { chime, syncRepeat } from './attention-sound.ts';
 import { isLookFirstKey } from './keys.ts';
 import { isPulse } from './pulse-sync-model.ts';
-import { getState, isFrontWindow, subscribe } from './store.ts';
+import { getState, isFrontWindow, subscribe, whenSynced } from './store.ts';
+import { onOtherWindowWrite } from './other-window.ts';
 import { PANES } from './tabs-model.ts';
-import { acknowledgeAttention, getUiState, hushAttention, observeAttention, setChimeMode, subscribeUi } from './ui.ts';
+import { acknowledgeAttention, adoptSharedAttention, getUiState, hushAttention, observeAttention, setAttentionShare, setChimeMode, subscribeUi } from './ui.ts';
 
 // Wires the attention model to the world: every sessions push from the
 // daemon goes through observeAttention, an arrival chimes unless the sound
@@ -57,6 +59,36 @@ import { acknowledgeAttention, getUiState, hushAttention, observeAttention, setC
 // by the window's own mousedown and keydown, so a scripted click (a shade
 // lifted by .click()) does not count, and window focus is not read.
 
+// M9 fix 1231: the attention set is one for the app. A window writes its
+// model to ATTENTION_SET_KEY after each of the person's acts and after a
+// settle, and the other windows adopt it (attention-model.ts's
+// adoptAttention); a new or reloaded window writes ATTENTION_ASK_KEY once
+// its sessions are in, and every open window answers with its own model.
+// The stored set is never read at a page's load, so on a cold start the set
+// starts empty and yesterday's never comes back. Not emerald.attention,
+// which holds the sound, notify and usage settings.
+const ATTENTION_SET_KEY = 'emerald.attentionSet';
+const ATTENTION_ASK_KEY = 'emerald.attentionAsk';
+
+function writeShared(model: AttentionModel, answers: string | null): void {
+  try {
+    localStorage.setItem(ATTENTION_SET_KEY, JSON.stringify(shareAttention(model, getState().sessions.values(), answers)));
+  } catch {
+    // Storage denied: the other windows just do not hear it.
+  }
+}
+
+onOtherWindowWrite(ATTENTION_SET_KEY, (raw) => {
+  const shared = parseSharedAttention(raw);
+  if (shared === null) return;
+  if (!adoptSharedAttention(shared, getState().sessions)) return;
+  const model = getUiState().attention;
+  console.log(`[emerald] attention from another window: ${model.wanting.size} wanting, ${model.ahead.size} ahead`);
+});
+onOtherWindowWrite(ATTENTION_ASK_KEY, (raw) => {
+  if (raw !== null) writeShared(getUiState().attention, raw);
+});
+
 let lastInputAt: number | null = null;
 // M9 fix 701: the pane the last real press or key landed in, and when.
 let lastPaneInput: { paneId: string; at: number } | null = null;
@@ -89,6 +121,9 @@ function flushAttention(): void {
   pending = null;
   if (lastSent !== null && lastSent.wanting === next.wanting && lastSent.working === next.working && lastSent.live === next.live && !next.flash) return;
   lastSent = next;
+  // M9 fix 1231: the count this window sent, on the page's root, for a
+  // script to read per window.
+  document.documentElement.dataset['taskbarCount'] = String(next.wanting);
   window.emerald.notify.attention(next);
 }
 
@@ -132,7 +167,8 @@ export function installAttention(): () => void {
     // The taskbar follows the chime's own gate, not the notification
     // setting: whenever it beeps it flashes, and with the sound off the
     // badge alone says how many are wanting.
-    sendAttention(ui.attention.wanting.size, sounding);
+    // A muted session nobody has looked at counts too (M9 fix 1232).
+    sendAttention(attentionCount(ui.attention), sounding);
     if (front && ui.attentionNotify) {
       for (const id of arrived) {
         const session = sessions.get(id);
@@ -149,7 +185,7 @@ export function installAttention(): () => void {
     const ui = getUiState();
     syncRepeat(isFrontWindow() && chiming(ui.attention) && ui.attentionSound === 'repeat', ui.chimeMode);
     // An acknowledge empties the set here, which is what clears the badge.
-    sendAttention(ui.attention.wanting.size, false);
+    sendAttention(attentionCount(ui.attention), false);
   };
   // Which chime this window may play (M9 fix 47) is a fact of the home
   // the app runs on, so the main process says; real until it answers,
@@ -182,7 +218,14 @@ export function installAttention(): () => void {
       .then(() => ackIfDone(sessionId))
       .catch((err: unknown) => console.warn('[emerald] show from notification failed', err));
   };
+  setAttentionShare((model) => writeShared(model, null));
   const unsubStore = subscribe(onSessions);
+  // M9 fix 1231: a new or reloaded window asks the others for their set
+  // once its sessions are in (subscribed after onSessions, so the sync's
+  // push is observed first and every listed session has a turn to match).
+  void whenSynced()
+    .then(() => localStorage.setItem(ATTENTION_ASK_KEY, `${Date.now()}-${Math.random().toString(36).slice(2)}`))
+    .catch((err: unknown) => console.warn('[emerald] could not ask the other windows for the attention set', err));
   const unsubUi = subscribeUi(onUi);
   const unsubClicked = window.emerald.notify.onClicked(onClicked);
   const unsubAskNotify = installAskNotify();
@@ -194,6 +237,7 @@ export function installAttention(): () => void {
   document.addEventListener('animationstart', onPulseStart, { capture: true });
   return () => {
     pulses.disconnect();
+    setAttentionShare(null);
     document.removeEventListener('animationstart', onPulseStart, { capture: true });
     unsubStore();
     unsubUi();

@@ -1,4 +1,4 @@
-import type { SessionInfo, ShellId, ShellOption } from '@emerald/shared';
+import type { SessionInfo, ShellId, ShellOption, SplitDirection } from '@emerald/shared';
 import { hostPlatform, plainKeyFor } from './keys-model.ts';
 import type { Action } from './keys-model.ts';
 import { blockTitle } from './collapse-model.ts';
@@ -232,6 +232,20 @@ export function closeTitle(session: SessionInfo | undefined, onlyPane: boolean):
 // M9 fix 1046: the zoom button names its chord in both states, the user's ask of 2026-10-31.
 export function zoomTitle(zoomed: boolean): string {
   return zoomed ? `Unfocus, back to the layout (${plainKeyFor('toggle-focus')})` : `Focus, this pane alone in the tab (${plainKeyFor('toggle-focus')})`;
+}
+
+// M9 fix 1233: the collapse button names its chord as the zoom's does; a
+// refusal is the reason alone, since the chord is refused there too.
+export function collapseTitle(collapsed: boolean, direction: SplitDirection, block: CollapseBlock | null): string {
+  const key = plainKeyFor('toggle-collapse');
+  if (collapsed) return `Expand, back to its size (${key})`;
+  if (block === 'sibling-collapsed') return blockTitle(block);
+  return direction === 'row' ? `Collapse to a bar beside its neighbour (${key})` : `Collapse to its title bar (${key})`;
+}
+
+// M9 fix 1233: the collapsed bar's tooltip, its pane's name and the chord.
+export function expandBarTitle(name: string): string {
+  return `Expand ${name} (${plainKeyFor('toggle-collapse')})`;
 }
 
 // M9 fix 1047: the pane menu's Copy row. The hint is isCopyKey's chord, a

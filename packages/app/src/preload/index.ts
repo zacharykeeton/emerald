@@ -2,7 +2,7 @@ import { decodeRequestError } from '../main/request-error.ts';
 import { fanOut } from '../main/ipc-fan-out.ts';
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron';
 import type { IpcRendererEvent } from 'electron';
-import type { BrowserDriveState, FilesProgress, FireAndForget, GuestKey, GuestMenu, HooksStatus, OpenExtra, RendererPush, EmeraldApi, ThemeState, WindowDragTarget, WindowSpell } from './api.ts';
+import type { BrowserAsk, BrowserDriveState, FilesProgress, FireAndForget, GuestKey, GuestMenu, HooksStatus, OpenExtra, RendererPush, EmeraldApi, ThemeState, WindowDragTarget, WindowSpell } from './api.ts';
 import type { NotifyAction } from './api.ts';
 
 // M9 fix 1137: one listener per channel, fanned out, so Node's count stays at one; ipc-fan-out.ts warns at 50 handlers instead.
@@ -30,6 +30,15 @@ const api: EmeraldApi = {
       return () => ipcRenderer.off('emerald:browser-take-focus', listener);
     },
     tookFocus: (token, ok) => ipcRenderer.send('emerald:browser-took-focus', token, ok),
+    // M9 fix 1235: the ask on a paused page, drawn as a strip and answered.
+    onAsk: (handler) => {
+      const listener = (_e: IpcRendererEvent, paneId: string, ask: BrowserAsk | null) => handler(paneId, ask);
+      ipcRenderer.on('emerald:browser-ask', listener);
+      return () => ipcRenderer.off('emerald:browser-ask', listener);
+    },
+    asked: (token, answer) => ipcRenderer.send('emerald:browser-asked', token, answer),
+    // M9 fix 1236: the ask's wait as set on the app menu, told to main.
+    askWait: (seconds) => ipcRenderer.send('emerald:browser-ask-wait', seconds),
     onZoom: (handler) => {
       const listener = (_e: IpcRendererEvent, paneId: string, level: number) => handler(paneId, level);
       ipcRenderer.on('emerald:browser-zoom', listener);
@@ -130,10 +139,16 @@ const api: EmeraldApi = {
       return () => ipcRenderer.off('emerald:notify-action', listener);
     },
     dropped: (sessionId) => ipcRenderer.send('emerald:notify-dropped', sessionId),
+    showInWindow: (sessionId) => ipcRenderer.send('emerald:show-in-window', sessionId),
   },
   // The usage record (M9 fix 676): a line to main, which checks and writes it.
   useRecord: {
     write: (line) => ipcRenderer.send('emerald:use-record', line),
+  },
+  // M9 fix 1242: the keep-awake setting to main, which holds it once for the app; null only reads.
+  keepAwake: {
+    set: (mode) => ipcRenderer.invoke('emerald:keep-awake', mode),
+    state: () => ipcRenderer.invoke('emerald:keep-awake', null),
   },
   history: {
     scan: () => ipcRenderer.invoke('emerald:history-scan'),
@@ -143,6 +158,12 @@ const api: EmeraldApi = {
     agentsRunning: (conversation) => ipcRenderer.invoke('emerald:history-agents', conversation),
     project: (dir) => ipcRenderer.invoke('emerald:history-project', dir),
     context: (transcript) => ipcRenderer.invoke('emerald:history-context', transcript),
+    search: (text, seq) => ipcRenderer.invoke('emerald:history-search', text, seq),
+    onSearchProgress: (handler) => {
+      const listener = (_e: unknown, p: Parameters<typeof handler>[0]) => handler(p);
+      ipcRenderer.on('emerald:history-search-progress', listener);
+      return () => ipcRenderer.off('emerald:history-search-progress', listener);
+    },
     watch: (on) => ipcRenderer.invoke('emerald:history-watch', on),
     onChanged: (handler) => {
       const listener = () => handler();

@@ -3,7 +3,8 @@ import { failedToast } from './toast-store.ts';
 import { folderName, formatDuration, parseTurns } from '@emerald/shared';
 import type { Turn } from '@emerald/shared';
 import { resumeSession, resumeTranscript, showSession } from './actions.ts';
-import { nameOf, parseTranscriptHead, parseTranscriptTail, promptsText } from './history-model.ts';
+import { nameOf, parseTranscriptHead, parseTranscriptTail, promptsText, turnAt } from './history-model.ts';
+import { takeTurnJump, useTurnJump } from './history-search-store.ts';
 import { useStore } from './store.ts';
 import { setTabTitle } from './ui.ts';
 import { treeKeepsKeys } from './focus.ts';
@@ -46,6 +47,27 @@ export function TranscriptView({ path, text }: { path: string; text: string }) {
     };
   }, [path]);
 
+  // M9 fix 1243: a hit's click in the Sessions tab opens this tab at the
+  // hit's turn, its reply whole and the turn marked; the scroll waits for
+  // the commit that opens it, and is synchronous, since a covered window
+  // gets no frames.
+  const jump = useTurnJump(path);
+  const [hit, setHit] = useState<number | null>(null);
+  const scrollToHit = useRef(false);
+  useLayoutEffect(() => {
+    if (jump === null || read.turns.length === 0) return;
+    const i = turnAt(read.turns, jump.at);
+    setOpen((o) => (o.has(i) ? o : new Set(o).add(i)));
+    setHit(i);
+    scrollToHit.current = true;
+    takeTurnJump(jump.seq);
+  }, [jump, read.turns]);
+  useLayoutEffect(() => {
+    if (!scrollToHit.current || hit === null) return;
+    scrollToHit.current = false;
+    hostRef.current?.querySelectorAll<HTMLElement>('.transcript-turn')[hit]?.scrollIntoView({ block: 'center' });
+  });
+
   // The keyboard comes here on open, as a rendered markdown's does (MarkdownView.tsx), so a first Ctrl+F finds; since M9 fix 929 a click in the Files tree keeps the keyboard on the tree, which has keys of its own, and Enter there brings it here (M9 fix 636). A live transcript re-renders on every growth but keeps its path, so the focus is not taken again.
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -82,6 +104,7 @@ export function TranscriptView({ path, text }: { path: string; text: string }) {
           <TurnBlock
             key={i}
             turn={t}
+            hit={hit === i}
             whole={open.has(i) || i === turns.length - 1}
             onOpen={() =>
               setOpen((o) => {
@@ -97,12 +120,12 @@ export function TranscriptView({ path, text }: { path: string; text: string }) {
   );
 }
 
-function TurnBlock({ turn, whole, onOpen }: { turn: Turn; whole: boolean; onOpen: () => void }) {
+function TurnBlock({ turn, hit, whole, onOpen }: { turn: Turn; hit: boolean; whole: boolean; onOpen: () => void }) {
   const when = turn.at === null ? null : new Date(turn.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const length = turn.at !== null && turn.endAt !== null ? formatDuration(turn.at, turn.endAt) : null;
   const did = didText(turn);
   return (
-    <div className="transcript-turn" data-bash={turn.bash || undefined}>
+    <div className="transcript-turn" data-bash={turn.bash || undefined} data-hit={hit || undefined}>
       <div className="transcript-prompt">
         <span className="transcript-mark">{turn.bash ? '!' : '›'}</span>
         <span className="transcript-prompt-text">{turn.prompt.trim()}</span>

@@ -58,7 +58,7 @@ function session(id: string, name: string): SessionInfo {
   };
 }
 
-const sets: { sessionId: string; comment?: string | null; keepWhole?: boolean }[] = [];
+const sets: { sessionId: string; comment?: string | null; keepWhole?: boolean; muted?: boolean }[] = [];
 const sockets = new Set<net.Socket>();
 let server: net.Server;
 const savedEnv = process.env['EMERALD_SESSION_ID'];
@@ -70,13 +70,13 @@ before(async () => {
     const decoder = new JsonLinesDecoder();
     sock.on('data', (chunk: Buffer) => {
       for (const raw of decoder.push(chunk)) {
-        const msg = raw as { id?: number; type: string; sessionId?: string; comment?: string | null; keepWhole?: boolean };
+        const msg = raw as { id?: number; type: string; sessionId?: string; comment?: string | null; keepWhole?: boolean; muted?: boolean };
         const reply = (result: unknown) => sock.write(encodeJsonLine({ type: 'reply', id: msg.id, ok: true, result }));
         if (msg.type === 'hello') reply({ daemonPid: 1, daemonVersion: 'fake', featureLevel: 99 });
         else if (msg.type === 'subscribe') reply({});
         else if (msg.type === 'session.list') reply({ sessions: [session(OTHER, 'other'), session(OWN, 'me')] });
         else if (msg.type === 'session.set') {
-          sets.push({ sessionId: msg.sessionId ?? '', comment: msg.comment, ...(msg.keepWhole === undefined ? {} : { keepWhole: msg.keepWhole }) });
+          sets.push({ sessionId: msg.sessionId ?? '', comment: msg.comment, ...(msg.keepWhole === undefined ? {} : { keepWhole: msg.keepWhole }), ...(msg.muted === undefined ? {} : { muted: msg.muted }) });
           reply({});
         } else sock.write(encodeJsonLine({ type: 'reply', id: msg.id, ok: false, error: { code: 'bad-request', message: `fake daemon does not do ${msg.type}` } }));
       }
@@ -137,6 +137,17 @@ test('--keep-whole takes on or off, sends the mark in its session.set, and anyth
   assert.equal(sets[0]!.keepWhole, true);
   await set.run(['--keep-whole', 'off', '--json']);
   assert.equal(sets[1]!.keepWhole, false);
+});
+
+test('--mute sends muted true, --unmute false, and the two together are a usage error with nothing sent (M9 fix 1232)', async () => {
+  process.env['EMERALD_SESSION_ID'] = OWN;
+  sets.length = 0;
+  await assert.rejects(set.run(['--mute', '--unmute']), (err: unknown) => err instanceof CliError && err.exitCode === EXIT.usage && err.message === '--mute and --unmute together');
+  assert.deepEqual(sets, []);
+  await set.run(['--mute', '--json']);
+  assert.deepEqual(sets, [{ sessionId: OWN, comment: undefined, muted: true }]);
+  await set.run(['--unmute', '--json']);
+  assert.equal(sets[1]!.muted, false);
 });
 
 // M9 fix 855: the comment from stdin or a file, verbatim.

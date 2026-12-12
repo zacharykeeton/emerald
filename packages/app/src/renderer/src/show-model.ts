@@ -1,4 +1,4 @@
-import { currentTab, findPane, folderTitle, pageLabel, paneShowingIn, unitBounds, windowName } from '@emerald/shared';
+import { currentTab, findPane, folderTitle, pageLabel, paneShowingIn, sessionsOnPanes, unitBounds, windowName } from '@emerald/shared';
 import type { Layout, PaneView, SessionInfo } from '@emerald/shared';
 import { readScope, scopeHead } from './activity-scope.ts';
 import { tabName } from './tabs-model.ts';
@@ -64,6 +64,15 @@ export function wouldReplace(layout: Layout | null, sessions: ReadonlyMap<string
   if (focused.sessionId === null || focused.sessionId === sessionId) return null;
   const there = sessions.get(focused.sessionId);
   return there === undefined || there.state === 'exited' ? null : { kind: 'session', sessionId: focused.sessionId };
+}
+
+// M9 fix 1230: a session on a pane of another window and of none of this
+// one, which a row's plain click raises that window for rather than
+// mirroring here. `layout` is this window's view and `allLayout` the whole
+// layout; a one-window app has the two equal, so this is false there.
+export function inAnotherWindow(layout: Layout | null, allLayout: Layout | null, sessionId: string): boolean {
+  if (layout === null || allLayout === null) return false;
+  return !sessionsOnPanes(layout).has(sessionId) && sessionsOnPanes(allLayout).has(sessionId);
 }
 
 // The name of the tab Open in a new tab makes (M9 fix 578): the session's

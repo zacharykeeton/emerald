@@ -24,6 +24,8 @@ let level = 63;
 let runReply: unknown = { apps: 1, drivers: 1, answered: true, answer: { ok: true, text: 'page "x" http://127.0.0.1:9/' } };
 let layout: Layout;
 const runs: Array<Record<string, unknown>> = [];
+// M9 fix 1236: replies taken in order before runReply, for a verb, its ask and its run again.
+const replies: unknown[] = [];
 const sets: Layout[] = [];
 let server: net.Server;
 const sockets = new Set<net.Socket>();
@@ -56,7 +58,7 @@ before(async () => {
         } else if (msg.type === 'browser.run') {
           const { id: _id, type: _type, ...rest } = msg;
           runs.push(rest);
-          reply(runReply);
+          reply(replies.length > 0 ? replies.shift() : runReply);
         } else sock.write(encodeJsonLine({ type: 'reply', id: msg.id, ok: false, error: { code: 'bad-request', message: `fake daemon does not do ${msg.type}` } }));
       }
     });
@@ -75,6 +77,7 @@ beforeEach(() => {
   level = 63;
   layout = freshLayout(true);
   runs.length = 0;
+  replies.length = 0;
   sets.length = 0;
   process.env['EMERALD_SESSION_ID'] = OWN;
   runReply = { apps: 1, drivers: 1, answered: true, answer: { ok: true, text: 'page "x" http://127.0.0.1:9/' } };
@@ -313,7 +316,7 @@ test('a daemon older than level 63 is refused for every verb, open included', as
 });
 
 // M9 fix 673: the pause, upload's file check, and --profile.
-test('a paused answer is exit 77 with the line', async () => {
+test('a paused answer from a daemon older than the ask is exit 77 with the line and no ask (M9 fix 1236)', async () => {
   runReply = answered({ ok: false, reason: 'paused', text: 'paused by the person; emmer browser resume or the Resume button on the pane' });
   const err = await failure(runBrowser(['snapshot']));
   assert.equal(err.exitCode, 77);
@@ -512,4 +515,124 @@ test('viewport on a daemon older than 86 is refused and writes nothing', async (
   const err = await failure(runBrowser(['viewport', '390']));
   assert.equal(err.message, "emmerd fake is older than emmer browser viewport (level 85, needs 86); restart it from the app's banner");
   assert.deepEqual(sets, []);
+});
+
+// M9 fix 1235: emmer browser ask, the person asked on the pane.
+test('ask at level 87 sends no args and the longest budget, --wait 5 sends 5, and prints the answer', async () => {
+  level = 87;
+  runReply = answered({ ok: true, text: 'handed back by the person' });
+  let r = await capture(() => runBrowser(['ask']));
+  assert.equal(r.code, EXIT.ok);
+  assert.equal(r.out, 'handed back by the person\n');
+  assert.deepEqual(runs, [{ paneId: BROWSER_PANE, verb: 'ask', args: [], by: 'alpha', timeoutMs: 120000 }]);
+  runs.length = 0;
+  r = await capture(() => runBrowser(['ask', '--wait', '5']));
+  assert.equal(r.code, EXIT.ok);
+  assert.deepEqual(runs, [{ paneId: BROWSER_PANE, verb: 'ask', args: ['5'], by: 'alpha', timeoutMs: 120000 }]);
+});
+
+test('ask kept by the person exits 77; an older daemon or window is refused', async () => {
+  level = 87;
+  runReply = answered({ ok: false, reason: 'paused', text: 'the person kept the page' });
+  let err = await failure(runBrowser(['ask']));
+  assert.equal(err.exitCode, 77);
+  assert.equal(err.message, 'the person kept the page');
+  level = 86;
+  err = await failure(runBrowser(['ask']));
+  assert.equal(err.message, "emmerd fake is older than emmer browser ask (level 86, needs 87); restart it from the app's banner");
+  level = 87;
+  runReply = { apps: 1, drivers: 0 };
+  err = await failure(runBrowser(['ask']));
+  assert.equal(err.message, 'the window is older than emmer browser ask (it needs level 87); quit Emerald and open it again');
+});
+
+test('--wait takes 1 to 60 seconds and is for ask and the driving verbs, and --no-ask is for the driving verbs alone (M9 fixes 1235 and 1236)', async () => {
+  level = 87;
+  const cases: Array<[string[], string]> = [
+    [['ask', '--wait', '0'], '--wait takes 1 to 60 seconds'],
+    [['ask', '--wait', '61'], '--wait takes 1 to 60 seconds'],
+    [['resume', '--wait', '5'], '--wait is for ask and the verbs that drive the page'],
+    [['events', '--no-ask'], '--no-ask is for snapshot, click, hover, drag, fill, key, eval, screenshot, wait, navigate and upload'],
+    [['snapshot', '--no-ask', '--wait', '5'], '--no-ask and --wait together'],
+  ];
+  for (const [argv, want] of cases) {
+    const err = await failure(runBrowser(argv));
+    assert.equal(err.exitCode, EXIT.usage, argv.join(' '));
+    assert.equal(err.message, want);
+  }
+  assert.deepEqual(runs, []);
+});
+
+// M9 fix 1236: a driving verb asks by itself on a paused page.
+const PAUSED_TEXT = 'paused by the person; emmer browser resume or the Resume button on the pane';
+const ASKED = (n: number) => `emmer: asked the person on pane bbbbbbbb; Yes, or no answer in ${n} s, hands it back\n`;
+
+async function withStderr<T>(run: () => Promise<T>): Promise<{ result: T | CliError; err: string }> {
+  let err = '';
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    err += String(chunk);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    return { result: await run(), err };
+  } catch (e) {
+    assert.ok(e instanceof CliError, `a CliError, got ${String(e)}`);
+    return { result: e, err };
+  } finally {
+    process.stderr.write = write;
+  }
+}
+
+test('a paused snapshot at level 87 asks, runs again on the Yes and prints the second answer', async () => {
+  level = 87;
+  replies.push(answered({ ok: false, reason: 'paused', text: PAUSED_TEXT }), answered({ ok: true, text: 'handed back by the person' }), answered({ ok: true, text: 'page "y" http://127.0.0.1:9/' }));
+  const { result, err } = await withStderr(() => capture(() => runBrowser(['snapshot'])));
+  assert.deepEqual(result, { code: EXIT.ok, out: 'page "y" http://127.0.0.1:9/\n' });
+  assert.equal(err, ASKED(15));
+  assert.deepEqual(runs, [
+    { paneId: BROWSER_PANE, verb: 'snapshot', args: [], by: 'alpha', timeoutMs: 10000 },
+    { paneId: BROWSER_PANE, verb: 'ask', args: [], by: 'alpha', timeoutMs: 120000 },
+    { paneId: BROWSER_PANE, verb: 'snapshot', args: [], by: 'alpha', timeoutMs: 10000 },
+  ]);
+});
+
+test("the asked line says the window's wait, or --wait's, which the ask carries", async () => {
+  level = 87;
+  replies.push(answered({ ok: false, reason: 'paused', text: PAUSED_TEXT, data: { wait: 30 } }), answered({ ok: true, text: 'handed back with no answer in 30 s' }), answered({ ok: true, text: 'page "y"' }));
+  let r = await withStderr(() => capture(() => runBrowser(['snapshot'])));
+  assert.equal(r.err, ASKED(30));
+  runs.length = 0;
+  replies.push(answered({ ok: false, reason: 'paused', text: PAUSED_TEXT, data: { wait: 30 } }), answered({ ok: true, text: 'handed back by the person' }), answered({ ok: true, text: 'page "y"' }));
+  r = await withStderr(() => capture(() => runBrowser(['snapshot', '--wait', '5'])));
+  assert.equal(r.err, ASKED(5));
+  assert.deepEqual(runs[1], { paneId: BROWSER_PANE, verb: 'ask', args: ['5'], by: 'alpha', timeoutMs: 120000 });
+});
+
+test('a kept ask exits 77 with the No after two runs; a window older than the ask keeps the paused answer', async () => {
+  level = 87;
+  replies.push(answered({ ok: false, reason: 'paused', text: PAUSED_TEXT }), answered({ ok: false, reason: 'paused', text: 'the person kept the page' }));
+  let r = await withStderr(() => runBrowser(['snapshot']));
+  assert.ok(r.result instanceof CliError);
+  assert.equal(r.result.exitCode, 77);
+  assert.equal(r.result.message, 'the person kept the page');
+  assert.equal(runs.length, 2);
+  runs.length = 0;
+  replies.push(answered({ ok: false, reason: 'paused', text: PAUSED_TEXT }), { apps: 1, drivers: 0 });
+  r = await withStderr(() => runBrowser(['snapshot']));
+  assert.ok(r.result instanceof CliError);
+  assert.equal(r.result.exitCode, 77);
+  assert.equal(r.result.message, PAUSED_TEXT);
+  assert.equal(runs.length, 2);
+});
+
+test('--no-ask exits 77 with the paused text after one run and asks nothing', async () => {
+  level = 87;
+  replies.push(answered({ ok: false, reason: 'paused', text: PAUSED_TEXT }));
+  const r = await withStderr(() => runBrowser(['snapshot', '--no-ask']));
+  assert.ok(r.result instanceof CliError);
+  assert.equal(r.result.exitCode, 77);
+  assert.equal(r.result.message, PAUSED_TEXT);
+  assert.equal(r.err, '');
+  assert.equal(runs.length, 1);
 });

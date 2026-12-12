@@ -27,6 +27,17 @@ export function HushButton({ sessionId, hushed, className }: { sessionId: string
   );
 }
 
+// M9 fix 1232: the mark on a muted session's row, the hush button's crossed
+// speaker without its border, dimmed, so a mute never reads as a hush. A
+// mark and not a button: a press on it is a press on the row.
+export function MutedMark() {
+  return (
+    <span className="sidebar-row-muted" title="Muted: no pulse, chime, toast or taskbar flash for this session, a permission ask included; it still counts on the taskbar button. Unmute it from the row menu (emmer set --unmute)">
+      <SpeakerIcon sound="off" />
+    </span>
+  );
+}
+
 // A speaker with two waves for repeat, one for once, and a bar across it
 // for off, in the current colour like the other icons.
 export function SpeakerIcon({ sound }: { sound: AttentionSound }) {

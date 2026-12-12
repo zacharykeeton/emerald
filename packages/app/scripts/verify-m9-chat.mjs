@@ -117,7 +117,7 @@ const { block, blocksRun, partial } = blockRunner([
   { name: 'bubbles', fixes: ['891', '918'], needs: ['stub'] },
   { name: 'thumbs', fixes: ['717', '718', '891'], needs: ['stub'] },
   { name: 'edit-ask', fixes: ['717'], needs: ['stub'] },
-  { name: 'real', fixes: ['690', '778', '799', '809'], needs: [] },
+  { name: 'real', fixes: ['690', '778', '799', '809', '1238'], needs: [] },
   { name: 'fresh', fixes: ['722'], needs: [] },
   { name: 'menus', fixes: ['719', '720', '746', '749', '750', '751', '755'], needs: [] },
   { name: 'image', fixes: ['721', '747', '748', '784', '807', '1136'], needs: [] },
@@ -135,7 +135,7 @@ const { block, blocksRun, partial } = blockRunner([
   { name: 'send', fixes: ['781', '782', '783', '784', '921', '980', '1002', '1003', '1059', '1060'], needs: [] },
   { name: 'chips', fixes: ['785', '786'], needs: [] },
   { name: 'model-names', fixes: ['1150'], needs: [] },
-  { name: 'pane-model', fixes: ['1222', '1223'], needs: [] },
+  { name: 'pane-model', fixes: ['1222', '1223', '1237'], needs: [] },
   { name: 'review-base', fixes: ['790'], needs: [] },
   { name: 'mod-ask', fixes: ['774', '775'], needs: [] },
   { name: 'notes', fixes: ['805'], needs: [] },
@@ -2194,13 +2194,17 @@ try {
       console.log(`[verify] fix 778: the prompt drawn ${Date.now() - promptShownAt} ms after Stop showed`);
       const stoppedAt = Date.now();
       await s.evalJs(`${q(P + ' .chat-stop')}.click()`);
-      // The input as carryRead reads it: the last ❯ row's text, a stock
-      // placeholder or nothing reading as empty.
+      // The input as carryRead reads it: the last ❯ row's text, cut where
+      // the reply's ghost starts on that row (M9 fix 1238, a suggestion
+      // drawn dim), a stock placeholder or nothing reading as empty.
       const inputText = async () => {
-        const rows = (await screen(realId)).rows;
+        const sc = await screen(realId);
+        const rows = sc.rows;
         for (let i = rows.length - 1; i >= 0; i--) {
-          const r = rows[i].trimStart();
-          if (!r.startsWith('❯')) continue;
+          let row = rows[i];
+          if (!row.trimStart().startsWith('❯')) continue;
+          if (sc.ghost !== null && typeof sc.ghost === 'object' && sc.ghost.y === i) row = row.slice(0, sc.ghost.x);
+          const r = row.trimStart();
           const t = r.slice(1).trim();
           return /^(Try ".*"|Press up to .*|Press Enter to edit .*|Message @.*)$/.test(t) ? '' : t;
         }
@@ -2215,8 +2219,9 @@ try {
       }
       console.log(`[verify] fix 778: ${Date.now() - stoppedAt} ms after Stop, ${JSON.stringify(read)}`);
       if (read.box !== stopPrompt || read.input !== '') {
-        const rows = (await screen(realId)).rows.filter((r) => r.trim() !== '').slice(-6);
-        console.log(`[verify] fix 778: the screen's last rows ${JSON.stringify(rows)}`);
+        const sc = await screen(realId);
+        const rows = sc.rows.filter((r) => r.trim() !== '').slice(-6);
+        console.log(`[verify] fix 778: the screen's last rows ${JSON.stringify(rows)} and its ghost ${JSON.stringify(sc.ghost === undefined ? 'absent' : sc.ghost)}`);
       }
       expect(read.box === stopPrompt, `the interrupted prompt in the box, got ${JSON.stringify(read)}`);
       expect(read.input === '', `the terminal's input emptied, got ${JSON.stringify(read)}`);
@@ -4787,6 +4792,10 @@ try {
       expect(JSON.stringify(rs.map((r) => r.label)) === JSON.stringify(want), `the fable row renamed Fable 5.3, got ${JSON.stringify(rs.map((r) => r.label))}`);
       expect(JSON.stringify(ticks(rs)) === '["Fable 5.3"]', `Fable 5.3 ticked alone, got ${JSON.stringify(ticks(rs))}`);
       expect(rs.every((r) => r.line !== 'Current model'), `no Current model row, got ${JSON.stringify(rs)}`);
+      // M9 fix 1237: the pick's send resolves after its hold (up to
+      // PICK_SETTLE_MS past the Enter), and the learning starts there.
+      const keptBy = Date.now() + 3000;
+      while (Date.now() < keptBy && (await s.evalJs(`localStorage.getItem('emerald.modelNames')`)) !== '{"fable":"Fable 5.3"}') await sleep(100);
       const kept = await s.evalJs(`localStorage.getItem('emerald.modelNames')`);
       expect(kept === '{"fable":"Fable 5.3"}', `the learned name kept per profile, got ${JSON.stringify(kept)}`);
     }
@@ -4932,6 +4941,9 @@ try {
       const r = await read();
       expect(r.rows.some((x) => x.label === 'Fable 5.3'), `the fable row renamed, got ${JSON.stringify(r.rows.map((x) => x.label))}`);
       expect(JSON.stringify(r.rows.filter((x) => x.checked === 'true').map((x) => x.label)) === '["Fable 5.3"]', `Fable 5.3 ticked alone, got ${JSON.stringify(r.rows)}`);
+      // M9 fix 1237: the learning starts when the pick's hold ends.
+      const keptBy = Date.now() + 3000;
+      while (Date.now() < keptBy && (await s.evalJs(`localStorage.getItem('emerald.modelNames')`)) !== '{"fable":"Fable 5.3"}') await sleep(100);
       const kept = await s.evalJs(`localStorage.getItem('emerald.modelNames')`);
       expect(kept === '{"fable":"Fable 5.3"}', `the learned name kept, got ${JSON.stringify(kept)}`);
     }
@@ -5002,6 +5014,70 @@ try {
     expect((await promptText()) === 'draft1223 words', `the draft kept, got ${JSON.stringify(await lastRows())}`);
     await typeRaw(id, '\x1b');
     step("fix 1223: a pick over a draft in Claude Code's input refuses with the pane's note and types nothing");
+
+    // 8. M9 fix 1237: Claude Code's "Switch model?" drawn mid-turn above an
+    // empty prompt box (2.1.340's shape, chat-model.test.ts's
+    // MID_TURN_SWITCH). The stub draws it and waits on one key, so a pick
+    // that typed would show `got1237 /`. The glyphs are built from their
+    // code points so the typed line is ASCII.
+    await post({ hook_event_name: 'UserPromptSubmit', prompt: 'work through a switch' });
+    await waitRecord(id, (r) => r.state === 'working', 'the 1237 stub working', 5000);
+    {
+      const R = '([string][char]0x2500 * 60)';
+      const lines = [
+        R,
+        "'  Switch model?'",
+        "'  Your next response will be slower and use more tokens'",
+        "''",
+        "'  This conversation is cached for the current model. Switching to Haiku'",
+        "'  5.5 means the full history gets re-read.'",
+        "''",
+        "('  ' + [char]0x276F + ' 1. Yes, switch to Haiku 5.5')",
+        "'    2. No, go back'",
+        "''",
+        "('  Enter to confirm ' + [char]0x00B7 + ' Esc to cancel')",
+        "''",
+        R,
+        '([string][char]0x276F)',
+        R,
+        "('  ' + [char]0x23F5 + [char]0x23F5 + ' auto mode on')",
+      ];
+      await typeRaw(id, `cls; foreach ($r1237 in @(${lines.join(', ')})) { Write-Host $r1237 }; $k = [Console]::ReadKey($true); cls; Write-Host -NoNewline ('got1237 ' + $k.KeyChar); Read-Host | Out-Null\r`);
+    }
+    const dialogUp = async () => (await rowsNow()).some((r) => r.trim() === 'Switch model?');
+    {
+      const until = Date.now() + 5000;
+      while (Date.now() < until && !(await dialogUp())) await sleep(200);
+      expect(await dialogUp(), `fix 1237: the stub draws the switch dialog, got ${JSON.stringify(await lastRows())}`);
+    }
+    const refusal1237 = "Claude Code is asking 'Switch model?'; answer it first";
+    await open();
+    await pickRow('Haiku 5.5');
+    try {
+      await s.waitFor(`${q(note)}?.textContent === ${JSON.stringify(refusal1237)}`, "fix 1237: the pane's note on the title's pick", 4000);
+    } catch (err) {
+      throw new Error(`${err.message}: got ${JSON.stringify(await s.evalJs(`${q(note)}?.textContent ?? null`))}, rows ${JSON.stringify(await lastRows())}`);
+    }
+    await toChat(pmPane);
+    await s.evalJs(`${q(paneSel(pmPane) + ' .chat-chip[data-chip="model"]')}.click()`);
+    await s.waitFor(`!!document.querySelector('.menu.chat-model-menu')`, 'fix 1237: the chat model menu', 3000);
+    await s.evalJs(`[...document.querySelectorAll('.menu.chat-model-menu .menu-item')].find((b) => b.querySelector('.menu-label')?.textContent.replace(/^✓/, '') === 'Sonnet 5.5').click()`);
+    try {
+      await s.waitFor(`${q(paneSel(pmPane) + ' .chat-hint')}?.textContent === ${JSON.stringify(refusal1237)}`, "fix 1237: the chat's hint on the chip's pick", 4000);
+    } catch (err) {
+      throw new Error(`${err.message}: got ${JSON.stringify(await s.evalJs(`${q(paneSel(pmPane) + ' .chat-hint')}?.textContent ?? null`))}, rows ${JSON.stringify(await lastRows())}`);
+    }
+    await sleep(2000);
+    expect(!(await rowsNow()).some((r) => r.startsWith('got1237')), `fix 1237: nothing typed into the dialog, got ${JSON.stringify(await lastRows())}`);
+    expect(await dialogUp(), `fix 1237: the dialog still up, got ${JSON.stringify(await lastRows())}`);
+    await typeRaw(id, '2');
+    await waitCursorRow(id, (row) => row.trim().endsWith('got1237 2'), 'fix 1237: the stub got the No key');
+    await typeRaw(id, '\r');
+    await post({ hook_event_name: 'Stop', stop_hook_active: false });
+    await waitRecord(id, (r) => ['idle', 'done'].includes(r.state), 'the 1237 stub idle after its Stop', 5000);
+    await s.evalJs(`${q(paneSel(pmPane) + ' .pane-face-toggle')}.click()`);
+    await s.waitFor(`(${q(paneSel(pmPane))}.dataset.face ?? null) === null`, 'the 1237 stub back on the terminal face', 5000);
+    step("fix 1237: a pick from the title and from the chip while Claude Code's Switch model? dialog is up mid-turn refuses with the dialog's title and types nothing into it");
 
     if (before !== null) await bindPane(pmPane, before);
   });

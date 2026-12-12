@@ -11,7 +11,8 @@
 // Open transcript as a read-only tab (fix 85), Resume starting a Claude
 // session with --resume in
 // the seeded folder and the row turning live once the id is bound, a
-// missing folder greying Resume, and the rail tab across a reload. Uses
+// missing folder greying Resume, the rail tab across a reload, and the
+// search inside the conversations (M9 fix 1243). Uses
 // a private home and pipe unless the environment already names them.
 // Run: npm run verify:history -w @emerald/app
 import fs from 'node:fs';
@@ -75,7 +76,8 @@ const A1_USD = A1_OWN_USD + A1_AGENT_USD;
 const tools = (at, cwd, model) =>
   line({
     type: 'assistant',
-    message: { role: 'assistant', model, content: [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: path.join(repo, 'src', 'tabs.ts'), old_string: 'a', new_string: 'b' } }, { type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'git commit -am "tabs"' } }] },
+    // M9 fix 1243: quorum in the tool call, which the search inside the conversations never reads.
+    message: { role: 'assistant', model, content: [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: path.join(repo, 'src', 'tabs.ts'), old_string: 'a', new_string: 'b' } }, { type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'git commit -am "tabs quorum"' } }] },
     cwd,
     timestamp: iso(at),
   });
@@ -116,7 +118,8 @@ const transcripts = {
   },
   [B1]: {
     cwd: other,
-    text: line({ type: 'ai-title', aiTitle: 'Other project notes', sessionId: B1 }) + user('summarise the notes', NOW - 50 * HOUR, other) + reply('Here they are.', NOW - 50 * HOUR + 1000, other, 'claude-opus-5') +
+    // M9 fix 1243: the reply's second line holds quorum, which no title, preview, folder, branch or model does.
+    text: line({ type: 'ai-title', aiTitle: 'Other project notes', sessionId: B1 }) + user('summarise the notes', NOW - 50 * HOUR, other) + reply('Here they are.\nThe quorum rule is in notes.md.', NOW - 50 * HOUR + 1000, other, 'claude-opus-5') +
       // A bash-mode run after the reply (M9 fix 955): its input, its output, Claude's answer.
       user('<bash-input>type notes.md</bash-input>', NOW - 50 * HOUR + 60_000, other) +
       user('<bash-stdout>the notes</bash-stdout><bash-stderr></bash-stderr>', NOW - 50 * HOUR + 62_000, other) +
@@ -640,6 +643,44 @@ try {
   await s.waitFor(`!!document.querySelector('.files-list')`, 'the tree back');
   expect(await s.evalJs(`!document.querySelector('.history-panel')`), 'the panel is unmounted while the tree shows');
   step('the rail tab survives a reload and the Files icon brings the tree back');
+
+  // M9 fix 1243: Enter in the search box searches the prompts and replies
+  // of every conversation. quorum is in B1's first reply (its second line)
+  // and in A1's Bash tool call, and in no title, preview, folder, branch or
+  // model, so the rows filter to none and the search finds B1 alone. Five
+  // transcripts are read whole (A1, A2 with its 4 MB filler, B1, G1 and
+  // the fix 256 step's H1), never A1's two files under its own folder.
+  await s.evalJs(`document.querySelector('.rail-tab[data-tab="history"]').click()`);
+  await s.waitFor(`document.querySelectorAll('.history-row').length > 0`, 'the rows back');
+  await setSearch(s, 'quorum');
+  await s.waitFor(`document.querySelector('.history-list .files-empty')?.textContent === 'No matching sessions'`, 'no row matches quorum');
+  await s.waitFor(`document.querySelector('.history-hits-hint')?.textContent === 'Enter searches inside the conversations'`, 'the hint under the rows');
+  await s.evalJs(`document.querySelector('.history-search input').focus()`);
+  await s.key('Enter', 'Enter', 13);
+  await s.waitFor(`!!document.querySelector('.history-hits[data-state="done"]')`, 'the search inside the conversations done', 15000);
+  const hits1243 = await s.evalJs(
+    `(() => ({ sessions: [...document.querySelectorAll('.history-hit-session')].map((x) => x.dataset.id), count: document.querySelector('.history-hits-count')?.textContent ?? null, hits: [...document.querySelectorAll('.history-hit')].map((h) => h.textContent), marks: [...document.querySelectorAll('.history-hit mark')].map((m) => m.textContent) }))()`,
+  );
+  expect(hits1243.sessions.length === 1 && hits1243.sessions[0] === B1, `one conversation with a hit, B1's, none for A1's tool call, got ${JSON.stringify(hits1243.sessions)}`);
+  expect(hits1243.count === '1 session', `the heading counts 1 session, got ${hits1243.count}`);
+  expect(hits1243.hits.length === 1 && hits1243.hits[0] === 'Agent: The quorum rule is in notes.md.', `one hit showing the reply's matching line, got ${JSON.stringify(hits1243.hits)}`);
+  expect(hits1243.marks.length > 0 && hits1243.marks.every((m) => m.toLowerCase() === 'quorum'), `the word is marked, got ${JSON.stringify(hits1243.marks)}`);
+  const mainLog1243 = fs.readFileSync(path.join(process.env['EMERALD_HOME'], 'logs', 'main.log'), 'utf8');
+  expect(/history search: 5 of 5 conversations, [\d.]+ MB in \d+ ms, 1 with a hit$/m.test(mainLog1243), `main.log says the pass read all five, got ${JSON.stringify(mainLog1243.split('\n').filter((l) => l.includes('history search')))}`);
+  await s.evalJs(`document.querySelector('.history-hit').click()`);
+  await s.waitFor(`!!document.querySelector('.file-view[data-view="turns"]') && document.querySelector('.transcript-view')?.dataset.turns === '2'`, "B1's Turns tab", 8000);
+  await s.waitFor(`document.querySelector('.transcript-turn')?.dataset.hit !== undefined`, 'the hit turn marked', 5000);
+  const turn1243 = await s.evalJs(
+    `(() => { const t = document.querySelector('.transcript-turn'); return { whole: t.querySelector('.transcript-reply')?.dataset.whole !== undefined, text: t.querySelector('.transcript-reply-text')?.textContent ?? '' }; })()`,
+  );
+  expect(turn1243.whole && turn1243.text.includes('The quorum rule is in notes.md.'), `the hit's turn shows its reply whole, got ${JSON.stringify(turn1243)}`);
+  await s.evalJs(`document.querySelector('.tab-file[data-active] .tab-close').click()`);
+  await s.waitFor(`!document.querySelector('.tab-file')`, 'the tab closed');
+  await setSearch(s, 'quorum x');
+  await s.waitFor(`!document.querySelector('.history-hits')`, 'an edit clears the hits');
+  await setSearch(s, '');
+  await s.waitFor(`!document.querySelector('.history-hits-hint')`, 'no hint with an empty box');
+  step('M9 fix 1243: Enter searches inside the conversations: a word in one reply and in no title matches no row, gives one hit with its line marked and none for the tool call that holds it, after reading all five transcripts; a click opens the Turns tab at that turn with its reply whole; an edit clears the hits');
 
   console.log('[verify] M19 history: PASS');
 } catch (err) {

@@ -851,6 +851,14 @@ test('carryRead: text, blocked, and the ghost cut', () => {
   assert.deepEqual(carryRead({ ...at('❯ Try "x"'), ghost: null }), { kind: 'text', text: 'Try "x"' });
 });
 
+test('carryRead: a suggestion drawn dim on the prompt row reads empty, drawn plain reads text (fix 1238)', () => {
+  const rule = '─'.repeat(40);
+  const at = (row: string, under = rule) => ({ rows: ['● done', rule, row, under, '  ⏵⏵ accept edits on'], cursor: { x: 2, y: 2 } });
+  const row = '❯ Nothing obvious to suggest.';
+  assert.deepEqual(carryRead({ ...at(row), ghost: { y: 2, x: 2, text: 'Nothing obvious to suggest.' } }), { kind: 'none' });
+  assert.deepEqual(carryRead(at(row)), { kind: 'text', text: 'Nothing obvious to suggest.' });
+});
+
 import { pickRoute } from './chat-model.ts';
 
 test('pickRoute: none types, text carries first, a marker or a wrapped input refuses (fix 972)', () => {
@@ -936,6 +944,68 @@ test('promptRowAt: the prompt row under auto mode\'s notice is the ❯ under a r
   assert.equal(noticeRefusal('Teach auto mode about your environment?'), "Claude Code is asking 'Teach auto mode about your environment?'; answer it in the terminal first");
   assert.equal(noticeOf(['● done', rule, '❯', rule, '  ⏵⏵ auto mode on (shift+tab to cycle)']), null);
   assert.equal(noticeOf(['❯ hello from the cli']), null);
+});
+
+// M9 fix 1237: the switch dialog Claude Code 2.1.340 draws mid-turn, above
+// an empty prompt box (rows 8 to 28 of line 12 of probe 1222's
+// run1-model-first screens.jsonl); switchDialog alone reads it null.
+import { liveSwitchDialog, pickSettle, switchRefusal } from './chat-model.ts';
+
+const RULE_1237 = '─'.repeat(73);
+const MID_TURN_SWITCH = [
+  '● Bash(powershell -NoProfile -Command Start-Sleep 25)',
+  '  ⎿  Waiting…',
+  '',
+  '✶ Embellishing… (running PreToolUse hooks… 1/2 · 5s · ↓ 91 tokens)',
+  '',
+  RULE_1237,
+  '  Switch model?',
+  '  Your next response will be slower and use more tokens',
+  '',
+  '  This conversation is cached for the current model. Switching to Haiku',
+  '  5.5 means the full history gets re-read.',
+  '',
+  '  ❯ 1. Yes, switch to Haiku 5.5',
+  '    2. No, go back',
+  '',
+  '  Enter to confirm · Esc to cancel',
+  '',
+  RULE_1237,
+  '❯',
+  RULE_1237,
+  '  ⏵⏵ auto mode on                                    ◐ medium · /effort',
+];
+
+test('liveSwitchDialog: the mid-turn dialog above a prompt box and the one at rest, never a quote of it (M9 fix 1237)', () => {
+  const RULE = RULE_1237;
+  assert.deepEqual(liveSwitchDialog(MID_TURN_SWITCH), {
+    title: 'Switch model?',
+    options: [
+      { label: 'Yes, switch to Haiku 5.5', pick: 'yes', key: '1', pointer: true },
+      { label: 'No, go back', pick: 'no', key: '2', pointer: false },
+    ],
+  });
+  const rest = liveSwitchDialog([RULE, ' Switch model?', ' Your next response will be slower and use more tokens', '', '   Yes, switch to Opus 5.5', ' ❯ No, go back']);
+  assert.equal(rest?.title, 'Switch model?');
+  assert.equal(liveSwitchDialog(['● Here is the dialog:', '  Switch model?', '  Yes, switch to Opus 5.5', '  No, go back', '', '✻ Cooked for 3s', RULE, '❯ ', RULE]), null, 'a quote with a line under it');
+  assert.equal(
+    liveSwitchDialog(['● It reads', '', '  Switch model?', '  ❯ 1. Yes, switch to Opus 5.5', '    2. No, go back', '', '  Enter to confirm · Esc to cancel', '', RULE, '❯ ', RULE]),
+    null,
+    'a quote with no rule over its title',
+  );
+  assert.equal(liveSwitchDialog(['● done', RULE, '❯', RULE]), null);
+});
+
+test('switchRefusal: the words both faces show (M9 fix 1237)', () => {
+  assert.equal(switchRefusal('Switch model?'), "Claude Code is asking 'Switch model?'; answer it first");
+  assert.equal(switchRefusal('Change effort level?'), "Claude Code is asking 'Change effort level?'; answer it first");
+});
+
+test('pickSettle: the command still in the input, its dialog, then the empty input (M9 fix 1237)', () => {
+  const RULE = RULE_1237;
+  assert.equal(pickSettle({ rows: ['· Embellishing…', '', RULE, '❯ /model haiku', RULE], cursor: { x: 2, y: 3 } }), 'pending');
+  assert.equal(pickSettle({ rows: MID_TURN_SWITCH, cursor: { x: 0, y: 18 } }), 'dialog');
+  assert.equal(pickSettle({ rows: ['* Embellishing… (16s · ↓ 104 tokens)', '', RULE, '❯', RULE], cursor: { x: 2, y: 3 } }), 'empty');
 });
 
 // M9 fix 778: Stop's carry on both routes. A typed prompt comes back to

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { LayoutNode, LayoutTab } from '@emerald/shared';
 import { closePane, cycleFocus, neighborPane, splitPane } from '@emerald/shared';
 import {
+  CHEVRON_PATHS,
+  chevronWay,
   blockTitle,
   collapseBlock,
   collapseDirection,
@@ -114,4 +116,16 @@ test('parseCollapsed reads garbage as empty and round-trips', () => {
   assert.equal(parseCollapsed('{"a":1}').size, 0);
   const map = new Map([['p1', 's1'], ['p2', 's2']]);
   assert.deepEqual(parseCollapsed(serializeCollapsed(map)), map);
+});
+
+test('chevronWay points away from the neighbour open and toward it collapsed (M9 fix 1234)', () => {
+  assert.equal(chevronWay('row', 'first', false), 'left');
+  assert.equal(chevronWay('row', 'second', false), 'right');
+  assert.equal(chevronWay('column', 'first', false), 'up');
+  assert.equal(chevronWay('column', 'second', false), 'down');
+  assert.equal(chevronWay('row', 'first', true), 'right');
+  assert.equal(chevronWay('row', 'second', true), 'left');
+  assert.equal(chevronWay('column', 'first', true), 'down');
+  assert.equal(chevronWay('column', 'second', true), 'up');
+  assert.deepEqual(Object.keys(CHEVRON_PATHS).sort(), ['down', 'left', 'right', 'up']);
 });
