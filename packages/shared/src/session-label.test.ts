@@ -346,3 +346,22 @@ test('idleClock: compacts in, cache cold in and kept whole, by the TTL and the c
   assert.ok(idleClockTitle(compact!, '9:41 PM').includes('"idleCompaction": false'));
   assert.ok(idleClockTitle(compact!, '9:41 PM').includes('9:41 PM'));
 });
+
+test('describeState: asleep, waking, a failed wake and a woken session say the pinned words (M9 fix 1256)', () => {
+  const now = 10 * 3600_000;
+  const at = now - 3 * 3600_000;
+  const asleep: SessionInfo = { ...session('claude', 'asleep'), stateSince: at, sleep: { at, from: 'idle', by: 'count', wokeAt: null, failed: null } };
+  const label = describeState(asleep, now);
+  assert.equal(label.text, 'asleep 3h');
+  assert.equal(label.tone, 'asleep');
+  assert.equal(label.detail, 'Asleep for 3h: emerald ended its process to free memory and kept its conversation and its last screen. Any touch wakes it with claude --resume: a click on its row, its pane shown or focused, emmer send, prompt or focus.');
+  const byHand = describeState({ ...asleep, sleep: { ...asleep.sleep!, by: 'hand', from: 'done' } }, now);
+  assert.equal(byHand.detail, 'Asleep for 3h: you put it to sleep and kept its conversation and its last screen. Any touch wakes it with claude --resume: a click on its row, its pane shown or focused, emmer send, prompt or focus. It finished before it slept and you have not looked at it yet.');
+  assert.deepEqual(describeState({ ...session('claude', 'waking') }, now), { text: 'waking', detail: 'Starting again with claude --resume; keys are refused until it reports in.', tone: 'waking' });
+  const failed = describeState({ ...session('claude', 'exited'), exitCode: null, sleep: { at, from: 'idle', by: 'count', wokeAt: null, failed: 'no SessionStart within 60 s' } }, now);
+  assert.equal(failed.detail, 'The wake failed: no SessionStart within 60 s. Resume to try again.');
+  const woke = { at, from: 'idle' as const, by: 'count' as const, wokeAt: now - 60_000, failed: null };
+  assert.equal(describeState({ ...session('claude', 'idle'), sleep: woke }, now).detail, 'Woke 1m ago after 2h asleep; what lived in the process and not in the transcript is gone.');
+  assert.equal(describeState({ ...session('claude', 'done'), sleep: woke }, now).detail, 'Claude finished a turn and nobody has looked yet. Woke 1m ago after 2h asleep; what lived in the process and not in the transcript is gone.');
+  assert.equal(describeState(session('claude', 'idle'), now).detail, null, 'a session that never slept is unchanged');
+});

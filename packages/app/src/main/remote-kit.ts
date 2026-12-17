@@ -441,6 +441,13 @@ export async function assembleKit(opts: {
     entries.push({ name: `node_modules/node-pty/${rel}`, mode, data: e.data });
   }
   if (prebuilds === 0) throw new Error(`${ptyName} holds no prebuilds/${os}-${arch}`);
+  // M9 fix 1245: a Windows 10 host runs its panes on node-pty's bundled
+  // ConPTY, and a missing conpty.dll fails every spawn there.
+  if (os === 'win32') {
+    for (const file of ['conpty.dll', 'OpenConsole.exe']) {
+      if (!entries.some((e) => e.name === `node_modules/node-pty/${prebuild}conpty/${file}`)) throw new Error(`${ptyName} holds no ${prebuild}conpty/${file}`);
+    }
+  }
   // M9 fix 1156: a Windows host loads these two, so they come from the
   // stage, which the root postinstall patched; the darwin kit keeps npm's.
   if (os === 'win32') {

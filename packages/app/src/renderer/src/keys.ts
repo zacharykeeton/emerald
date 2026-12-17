@@ -107,8 +107,13 @@ function subscribePrefix(l: () => void): () => void {
   return () => prefixListeners.delete(l);
 }
 
+// M9 fix 1253: the prefix as printed, read once, for a menu drawn on a press.
+export function currentPrefixText(): string {
+  return formatChord(prefix);
+}
+
 export function usePrefixText(): string {
-  return useSyncExternalStore(subscribePrefix, () => formatChord(prefix));
+  return useSyncExternalStore(subscribePrefix, currentPrefixText);
 }
 
 // What xterm asks before handling a key: our chords and the prefix are

@@ -2241,8 +2241,22 @@ try {
   expect(!mirrored1230 && idleRoot1230?.sessionId === claudeIdle627.sessionId, `no mirror of bare627 in the first window, claudeIdle627's tab still on its own session, got ${JSON.stringify({ mirrored1230, idleRoot1230 })}`);
   step('fix 1230: a row click on a session shown in another window raises that window, its main.log line saying the harness window was left where it is, and that window switches to the tab and focuses the pane, with no chooser and no mirror here');
 
+  // M9 fix 1253: the first window's empty pane chooser says `in another
+  // window` for a session on a pane of the second window.
+  const before1253 = await stripIds867(s);
+  await s.evalJs(`document.querySelector('.tab-add').click()`);
+  await until867(async () => (await stripIds867(s)).length === before1253.length + 1, 'a new tab in the first window', 5000);
+  const chooserRow1253 = JSON.stringify(`.layout-tab:not([hidden]) .empty-pane .session-row[data-session-id=${JSON.stringify(bare627.sessionId)}]`);
+  await s.waitFor(`!!document.querySelector(${chooserRow1253})`, "bare627's row in the new tab's chooser", 5000);
+  const words1253 = await s.evalJs(`document.querySelector(${chooserRow1253}).querySelector('.palette-shown')?.textContent?.trim() ?? null`);
+  expect(words1253 === 'in another window', `the chooser's row for bare627 reads in another window, got ${JSON.stringify(words1253)}`);
+  const added1253 = (await stripIds867(s)).find((id) => !before1253.includes(id));
+  await s.evalJs(`document.querySelector(${JSON.stringify(`.tab.tab-panes[data-tab-id=${JSON.stringify(added1253)}] .tab-close`)}).click()`);
+  await until867(async () => (await stripIds867(s)).length === before1253.length, 'the new tab closed', 5000);
+  step("fix 1253: the empty pane's chooser in the first window says in another window for a session on a pane of the second");
+
   // (f) Closing the second window closes its tabs and keeps their sessions.
-  const firstTabs867 = (await stripIds867(s)).length;
+  const firstTabs867 =(await stripIds867(s)).length;
   await s2.send('Page.close').catch(() => {});
   s2.close();
   await s.waitFor(windowCount867(0), 'the layout back to no windows field', 5000);

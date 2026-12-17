@@ -48,6 +48,7 @@ const BLOCKS = [
   { name: 'fix-402', fixes: ['fix-402'], needs: [] },
   { name: 'fix-710', fixes: ['fix-710', 'fix-733', 'fix-1103'], needs: [] },
   { name: 'fix-1244', fixes: ['fix-1244'], needs: [] },
+  { name: 'fix-1256', fixes: ['fix-1256'], needs: [] },
 ];
 const { block, blocksRun } = blockRunner(BLOCKS);
 
@@ -1537,6 +1538,26 @@ try {
     r = hist('search', 'nothing-like-this');
     expect(r.code === 0 && lastLine(r.out) === 'no prompt or reply in 3 conversations holds these words', `no hit reads as such, exit 0 (${r.code}: ${JSON.stringify(r.out)})`);
     log('M9 fix 1244: emmer history search reads prompts and replies, not tool calls, takes --since and --folder, refuses a bad action, no words and a bad --since, and is listed by help');
+  });
+
+  await block('fix-1256', async () => {
+    // M9 fix 1256: emmer sleep is listed, and a shell is refused with the
+    // gate's words. The fake Claude here runs in a shell, which the gate
+    // refuses the same way, so the success path is verify:sleep's.
+    r = emerald('help');
+    expect(r.code === 0 && /^  sleep +end an idle Claude session's process now; any touch wakes it with claude --resume$/m.test(r.out), `help lists sleep with its summary (${JSON.stringify(r.out)})`);
+    // The daemon is down here (fix-240's block stops it), so start one
+    // and stop it again at the end, leaving the state as it was found.
+    r = emerald('daemon', 'start');
+    expect(r.code === 0 && /^started emmerd/.test(r.out), `daemon start for the refusal (${r.code}: ${JSON.stringify(r.out + r.err)})`);
+    j = emeraldJson('shell', os.homedir(), '--name', 'sleeper1256', '--json');
+    expect(j.code === 0 && j.json?.session?.kind === 'shell', 'a shell to refuse');
+    r = emerald('sleep', 'sleeper1256');
+    expect(r.code === 1 && r.err.includes('cannot sleep: only a Claude session sleeps'), `emmer sleep on a shell is refused with the gate's words, exit 1 (${r.code}: ${JSON.stringify(r.err)})`);
+    emerald('kill', 'sleeper1256');
+    r = emerald('daemon', 'stop');
+    expect(r.code === 0 && /^stopped emmerd/.test(r.out), 'daemon stop after the refusal');
+    log('M9 fix 1256: emmer sleep is listed by help and refuses a shell with the gate words');
   });
 
   log(blocksRun());

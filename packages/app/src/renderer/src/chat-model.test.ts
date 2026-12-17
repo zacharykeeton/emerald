@@ -948,8 +948,10 @@ test('promptRowAt: the prompt row under auto mode\'s notice is the ❯ under a r
 
 // M9 fix 1237: the switch dialog Claude Code 2.1.340 draws mid-turn, above
 // an empty prompt box (rows 8 to 28 of line 12 of probe 1222's
-// run1-model-first screens.jsonl); switchDialog alone reads it null.
-import { liveSwitchDialog, pickSettle, switchRefusal } from './chat-model.ts';
+// run1-model-first screens.jsonl); switchDialog alone reads it null. The
+// read itself, liveSwitchDialog, moved to shared's trust-dialog.ts with its
+// tests (M9 fix 1247); these rows stay for pickSettle.
+import { pickSettle, switchRefusal } from './chat-model.ts';
 
 const RULE_1237 = '─'.repeat(73);
 const MID_TURN_SWITCH = [
@@ -976,24 +978,37 @@ const MID_TURN_SWITCH = [
   '  ⏵⏵ auto mode on                                    ◐ medium · /effort',
 ];
 
-test('liveSwitchDialog: the mid-turn dialog above a prompt box and the one at rest, never a quote of it (M9 fix 1237)', () => {
-  const RULE = RULE_1237;
-  assert.deepEqual(liveSwitchDialog(MID_TURN_SWITCH), {
-    title: 'Switch model?',
-    options: [
-      { label: 'Yes, switch to Haiku 5.5', pick: 'yes', key: '1', pointer: true },
-      { label: 'No, go back', pick: 'no', key: '2', pointer: false },
-    ],
-  });
-  const rest = liveSwitchDialog([RULE, ' Switch model?', ' Your next response will be slower and use more tokens', '', '   Yes, switch to Opus 5.5', ' ❯ No, go back']);
-  assert.equal(rest?.title, 'Switch model?');
-  assert.equal(liveSwitchDialog(['● Here is the dialog:', '  Switch model?', '  Yes, switch to Opus 5.5', '  No, go back', '', '✻ Cooked for 3s', RULE, '❯ ', RULE]), null, 'a quote with a line under it');
-  assert.equal(
-    liveSwitchDialog(['● It reads', '', '  Switch model?', '  ❯ 1. Yes, switch to Opus 5.5', '    2. No, go back', '', '  Enter to confirm · Esc to cancel', '', RULE, '❯ ', RULE]),
-    null,
-    'a quote with no rule over its title',
-  );
-  assert.equal(liveSwitchDialog(['● done', RULE, '❯', RULE]), null);
+// M9 fix 1246: Claude Code 2.1.346's real mid-turn screen (rows 13 to 32 of
+// emerald-wt/ct-1229-realswitch-before.json), its footer lower case; the
+// same rows are shared's trust-dialog.test.ts's REAL_2_1_346.
+const REAL_2_1_346 = [
+  '',
+  '✶ Ionizing… (1s · ↓ 18 tokens · thinking)',
+  '  ⎿  Tip: Use /voice for push-to-talk dictation',
+  '',
+  RULE_1237,
+  '  Switch model?',
+  '  Your next response will be slower and use more tokens',
+  '',
+  '  This conversation is cached for the current model. Switching to Opus',
+  '  5.5 means the full history gets re-read.',
+  '',
+  '  ❯ 1. Yes, switch to Opus 5.5',
+  '    2. No, go back',
+  '',
+  '  enter to confirm · esc to cancel',
+  '',
+  RULE_1237,
+  '❯',
+  RULE_1237,
+  '  ⏸ manual mode on                                   ◐ medium · /effort',
+];
+
+// M9 fix 1247: the mid-turn card's heading is the dialog's title, where
+// switchDialog alone read it as the fallback.
+test('askHeading: the switch title off a mid-turn dialog (M9 fix 1247)', () => {
+  assert.equal(askHeading('switch', REAL_2_1_346), 'Switch model?');
+  assert.equal(askHeading('switch', MID_TURN_SWITCH), 'Switch model?');
 });
 
 test('switchRefusal: the words both faces show (M9 fix 1237)', () => {
@@ -1006,6 +1021,8 @@ test('pickSettle: the command still in the input, its dialog, then the empty inp
   assert.equal(pickSettle({ rows: ['· Embellishing…', '', RULE, '❯ /model haiku', RULE], cursor: { x: 2, y: 3 } }), 'pending');
   assert.equal(pickSettle({ rows: MID_TURN_SWITCH, cursor: { x: 0, y: 18 } }), 'dialog');
   assert.equal(pickSettle({ rows: ['* Embellishing… (16s · ↓ 104 tokens)', '', RULE, '❯', RULE], cursor: { x: 2, y: 3 } }), 'empty');
+  // M9 fix 1246: 2.1.346's real screen, its footer lower case ('empty' before).
+  assert.equal(pickSettle({ rows: REAL_2_1_346, cursor: { x: 41, y: 14 } }), 'dialog');
 });
 
 // M9 fix 778: Stop's carry on both routes. A typed prompt comes back to

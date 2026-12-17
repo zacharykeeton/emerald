@@ -21,6 +21,10 @@
 // keeping the host, Add a host… and two refusals, the palette's row.
 // Block `marks` (fixes 1089 and 1090, needs relay): the sidebar's host
 // sections, the host chip, the Files tab's note, the lost band and Try now.
+// Block `forward` (fix 1257, needs relay; before kit, on the stub's own
+// daemon): a loopback link on a stub pane forwarded by a Ctrl+click over the
+// stub's ssh -N -L and opened beside on 127.0.0.1, a second click reusing
+// it, a refused forward's toast, and a forget ending the forward.
 // Block `kit` (fixes 1083 and 1084, needs relay; last, since it replaces
 // the stub's daemon): a first contact that copies the kit from local
 // fixtures (a stage, a Node zip, a node-pty tarball) and starts the kit's
@@ -47,6 +51,8 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -60,6 +66,7 @@ const { block, blocksRun } = blockRunner([
   { name: 'store', fixes: ['1085', '1086'], needs: ['relay'] },
   { name: 'row', fixes: ['1087', '1088', '1094', '1095'], needs: ['relay'] },
   { name: 'marks', fixes: ['1089', '1090', '1096', '1097'], needs: ['relay'] },
+  { name: 'forward', fixes: ['1257'], needs: ['relay'] },
   // Replaces the stub's daemon with the kit's, so it stays last.
   { name: 'kit', fixes: ['1083', '1084', '1166', '1183', '1204', '1205'], needs: ['relay'] },
   // Starts where kit ends (the kit's own daemon on R), so it follows it.
@@ -717,6 +724,184 @@ try {
     await screenJoinedHas(shellId, 'marks-1097', 'marks-1097 on the stub shell');
     await s.waitFor(`(() => { const t = ${q(paneSel(rowStubPane) + ' .term-host')}?.emeraldTerm; if (!t) return false; const b = t.buffer.active; let all = ''; for (let i = 0; i < b.length; i++) all += (b.getLine(i)?.translateToString(true) ?? ''); return all.includes('marks-1097'); })()`, 'the stub pane printed marks-1097', 10_000);
     step('fix 1097 (8): a later contact listed the stub shell again and its pane, attached again, printed marks-1097');
+  });
+
+  await block('forward', async () => {
+    // M9 fix 1257: a loopback link printed in a remote pane is the host's
+    // own port, so a Ctrl+click forwards it over a second ssh (the stub
+    // plays the forward on this box, which is also its host) and opens the
+    // page beside on the forward's 127.0.0.1 address. On the stub's own
+    // daemon, before kit replaces it.
+    const tabsBefore = (await getTabs(s)).tabs.length;
+    await s.evalJs(`${q('.tab-add')}.click()`);
+    await s.waitFor(`(async () => (await window.emerald.request('layout.get', {})).layout.tabs.length === ${tabsBefore + 1})()`, 'a new tab for the forward block');
+    const fwdShell = await startSession(s, { kind: 'shell', cwd: H, host: 'stub' });
+    const fwdPane = (await layoutPane(fwdShell))?.id ?? null;
+    expect(fwdPane !== null, 'the forward block\'s stub shell has a pane');
+    const fwdHost = paneSel(fwdPane) + ' .term-host';
+    await s.waitFor(`!!${q(fwdHost)}?.emeraldTerm`, 'the forward block\'s stub shell drawn');
+    // The page, on a port the OS picks (freshPort is the harness's devtools
+    // range, which the window itself may hold).
+    const listenOn = (handler) =>
+      new Promise((resolve, reject) => {
+        const srv = http.createServer(handler);
+        srv.once('error', reject);
+        srv.listen({ host: '127.0.0.1', port: 0 }, () => resolve(srv));
+      });
+    const page = await listenOn((req, res) => {
+      const hit = req.url === '/forward-1257';
+      res.writeHead(hit ? 200 : 404, { 'content-type': 'text/plain' });
+      res.end(hit ? 'forward-1257' : 'not here');
+    });
+    const fetchText = (u) =>
+      new Promise((resolve, reject) => {
+        http
+          .get(u, (res) => {
+            let body = '';
+            res.setEncoding('utf8');
+            res.on('data', (d) => (body += d));
+            res.on('end', () => resolve(body));
+          })
+          .on('error', reject);
+      });
+    const answersAt = (port) =>
+      new Promise((resolve) => {
+        const c = net.connect({ host: '127.0.0.1', port });
+        c.once('connect', () => {
+          c.destroy();
+          resolve(true);
+        });
+        c.once('error', () => resolve(false));
+      });
+    const stubSshPath = path.join(scriptsDir, 'stub-ssh.mjs').replace(/'/g, "''");
+    const forwardSshCount = () => Number(powershell(`@(Get-CimInstance Win32_Process -Filter "name = 'node.exe'" | Where-Object { "$($_.CommandLine)".Contains('${stubSshPath}') -and "$($_.CommandLine)".Contains(' -N ') }).Count`));
+    const forwardLines = () => fs.readFileSync(sshLog, 'utf8').split('\n').filter((l) => l.includes('"-N"')).length;
+    const toastText = () => s.evalJs(`document.querySelector('.app-toast')?.textContent ?? null`);
+    // The centre of the row that holds the URL alone (the typed command
+    // spells it in quoted pieces, so only the output row matches).
+    const urlCell = (url) =>
+      s.evalJs(
+        `(() => { const host = document.querySelector(${JSON.stringify(fwdHost)}); const t = host?.emeraldTerm; if (!t) return null; const b = t.buffer.active; for (let i = b.length - 1; i >= 0; i--) { const text = b.getLine(i)?.translateToString(true) ?? ''; if (text.trim() === ${JSON.stringify(url)}) { const at = text.indexOf(${JSON.stringify(url)}); const cell = t._core._renderService.dimensions.css.cell; const r = host.querySelector('.xterm-screen').getBoundingClientRect(); return { x: r.left + (at + Math.floor(${url.length} / 2)) * cell.width, y: r.top + (i - b.viewportY) * cell.height + cell.height / 2, h: cell.height }; } } return null; })()`,
+      );
+    const screenEvent = (type, at, extra = '') =>
+      s.evalJs(`document.querySelector(${JSON.stringify(fwdHost + ' .xterm-screen')}).dispatchEvent(new MouseEvent(${JSON.stringify(type)}, { clientX: ${at.x}, clientY: ${at.y}, bubbles: true, cancelable: true, button: 0 ${extra} }))`);
+    const printUrl = async (port, tail) => {
+      const url = `http://localhost:${port}${tail}`;
+      await typeRaw(fwdShell, `Write-Output ('http://localhost:'+'${port}'+'${tail}')\r`);
+      const until = Date.now() + 15_000;
+      let at = await urlCell(url);
+      while (at === null && Date.now() < until) {
+        await sleep(250);
+        at = await urlCell(url);
+      }
+      expect(at !== null, `the stub shell printed ${url} on a row of its own: ${JSON.stringify((await termText(fwdPane)).filter((l) => l !== '').slice(-6))}`);
+      return { url, at };
+    };
+    // The cell is read afresh each time: a browser pane opened beside and
+    // closed again moves the stub pane's rows. A move off the row first, so
+    // the terminal sees a new hover.
+    const hoverFor = async (url, title) => {
+      const at = await urlCell(url);
+      expect(at !== null, `the row holding ${url} on the stub pane`);
+      await screenEvent('mousemove', { x: at.x, y: at.y + 2 * at.h });
+      await screenEvent('mousemove', at);
+      await s.waitFor(`${q(fwdHost)}?.dataset.link === ${JSON.stringify(url)} && ${q(fwdHost)}?.title === ${JSON.stringify(title)}`, `the link ${url} and its forwarding tooltip on the host`, 5000);
+      return at;
+    };
+    const ctrlClick = async (at) => {
+      await screenEvent('mousedown', at, ', ctrlKey: true');
+      await screenEvent('mouseup', at, ', ctrlKey: true');
+    };
+    const browserLeaves = async () => {
+      const l = await getTabs(s);
+      return leaves(l.tabs.find((t) => t.id === l.currentTabId)).filter((p) => p.view?.kind === 'browser');
+    };
+    const hideBrowsers = async () => {
+      for (const leaf of await browserLeaves()) {
+        await s.evalJs(`${q(paneSel(leaf.id) + ' .pane-hide')}.click()`);
+        await s.waitFor(`!${q(paneSel(leaf.id))}`, 'the browser pane closed');
+      }
+    };
+
+    // 1. The hover names the port and the host.
+    const R1 = page.address().port;
+    const first = await printUrl(R1, '/forward-1257');
+    const at1 = await hoverFor(first.url, `Ctrl+click forwards port ${R1} from stub and opens ${first.url} in a pane beside`);
+    step(`fix 1257 (1): a loopback link on a stub pane reads Ctrl+click forwards port ${R1} from stub and opens it in a pane beside`);
+
+    // 2. The click: the script's server holds R1 here, so the pick takes the
+    // next free port, the ssh argv is forwardArgs' whole, and the page is
+    // fetched through the forward.
+    await ctrlClick(at1);
+    const opened = Date.now() + 20_000;
+    let leaf = null;
+    while (leaf === null && Date.now() < opened) {
+      leaf = (await browserLeaves()).find((p) => /^http:\/\/127\.0\.0\.1:\d+\/forward-1257$/.test(p.view.url)) ?? null;
+      if (leaf === null) await sleep(150);
+    }
+    expect(leaf !== null, `the Ctrl+click opened a browser pane on 127.0.0.1, got ${JSON.stringify((await browserLeaves()).map((p) => p.view))}, toast ${JSON.stringify(await toastText())}`);
+    const L = Number(/:(\d+)\//.exec(leaf.view.url)[1]);
+    expect(L > R1, `the forward's local port ${L} is past the server's own ${R1}`);
+    expect(JSON.stringify(leaf.view) === JSON.stringify({ kind: 'browser', url: `http://127.0.0.1:${L}/forward-1257` }), `the browser pane's view, got ${JSON.stringify(leaf.view)}`);
+    const argv1257 = lastSshArgv();
+    const want1257 = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-N', '-L', `127.0.0.1:${L}:localhost:${R1}`, 'stub'];
+    expect(JSON.stringify(argv1257) === JSON.stringify(want1257), `the forward's ssh argv, got ${JSON.stringify(argv1257)}`);
+    const body = await fetchText(`http://127.0.0.1:${L}/forward-1257`);
+    expect(body === 'forward-1257', `the page through the forward reads forward-1257, got ${JSON.stringify(body)}`);
+    step(`fix 1257 (2): the Ctrl+click forwarded ${R1} to 127.0.0.1:${L} over ssh -N -L and opened the page beside, fetched through the forward`);
+
+    // 3. A second click on the same link reuses the forward: the same page
+    // opens and no new ssh starts.
+    const linesBefore = forwardLines();
+    await hideBrowsers();
+    await ctrlClick(await hoverFor(first.url, `Ctrl+click forwards port ${R1} from stub and opens ${first.url} in a pane beside`));
+    const again = Date.now() + 10_000;
+    let reopened = null;
+    while (reopened === null && Date.now() < again) {
+      reopened = (await browserLeaves()).find((p) => p.view.url === `http://127.0.0.1:${L}/forward-1257`) ?? null;
+      if (reopened === null) await sleep(150);
+    }
+    expect(reopened !== null, `the second click opened the same page, got ${JSON.stringify((await browserLeaves()).map((p) => p.view))}`);
+    expect(forwardLines() === linesBefore, `no new ssh -N for the second click (${linesBefore} lines before, ${forwardLines()} after)`);
+    step('fix 1257 (3): a second Ctrl+click opened the same page and started no ssh');
+
+    // 4. A refused forward says so in the toast and opens nothing. The relay
+    // is up already, so the mode reaches only the forward's ssh. The
+    // browser pane goes first, so the stub pane is wide enough for the URL.
+    await hideBrowsers();
+    const spare = await listenOn(() => {});
+    const R2 = spare.address().port;
+    await new Promise((r) => spare.close(r));
+    setModes({ stub: 'down' });
+    const second = await printUrl(R2, '/d');
+    await ctrlClick(await hoverFor(second.url, `Ctrl+click forwards port ${R2} from stub and opens ${second.url} in a pane beside`));
+    const want1257t = `Could not forward: stub refused the forward of port ${R2}: ssh: connect to host stub port 22: Connection refused`;
+    try {
+      await s.waitFor(`document.querySelector('.app-toast')?.textContent === ${JSON.stringify(want1257t)}`, 'the refused forward\'s toast', 15_000);
+    } catch (err) {
+      throw new Error(`${err.message}; toast ${JSON.stringify(await toastText())}`);
+    }
+    expect((await browserLeaves()).length === 0, `no browser pane opened on the refused forward, got ${JSON.stringify((await browserLeaves()).map((p) => p.view))}`);
+    setModes({});
+    await s.evalJs(`document.querySelector('.app-toast')?.click()`);
+    await s.waitFor(`!document.querySelector('.app-toast')`, 'the toast gone on its click', 3000);
+    step(`fix 1257 (4): a forward the host refused reads ${want1257t} and opens no pane`);
+
+    // 5. Forgetting the host ends its forward: the local port is refused and
+    // no stub ssh with -N is left (matched on the command line).
+    await s.evalJs(`window.emerald.hostForget('stub')`);
+    const ended = Date.now() + 5000;
+    let closed = false;
+    while (!closed && Date.now() < ended) {
+      closed = !(await answersAt(L)) && forwardSshCount() === 0;
+      if (!closed) await sleep(250);
+    }
+    expect(closed, `the forward ended with the forget: 127.0.0.1:${L} answers ${await answersAt(L)}, ${forwardSshCount()} stub ssh -N left`);
+    const from1257 = await pushCount();
+    await s.evalJs(`window.emerald.hostConnect('stub')`);
+    await waitPush(from1257, (m) => m.state === 'up', 'stub up after the forward block\'s forget', 20_000);
+    await new Promise((r) => page.close(r));
+    step(`fix 1257 (5): hostForget ended the forward (127.0.0.1:${L} refused, no stub ssh -N left) and stub came up again`);
   });
 
   await block('kit', async () => {

@@ -26,12 +26,20 @@ const rank: Record<SessionState, number> = {
   working: 3,
   waiting: 4,
   idle: 5,
-  starting: 6,
-  exited: 7,
+  waking: 6,
+  starting: 7,
+  asleep: 8,
+  exited: 9,
 };
 
+// M9 fix 1254: a row slept (or waking) from done is a result nobody has
+// looked at, so it keeps done's place in the order until the person looks.
+function orderState(s: SessionInfo): SessionState {
+  return (s.state === 'asleep' || s.state === 'waking') && s.sleep?.from === 'done' ? 'done' : s.state;
+}
+
 export function compareSessions(a: SessionInfo, b: SessionInfo): number {
-  const byRank = rank[a.state] - rank[b.state];
+  const byRank = rank[orderState(a)] - rank[orderState(b)];
   if (byRank !== 0) return byRank;
   if (a.state === 'needs-input') return a.stateSince - b.stateSince;
   if (a.stateSince !== b.stateSince) return b.stateSince - a.stateSince;

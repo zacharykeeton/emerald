@@ -270,8 +270,48 @@ export function pathLinkTitle(full: string, kind: 'file' | 'dir', beside: boolea
 
 // M9 fix 863: a URL's hover says where a Ctrl+click goes, a browser pane
 // beside when the daemon can hold one and fix 204's text when not.
-export function urlLinkTitle(uri: string, beside: boolean): string {
+// M9 fix 1257: on a remote pane a loopback link is the host's own port,
+// forwarded here over a second ssh, so the hover names the port and the host.
+export function urlLinkTitle(uri: string, beside: boolean, from?: { host: string; port: number }): string {
+  if (from !== undefined) {
+    const forwards = `Ctrl+click forwards port ${from.port} from ${from.host} and opens ${uri}`;
+    return beside ? `${forwards} in a pane beside` : forwards;
+  }
   return beside ? `Ctrl+click opens ${uri} in a pane beside` : `Ctrl+click opens ${uri}`;
+}
+
+export type ForwardTarget = 'localhost' | '127.0.0.1' | '[::1]';
+
+// M9 fix 1257: which links a remote pane forwards, and to what the host's
+// sshd connects. `localhost` is written through, so sshd resolves it on the
+// host and tries each address, which reaches a server on `::1` alone;
+// `0.0.0.0` (python's http.server prints it) is the host's 127.0.0.1. The
+// port is the URL's or the scheme's default.
+export function loopbackForward(uri: string): { target: ForwardTarget; port: number } | null {
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  const name = url.hostname;
+  let target: ForwardTarget;
+  if (name === 'localhost' || name === '127.0.0.1' || name === '[::1]') target = name;
+  else if (name === '0.0.0.0') target = '127.0.0.1';
+  else return null;
+  const port = url.port !== '' ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
+  return { target, port };
+}
+
+// M9 fix 1257: the page opens on the forward's own address, never on
+// `localhost`, since the forward binds 127.0.0.1 alone and Chromium could
+// resolve localhost to a server of this PC's own on ::1 at that port.
+export function forwardedUrl(uri: string, localPort: number): string {
+  const url = new URL(uri);
+  url.hostname = '127.0.0.1';
+  url.port = String(localPort);
+  return url.toString();
 }
 
 // M9 fix 1098: a program that tracks the mouse (Claude Code in fullscreen

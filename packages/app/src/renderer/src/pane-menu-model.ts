@@ -1,5 +1,5 @@
 import type { SessionInfo, ShellId, ShellOption, SplitDirection } from '@emerald/shared';
-import { hostPlatform, plainKeyFor } from './keys-model.ts';
+import { hostPlatform, plainKeyFor, prefixedKeyFor } from './keys-model.ts';
 import type { Action } from './keys-model.ts';
 import { blockTitle } from './collapse-model.ts';
 import type { CollapseBlock } from './collapse-model.ts';
@@ -49,9 +49,11 @@ export interface PaneMenuItem {
   shell?: ShellId | undefined;
 }
 
-// The key hint the menu shows at the right, off the binding.
-export function menuHint(item: PaneMenuItem): string | undefined {
-  return item.action === null ? undefined : plainKeyFor(item.action);
+// The key hint the menu shows at the right, off the binding: its plain chord, else the prefix the person set and the key after it (M9 fix 1253), as the palette's rows print it.
+export function menuHint(item: PaneMenuItem, prefix: string): string | undefined {
+  if (item.action === null) return undefined;
+  const plain = plainKeyFor(item.action);
+  return plain !== '' ? plain : prefixedKeyFor(item.action, prefix);
 }
 
 // The Split items' title (M9 fixes 343, 537): what a split gives by

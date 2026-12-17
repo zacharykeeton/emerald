@@ -25,8 +25,10 @@ export function refusalReason(err: unknown): string {
 }
 
 // A single refused Resume or rename (M9 fix 1198): what was asked and why,
-// with no session named, since the click was on it.
-export type FailedVerb = 'resume' | 'rename';
+// with no session named, since the click was on it. M9 fix 1257: a remote
+// link's forward too, which has no row or box of its own to say it.
+// M9 fix 1256: 'sleep', the row menu's Sleep refused with the gate's words.
+export type FailedVerb = 'resume' | 'rename' | 'forward' | 'sleep';
 
 export function failedText(verb: FailedVerb, err: unknown): string {
   return `Could not ${verb}: ${refusalReason(err)}`;

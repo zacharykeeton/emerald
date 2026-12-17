@@ -18,7 +18,10 @@ const stageCopy = path.join(verifyDir, 'stage');
 const home = path.join(verifyDir, 'stage-home');
 const logFile = path.join(verifyDir, 'stage.log');
 const shim = path.join(stageCopy, 'bin', 'emmer.cmd');
-const env = { ...process.env, EMERALD_HOME: home, EMERALD_PIPE: '\\\\.\\pipe\\emmerd-verify-stage' };
+// M9 fix 1245: the staged daemon and its CLI shell run on node-pty's bundled
+// ConPTY, forced, with no window attached, so the marker read below passes
+// through the daemon's own answer to OpenConsole's DA1.
+const env = { ...process.env, EMERALD_HOME: home, EMERALD_PIPE: '\\\\.\\pipe\\emmerd-verify-stage', EMERALD_CONPTY_DLL: '1' };
 const t0 = Date.now();
 
 fs.mkdirSync(verifyDir, { recursive: true });
@@ -179,6 +182,8 @@ async function main() {
 
   r = emerald('daemon', 'start');
   expect(r.code === 0 && /^started emmerd/.test(r.out), `daemon start through the shim: ${r.out.trim()}`);
+  const conptyLine = /conpty: .*$/m.exec(fs.readFileSync(path.join(home, 'logs', 'emmerd.log'), 'utf8'))?.[0] ?? '(no conpty line)';
+  expect(/conpty: bundled/.test(conptyLine) && conptyLine.includes('"forced":true'), `emmerd.log says the bundled ConPTY, forced (fix 1245): ${conptyLine.trim()}`);
   // M9 fix 1079: the relay ships with the CLI's dist; a stage that dropped
   // the module fails here.
   r = emerald('help');
@@ -204,6 +209,18 @@ async function main() {
   const realStage = fs.realpathSync.native(stageCopy).toLowerCase();
   const realModule = ptyModule === undefined ? '' : fs.realpathSync.native(ptyModule).toLowerCase();
   expect(realModule.startsWith(realStage), `conpty.node loaded from the staged copy (${realModule})`);
+  // M9 fix 1245: the bundled ConPTY's DLL is loaded from the stage too, and
+  // its OpenConsole.exe runs from there while the shell lives.
+  const dllModule = modules.split(/\r?\n/).find((m) => m.toLowerCase().endsWith('\\conpty\\conpty.dll'));
+  const realDll = dllModule === undefined ? '' : fs.realpathSync.native(dllModule).toLowerCase();
+  expect(realDll.startsWith(realStage), `conpty.dll loaded from the staged copy (fix 1245) (${realDll || 'not loaded'})`);
+  const stagedConsoles = () =>
+    powershell(`Get-CimInstance Win32_Process -Filter "name = 'OpenConsole.exe'" | ForEach-Object { $_.ExecutablePath }`)
+      .split(/\r?\n/)
+      .map((p) => p.trim())
+      .filter((p) => p !== '' && fs.existsSync(p) && fs.realpathSync.native(p).toLowerCase().startsWith(realStage));
+  const consoles = stagedConsoles();
+  expect(consoles.length > 0, `OpenConsole.exe runs from the staged copy (${consoles.join(', ') || 'none'})`);
   await sleep(1500);
   r = emerald('send', id, 'echo stage-marker-$(1+1)', '--enter');
   expect(r.code === 0, 'send with --enter');
@@ -219,6 +236,9 @@ async function main() {
   expect(r.code === 0, 'kill');
   await until('session exited', () => emeraldJson('ls', '--json').json?.sessions?.[0]?.state === 'exited');
   expect(true, 'ls shows it exited');
+  let left = stagedConsoles();
+  for (const deadline = Date.now() + 10_000; left.length > 0 && Date.now() < deadline; left = stagedConsoles()) await sleep(250);
+  expect(left.length === 0, `no OpenConsole.exe left after the kill (fix 1245) (${left.join(', ') || 'none'})`);
 
   // M9 fix 916: the staged daemon runs git through shared's worker, found by
   // shared's exports map from stage/node_modules. A reftable folder's branch

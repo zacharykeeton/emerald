@@ -12,7 +12,8 @@ import type { AgentsRunning } from '../../preload/api.ts';
 export function liveConversations(sessions: Iterable<SessionInfo>): Array<[string, number | null]> {
   const out: Array<[string, number | null]> = [];
   for (const s of sessions) {
-    if (s.conversation === null || s.state === 'exited' || (s.removedAt ?? null) !== null) continue;
+    // An asleep row runs no agents (M9 fix 1256).
+    if (s.conversation === null || s.state === 'exited' || s.state === 'asleep' || (s.removedAt ?? null) !== null) continue;
     const usd = s.costUsd ?? null;
     if (usd === null && s.team.length === 0) continue;
     out.push([s.conversation.id, usd]);

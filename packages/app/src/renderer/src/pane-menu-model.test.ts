@@ -18,12 +18,12 @@ test('a session pane lists the menu in order, the key items naming their binding
   assert.equal(items.find((i) => i.run === 'split-right')?.action, 'split-vertical');
   assert.equal(items.find((i) => i.run === 'split-right')?.title, 'A shell in this folder, beside');
   assert.equal(items.find((i) => i.run === 'split-down')?.title, 'A shell in this folder, below');
-  assert.equal(menuHint(items.find((i) => i.run === 'split-right')!), 'Ctrl+Shift+E');
-  assert.equal(menuHint(items.find((i) => i.run === 'rename')!), undefined);
+  assert.equal(menuHint(items.find((i) => i.run === 'split-right')!, 'Ctrl+B'), 'Ctrl+Shift+E');
+  assert.equal(menuHint(items.find((i) => i.run === 'rename')!, 'Ctrl+B'), undefined);
   // M9 fix 390: always shown, disabled at the default with a title saying
   // so. Since fix 900 the reset has the prefix's 0 alone, Ctrl+0 being the
-  // window's zoom, so the item carries no plain chord.
-  assert.equal(menuHint(items.find((i) => i.run === 'text-reset')!), '');
+  // window's zoom, so the item shows the prefix's chord (M9 fix 1253).
+  assert.equal(menuHint(items.find((i) => i.run === 'text-reset')!, 'Ctrl+B'), 'Ctrl+B 0');
   assert.equal(items.find((i) => i.run === 'text-reset')?.disabled, true);
   assert.equal(items.find((i) => i.run === 'text-reset')?.title, 'Already at 14 px');
   const changed = sessionPaneMenu({ session: session(), sessionId: 's1', zoomed: false, onlyPane: false, splitKind: 'shell', atDefaultFontSize: false });
@@ -211,11 +211,20 @@ test('the Collapse row follows Focus and says why it cannot collapse', () => {
   assert.equal(view.find((i) => i.run === 'collapse')?.title, 'Already the only pane');
 });
 
+test('a row whose binding has the prefixed chord alone shows the live prefix and its key (M9 fix 1253)', () => {
+  const items = sessionPaneMenu({ session: session(), sessionId: 's1', zoomed: false, onlyPane: false, splitKind: 'shell', atDefaultFontSize: false });
+  assert.equal(menuHint(items.find((i) => i.run === 'text-reset')!, 'Ctrl+A'), 'Ctrl+A 0');
+  const file = viewPaneMenu({ kind: 'file', folder: null, zoomed: false, onlyPane: false, chrome: true, stateKept: true, splitKind: 'shell', atDefaultFontSize: false });
+  assert.equal(menuHint(file.find((i) => i.run === 'text-reset')!, 'Ctrl+B'), 'Ctrl+B 0');
+  assert.equal(menuHint(items.find((i) => i.run === 'split-right')!, 'Ctrl+A'), 'Ctrl+Shift+E');
+  assert.equal(menuHint(items.find((i) => i.run === 'rename')!, 'Ctrl+A'), undefined);
+});
+
 test('the collapse names Ctrl+Shift+X on its row, its button and its bar (M9 fix 1233)', () => {
   const base = { session: session(), sessionId: 's1', zoomed: false, onlyPane: false, splitKind: 'shell', atDefaultFontSize: true } as const;
-  assert.equal(menuHint(sessionPaneMenu(base).find((i) => i.run === 'collapse')!), 'Ctrl+Shift+X');
+  assert.equal(menuHint(sessionPaneMenu(base).find((i) => i.run === 'collapse')!, 'Ctrl+B'), 'Ctrl+Shift+X');
   const view = viewPaneMenu({ kind: 'commits', folder: 'C:/r', zoomed: false, onlyPane: false, chrome: true, stateKept: true, splitKind: 'shell' });
-  assert.equal(menuHint(view.find((i) => i.run === 'collapse')!), 'Ctrl+Shift+X');
+  assert.equal(menuHint(view.find((i) => i.run === 'collapse')!, 'Ctrl+B'), 'Ctrl+Shift+X');
   assert.equal(collapseTitle(false, 'row', null), 'Collapse to a bar beside its neighbour (Ctrl+Shift+X)');
   assert.equal(collapseTitle(false, 'column', null), 'Collapse to its title bar (Ctrl+Shift+X)');
   assert.equal(collapseTitle(true, 'column', 'sibling-collapsed'), 'Expand, back to its size (Ctrl+Shift+X)');

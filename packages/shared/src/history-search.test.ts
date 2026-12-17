@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { mkTemp, removeTemps } from './test-temp.ts';
 import { searchTranscripts } from './history-search.ts';
+import type { SearchTextStore } from './history-search.ts';
+import type { SearchText } from './transcript.ts';
 
 // M9 fix 1243: the node half of the search inside the conversations, over
 // a Claude home of the test's own.
@@ -88,4 +90,46 @@ test('searchTranscripts: stops at the 50 newest conversations with a hit', async
   assert.equal(r.capped, true);
   assert.equal(r.sessions[0]!.id, 's00');
   assert.ok(!r.sessions.some((s) => s.id === 's50'));
+});
+
+// M9 fix 1252: with a store the pass asks it for each file's text in
+// place of a read.
+test('searchTranscripts with a store: keepOnly gets every listed path, textOf newest first and never a skipped file, folder, abort, bytes', async () => {
+  const home = mkTemp('emerald-history-search-store-');
+  const oldFile = write(home, 'C--w-a', 'old', prompt('ledger', 'C:\\w\\a'), now - 10 * day);
+  const midFile = write(home, 'C--w-b', 'mid', prompt('ledger', 'C:\\w\\b'), now - 2 * day);
+  const newFile = write(home, 'C--w-a', 'new', prompt('ledger', 'C:\\w\\a'), now - day);
+  const textOfCwd = (cwd: string, said: string): SearchText => ({ cwd, firstPrompt: said, aiTitle: null, customTitle: null, messages: [{ who: 'you', text: said, at: now }] });
+  const calls: string[] = [];
+  let kept: string[] = [];
+  let abortIn: string | null = null;
+  let controller: AbortController | undefined;
+  const store: SearchTextStore = {
+    async textOf(f) {
+      calls.push(f.id);
+      if (f.id === abortIn) controller?.abort();
+      return { text: textOfCwd(f.id === 'mid' ? 'C:\\w\\b' : 'C:\\w\\a', 'the ledger'), read: f.id === 'new' ? 7 : 5 };
+    },
+    keepOnly(paths) {
+      kept = [...paths].sort();
+    },
+  };
+
+  const recent = await searchTranscripts(home, ['ledger'], { since: now - 3 * day, store, log });
+  assert.deepEqual(kept, [midFile, newFile, oldFile].sort());
+  assert.deepEqual(calls, ['new', 'mid']);
+  assert.deepEqual(recent.sessions.map((s) => s.id), ['new', 'mid']);
+  assert.equal(recent.bytes, 12);
+
+  calls.length = 0;
+  const inA = await searchTranscripts(home, ['ledger'], { folder: 'c:/w/a', store, log });
+  assert.deepEqual(calls, ['new', 'mid', 'old']);
+  assert.deepEqual(inA.sessions.map((s) => s.id), ['new', 'old']);
+
+  calls.length = 0;
+  abortIn = 'mid';
+  controller = new AbortController();
+  const cut = await searchTranscripts(home, ['ledger'], { signal: controller.signal, store, log });
+  assert.equal(cut.cancelled, true);
+  assert.deepEqual(calls, ['new', 'mid']);
 });

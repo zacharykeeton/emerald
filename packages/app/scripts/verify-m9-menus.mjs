@@ -192,6 +192,7 @@ try {
   const look = await s.evalJs(`(() => { const h = document.querySelector('.pane-menu .menu-heading'); const d = [...document.querySelectorAll('.pane-menu button.menu-item')].find((b) => b.disabled); if (!h || !d) return null; const pick = (e) => { const c = getComputedStyle(e); return [c.color, c.fontSize, c.fontFamily].join('|'); }; return { heading: pick(h), button: pick(d) }; })()`);
   expect(look !== null && look.heading === look.button, `the Terminal colours heading wears the disabled look, same colour, size and face, got ${JSON.stringify(look)}`);
   expect((await menuHint(s, 'Split down')) === 'Ctrl+Shift+O', 'Split down shows its key');
+  expect((await menuHint(s, 'Reset text size')) === 'Ctrl+B 0', `fix 1253: Reset text size shows its prefixed key, got ${await menuHint(s, 'Reset text size')}`);
   // M9 fix 624: the other installed shells, a list of their own at the
   // row's edge; every box has Windows PowerShell and cmd, so the row is
   // always there on a daemon at 61.
@@ -1522,6 +1523,31 @@ try {
   }
   await s.waitFor(`document.querySelectorAll('.layout-tab:not([hidden]) .pane').length === 1 && !!document.querySelector('.layout-tab:not([hidden]) .empty-pane')`, 'the tab back to one empty pane');
   step('M9 fix 1221: Ctrl+B X collapses a row-of-three middle pane into its tree sibling alone, Alt+Right and Ctrl+Tab walk past it, a second press on its neighbour expands it, Ctrl+Shift+A expands the asking Claude it jumps to, and a Focus on a collapsed pane shows it alone and gives it back collapsed');
+
+  // M9 fix 1258: a muted session's crossed speaker on its pane's title,
+  // after the name, gone with the name in a squeeze and on an unmute; the
+  // row keeps its own and the layout tab draws none.
+  await startShellByKey(s);
+  const layout1258 = await getLayout(s);
+  const pane1258 = layout1258.focusedPaneId;
+  const shell1258 = leaves(layout1258).find((p) => p.id === pane1258)?.sessionId ?? null;
+  expect(shell1258 !== null, 'fix 1258: the focused pane holds the new shell');
+  const title1258 = `.pane[data-pane-id=${JSON.stringify(pane1258)}] .pane-title`;
+  const row1258 = `.sidebar-row[data-session-id=${JSON.stringify(shell1258)}]`;
+  const mutedTitle1258 = 'Muted: no pulse, chime, toast or taskbar flash for this session, a permission ask included; it still counts on the taskbar button. Unmute it from the row menu (emmer set --unmute)';
+  await zreq(s, 'session.set', { sessionId: shell1258, muted: true });
+  await s.waitFor(`document.querySelector(${JSON.stringify(title1258 + ' .pane-name + .pane-muted')})?.title === ${JSON.stringify(mutedTitle1258)}`, 'fix 1258: the muted mark after the name on the pane title', 5000);
+  expect(await s.evalJs(`!!document.querySelector(${JSON.stringify(row1258 + ' .sidebar-row-muted')})`), 'fix 1258: the sidebar row keeps its own muted mark');
+  expect(await s.evalJs(`!document.querySelector('.tab-strip .sidebar-row-muted')`), 'fix 1258: the layout tab draws no muted mark');
+  // Level 6 set by hand and read back in one evaluation, so no render runs
+  // between; then the level the hook had set put back.
+  const squeezed1258 = await s.evalJs(
+    `(() => { const t = document.querySelector(${JSON.stringify(title1258)}); const had = t.getAttribute('data-squeeze'); t.setAttribute('data-squeeze', '6'); const mark = getComputedStyle(t.querySelector('.pane-muted')).display; const name = getComputedStyle(t.querySelector('.pane-name')).display; if (had === null) t.removeAttribute('data-squeeze'); else t.setAttribute('data-squeeze', had); return { mark, name }; })()`,
+  );
+  expect(squeezed1258.mark === 'none' && squeezed1258.name === 'none', `fix 1258: at squeeze level 6 the mark goes with the name, got ${JSON.stringify(squeezed1258)}`);
+  await zreq(s, 'session.set', { sessionId: shell1258, muted: false });
+  await s.waitFor(`!!document.querySelector(${JSON.stringify(title1258 + ' .pane-name')}) && !document.querySelector(${JSON.stringify(title1258 + ' .pane-muted')})`, 'fix 1258: the pane mark gone on the unmute', 5000);
+  step('M9 fix 1258: a muted shell shows the crossed speaker after its name on the pane title with the row\'s tooltip, hidden with the name at squeeze level 6, none on the layout tab, and gone on the unmute');
   step('PASS');
 } catch (err) {
   console.error('[verify] FAIL', err);

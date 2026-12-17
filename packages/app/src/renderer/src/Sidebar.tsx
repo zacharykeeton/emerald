@@ -61,6 +61,7 @@ import { LoadMark } from './LoadMark.tsx';
 import { ConflictMark } from './ConflictMark.tsx';
 import { conflictLines } from './conflict-model.ts';
 import { branchText } from './branch-text.ts';
+import { sleepItem } from './sleep-model.ts';
 
 // M9 fix 787: the badge's tooltip while an Exited row counts down.
 const REMOVAL_TITLE = 'Closed: removed from the list when the count ends. Hover the row to hold it, Resume to keep it';
@@ -471,6 +472,10 @@ export function Sidebar() {
           onPrompt={() => {
             setMenu(null);
             setPrompting({ sessionId: menu.sessionId, error: null });
+          }}
+          onSleep={() => {
+            setMenu(null);
+            void window.emerald.request('session.sleep', { sessionId: menu.sessionId }).catch(failedToast('sleep'));
           }}
           onKill={() => {
             setMenu(null);
@@ -1438,6 +1443,7 @@ interface RowMenuProps {
   onRename: () => void;
   onComment: () => void;
   onPrompt: () => void;
+  onSleep: () => void;
   onKill: () => void;
   onResume: () => void;
   onRemove: () => void;
@@ -1445,7 +1451,7 @@ interface RowMenuProps {
   onHush: (on: boolean) => void;
 }
 
-function RowMenu({ menu, session, onScreen, showOffscreen, onShowHere, onShowBeside, onShowInTab, onAskAgain, onClose, onRename, onComment, onPrompt, onKill, onResume, onRemove, onMarkUnread, onHush }: RowMenuProps) {
+function RowMenu({ menu, session, onScreen, showOffscreen, onShowHere, onShowBeside, onShowInTab, onAskAgain, onClose, onRename, onComment, onPrompt, onSleep, onKill, onResume, onRemove, onMarkUnread, onHush }: RowMenuProps) {
   const { attention, attentionSound } = useUi();
   // M9 fix 1085: the keep-whole level is the session's own daemon's.
   const daemon = useDaemonFor(session?.host);
@@ -1459,6 +1465,7 @@ function RowMenu({ menu, session, onScreen, showOffscreen, onShowHere, onShowBes
   const hosted = session.kind === 'shell' && session.claudeSessionId !== null;
   const level = daemon?.featureLevel ?? 0;
   const keepable = (session.kind === 'claude' && level >= 66) || (hosted && level >= 68);
+  const sleep = sleepItem(session, level, describeState(session).text);
   // The mute (M9 fix 1232), on the session's record from level 87.
   const mutable = level >= 87;
   const muted = session.muted === true;
@@ -1509,6 +1516,8 @@ function RowMenu({ menu, session, onScreen, showOffscreen, onShowHere, onShowBes
           },
         },
         colorSwatches(session, onClose),
+        // M9 fix 1256: the hand form of the sleep, directly before Kill.
+        { label: 'Sleep', onClick: onSleep, disabled: sleep.disabled, title: sleep.title },
         { label: 'Kill', onClick: onKill, disabled: exited, title: exited ? 'Already exited' : `Kill ${session.name}` },
         {
           label: 'Resume',

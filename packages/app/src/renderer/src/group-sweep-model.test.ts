@@ -10,6 +10,11 @@ test('closeTyping: /exit after the paste pause for a Claude, a bare exit for a s
   assert.equal(closeTyping({ kind: 'claude', claudeSessionId: 'abc', state: 'exited' }), null);
 });
 
+test('closeTyping: nothing for an asleep or a waking session, whose keys the daemon drops (M9 fix 1255)', () => {
+  assert.equal(closeTyping({ kind: 'claude', claudeSessionId: 'abc', state: 'asleep' }), null);
+  assert.equal(closeTyping({ kind: 'claude', claudeSessionId: 'abc', state: 'waking' }), null);
+});
+
 test('sweepCounts counts every session and the working ones', () => {
   assert.deepEqual(sweepCounts([]), { count: 0, working: 0 });
   assert.deepEqual(sweepCounts([{ state: 'idle' }, { state: 'working' }, { state: 'needs-input' }, { state: 'working' }]), { count: 4, working: 2 });

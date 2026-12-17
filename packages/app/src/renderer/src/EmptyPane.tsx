@@ -60,7 +60,7 @@ export const PLACEHOLDER_NONE = 'Type > for actions';
 // Ctrl+Enter below). Ctrl+Shift+S and Ctrl+J over a full pane mount the
 // same component as an overlay, list first, with no tiles and no folders.
 export function EmptyPane({ paneId, onDone, showSplits = false, onlyPane = false }: Props) {
-  const { sessions, layout, daemon, remoteHosts, hosts } = useStore('sessions', 'layout', 'daemon', 'remoteHosts', 'hosts');
+  const { sessions, layout, allLayout, daemon, remoteHosts, hosts } = useStore('sessions', 'layout', 'allLayout', 'daemon', 'remoteHosts', 'hosts');
   const schemeState = useScheme();
   const { pickerPaneId, pickerActions, sidebarOrder, attention, splitFolder, zoomedPaneId, splitOfferPaneId } = useUi();
   // M9 fix 1153: a copy note's Cancel, listed in the palette as Cancel the copy.
@@ -267,7 +267,7 @@ export function EmptyPane({ paneId, onDone, showSplits = false, onlyPane = false
   // The palette is only ever seen with the panes on show, so the rows
   // read the layout tab as shown (M9 fix 269), and a pane the zoom hides
   // reads behind the Focus (fix 728).
-  const shown = shownSessions(layout, true, zoomedPaneId);
+  const shown = shownSessions(layout, true, zoomedPaneId, allLayout);
   // The action mode (M9 fix 202): every key binding by its label, then
   // this pane's menu items no key reaches, the pane group only when the
   // pane has a session or a view (an empty pane's menu is the keys').

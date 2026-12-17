@@ -15,12 +15,18 @@
 //   nokit       a relay whose node is not there: PowerShell's line, exit 1
 //   linux       answers the sh probe as a Linux host
 //   cmd         a Windows host whose sshd runs cmd.exe: cmd's own answers to the two probes, and every other command run through cmd.exe /c as sshd runs it, so the third probe and each wrapped command meet a real cmd and a real powershell -EncodedCommand
+// A run with -N and -L (M9 fix 1257, a remote pane's loopback link) is a
+// forward in every mode but hostkey and down: it listens on the local spec
+// and pipes each connection to the target on this box, as sshd would on the
+// host, and a local port already taken exits 255 with OpenSSH's three lines
+// under ExitOnForwardFailure.
 // Every command it runs gets the stub home as USERPROFILE, HOME and
 // HOMEPATH, an SSH_CONNECTION as sshd's, and a Claude config under it, so the kit's hooks install never
 // writes the harness's settings or the person's; EMERALD_HOME and
 // EMERALD_PIPE are removed, as on a real host.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -28,7 +34,20 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..', '..');
 const argv = process.argv.slice(2);
 let i = 0;
-while (argv[i] === '-o') i += 2;
+let forwardOnly = false;
+let forwardSpec = null;
+// Each -o pair skipped, -N noted, the -L spec kept, then the destination.
+for (;;) {
+  if (argv[i] === '-o') i += 2;
+  else if (argv[i] === '-N') {
+    forwardOnly = true;
+    i += 1;
+  } else if (argv[i] === '-L') {
+    forwardSpec = argv[i + 1] ?? '';
+    i += 2;
+  } else break;
+}
+if (!forwardOnly) forwardSpec = null;
 const dest = argv[i] ?? '';
 const words = argv.slice(i + 1);
 const command = words.join(' ');
@@ -107,7 +126,9 @@ if (mode === 'linux' && command === 'uname -sm; echo $HOME') {
   process.stdout.write('Linux x86_64\n/home/verify\n');
   process.exit(0);
 }
-if (mode === 'cmd') {
+if (forwardSpec !== null) {
+  runForward(forwardSpec);
+} else if (mode === 'cmd') {
   // M9 fix 1204: cmd's own answers to the two probes, scripted since this
   // box's PATH holds Git's uname, which a real host's cmd does not.
   if (command === 'uname -sm; echo $HOME') {
@@ -160,4 +181,42 @@ function runPowerShellHost() {
     if (isRelay) writePid();
     run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command]);
   }
+}
+
+// M9 fix 1257: ssh -N -L 127.0.0.1:<local>:<target>:<remote>, played on this
+// box: a listener on the local port, each connection piped both ways to the
+// target (Node 24 tries both families for localhost, as sshd tries each
+// address), a refused target logged as ssh logs it and that socket ended.
+function runForward(spec) {
+  const m = /^127\.0\.0\.1:(\d+):(\[[^\]]+\]|[^:]+):(\d+)$/.exec(spec);
+  if (m === null) {
+    process.stderr.write(`Bad local forwarding specification '${spec}'\r\n`);
+    process.exit(255);
+  }
+  const local = Number(m[1]);
+  const target = m[2].replace(/^\[|\]$/g, '');
+  const remote = Number(m[3]);
+  const server = net.createServer((sock) => {
+    const up = net.connect({ host: target, port: remote });
+    up.once('connect', () => {
+      sock.pipe(up);
+      up.pipe(sock);
+    });
+    up.once('error', () => {
+      process.stderr.write('channel 2: open failed: connect failed: Connection refused\r\n');
+      sock.destroy();
+    });
+    sock.once('error', () => up.destroy());
+  });
+  server.once('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      process.stderr.write(`bind [127.0.0.1]:${local}: Address already in use\r\n`);
+      process.stderr.write(`channel_setup_fwd_listener_tcpip: cannot listen to port: ${local}\r\n`);
+      process.stderr.write('Could not request local forwarding.\r\n');
+    } else {
+      process.stderr.write(`stub-ssh: ${err.message}\r\n`);
+    }
+    process.exit(255);
+  });
+  server.listen({ host: '127.0.0.1', port: local, exclusive: true });
 }

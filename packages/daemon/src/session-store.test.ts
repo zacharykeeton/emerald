@@ -6,7 +6,7 @@ import { mkTemp, removeTemps } from '@emerald/shared/test-temp';
 import { SESSION_COLORS, isSessionColor } from '@emerald/shared';
 import type { SessionInfo } from '@emerald/shared';
 import { silentLogger } from './log.ts';
-import { REMOVED_KEPT, SessionStore, toPersisted } from './session-store.ts';
+import { REMOVED_KEPT, SessionStore, persistedAsleep, toPersisted } from './session-store.ts';
 
 function tempFile(): string {
   return path.join(mkTemp('emerald-sessions-'), 'nested', 'sessions.json');
@@ -97,6 +97,8 @@ test('toPersisted keeps identity and records the exit only for exited sessions',
     scheme: null,
     keepWhole: false,
     muted: false,
+    sleep: null,
+    timers: null,
     createdAt: 1000,
     exitCode: null,
     exitedAt: null,
@@ -629,5 +631,33 @@ test('the kept screen round trips beside its record, loads as none for entries w
       ['c', null],
     ],
     'an old entry loads with no frame; a frame of the wrong shape reads as none rather than dropping the session',
+  );
+});
+
+test('an asleep record round trips its sleep, its timers and its kept frame, and reads as asleep; a woken or old one does not (M9 fix 1254)', () => {
+  const file = tempFile();
+  const store = new SessionStore(file, silentLogger);
+  const sleep = { at: 7000, from: 'done' as const, by: 'count' as const, wokeAt: null, failed: null };
+  const screen = { rows: ['─'.repeat(10), '❯', '─'.repeat(10)], cursor: { x: 2, y: 1 } };
+  store.save(
+    [info({ state: 'asleep', stateSince: 7000, sleep, timers: 0 }), info({ id: 'b', state: 'done', sleep: { ...sleep, wokeAt: 9000 } })],
+    new Map([['a', screen]]),
+  );
+  const [a, b] = store.load();
+  assert.deepEqual(a!.sleep, sleep);
+  assert.equal(a!.timers, 0);
+  assert.equal(a!.exitedAt, null, 'an asleep record is not exited');
+  assert.deepEqual(a!.lastScreen, screen);
+  assert.equal(persistedAsleep(a!), true);
+  assert.equal(persistedAsleep(b!), false, 'a woken one is not');
+  const { sleep: _s, timers: _t, ...old } = toPersisted(info({}));
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessions: [old, { ...toPersisted(info({ id: 'c' })), sleep: { at: 'x' }, timers: -1 }] }));
+  assert.deepEqual(
+    store.load().map((s) => [s.id, s.sleep, s.timers]),
+    [
+      ['a', null, null],
+      ['c', null, null],
+    ],
+    'an old entry, and one of the wrong shape, read as no sleep and no count',
   );
 });

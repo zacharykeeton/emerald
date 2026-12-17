@@ -9,6 +9,7 @@ import type { FileStamp, ReadMark } from './appended-read.ts';
 import type { AgentsRunning, ConversationUsage, HistoryScan, HistorySession, TranscriptCost, TranscriptTurns } from '../preload/api.ts';
 import { READ_CAP, readCapped } from './read-cap.ts';
 import { watchFolder } from './watch-folder.ts';
+import { createSearchTextStore } from './search-text-store.ts';
 import { CHUNK_BYTES, COUNT_CAP_BYTES, RECENT_CAP, buildSession, countPrompts, indexHistory, nameOf, parseTranscriptHead, parseTranscriptTail, remoteIdsIn, sortNewest, transcriptsOf } from '../renderer/src/history-model.ts';
 
 // The scan behind the History panel: every Claude Code conversation on
@@ -118,6 +119,11 @@ export { listTranscripts };
 // Empty words answer at once as cancelled, which is how the renderer
 // stops a pass; a missing home answers empty.
 const searches = new Map<number, AbortController>();
+// M9 fix 1252: every window's passes share one store of each transcript's
+// prompts and replies, so a repeat search reads only what grew; the log
+// line's MB is the bytes read from disk, 0.0 on a pass where nothing
+// changed.
+const searchTextStore = createSearchTextStore();
 
 export async function searchConversations(owner: number, text: string, onProgress: (p: SearchProgress) => void, log: HistoryLog): Promise<SearchResult> {
   searches.get(owner)?.abort();
@@ -129,7 +135,7 @@ export async function searchConversations(owner: number, text: string, onProgres
   const controller = new AbortController();
   searches.set(owner, controller);
   try {
-    const r = await searchTranscripts(claudeHome(), words, { signal: controller.signal, onProgress, log });
+    const r = await searchTranscripts(claudeHome(), words, { signal: controller.signal, onProgress, log, store: searchTextStore });
     log(`history search: ${r.done} of ${r.total} conversations, ${(r.bytes / 1048576).toFixed(1)} MB in ${r.ms} ms, ${r.sessions.length} with a hit${r.capped ? ', stopped at the cap' : ''}${r.cancelled ? ', cancelled' : ''}`);
     return r;
   } finally {

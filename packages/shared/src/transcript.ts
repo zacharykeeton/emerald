@@ -1291,37 +1291,108 @@ export function searchState(words: readonly string[], since: number | null = nul
 // a line every needle passes, or a title line (the cost cut, the idea of
 // context-history.ts's WORTH_PARSING).
 export function searchFoldText(state: SearchState, text: string): void {
+  const early = (at: number | null) => state.since !== null && at !== null && at < state.since;
   for (const raw of text.split('\n')) {
     const settled = state.cwd !== null && state.firstPrompt !== null;
     if (settled && !state.needles.every((n) => n.test(raw)) && !raw.includes('"custom-title"') && !raw.includes('"ai-title"')) continue;
     const o = parseObject(raw);
     if (o === null) continue;
-    if (o['type'] === 'custom-title' && typeof o['customTitle'] === 'string') {
-      state.customTitle = o['customTitle'].trim() || state.customTitle;
-      continue;
-    }
-    if (o['type'] === 'ai-title' && typeof o['aiTitle'] === 'string') {
-      if (state.aiTitle === null) state.aiTitle = o['aiTitle'].trim() || null;
-      continue;
-    }
-    if (o['isSidechain'] === true) continue;
-    if (state.cwd === null && typeof o['cwd'] === 'string' && o['cwd'] !== '') state.cwd = o['cwd'];
-    if (bashInputOf(o) !== null) continue;
-    const at = lineTime(o);
-    const early = state.since !== null && at !== null && at < state.since;
-    const prompt = notificationOf(o, at) === null ? promptOf(o) : null;
-    if (prompt !== null) {
-      if (state.firstPrompt === null) state.firstPrompt = prompt;
-      if (!early) searchMessage(state, 'you', prompt, at);
-      continue;
-    }
-    if (early || o['type'] !== 'assistant') continue;
-    const message = o['message'];
-    if (!isObject(message) || !Array.isArray(message['content'])) continue;
-    for (const part of message['content']) {
-      if (isObject(part) && part['type'] === 'text' && typeof part['text'] === 'string' && part['text'].trim() !== '') searchMessage(state, 'agent', part['text'], at);
-    }
+    searchLine(state, o, (who, msg, at) => {
+      if (!early(at)) searchMessage(state, who, msg, at);
+    });
   }
+}
+
+// The header a searched transcript carries whatever the words: the fields
+// SearchState and SearchText share.
+interface SearchHead {
+  cwd: string | null;
+  firstPrompt: string | null;
+  aiTitle: string | null;
+  customTitle: string | null;
+}
+
+// One parsed transcript line read for the search: the titles and the cwd
+// set on head, and every prompt and non-blank reply text part handed to
+// emit with its line time. M9 fix 1252: shared by searchFoldText and
+// searchTextFold, so the two folds cannot drift on which lines count.
+function searchLine(head: SearchHead, o: Record<string, unknown>, emit: (who: SearchHit['who'], text: string, at: number | null) => void): void {
+  if (o['type'] === 'custom-title' && typeof o['customTitle'] === 'string') {
+    head.customTitle = o['customTitle'].trim() || head.customTitle;
+    return;
+  }
+  if (o['type'] === 'ai-title' && typeof o['aiTitle'] === 'string') {
+    if (head.aiTitle === null) head.aiTitle = o['aiTitle'].trim() || null;
+    return;
+  }
+  if (o['isSidechain'] === true) return;
+  if (head.cwd === null && typeof o['cwd'] === 'string' && o['cwd'] !== '') head.cwd = o['cwd'];
+  if (bashInputOf(o) !== null) return;
+  const at = lineTime(o);
+  const prompt = notificationOf(o, at) === null ? promptOf(o) : null;
+  if (prompt !== null) {
+    // The first prompt is kept even before a `since`, since it names the
+    // conversation.
+    if (head.firstPrompt === null) head.firstPrompt = prompt;
+    emit('you', prompt, at);
+    return;
+  }
+  if (o['type'] !== 'assistant') return;
+  const message = o['message'];
+  if (!isObject(message) || !Array.isArray(message['content'])) return;
+  for (const part of message['content']) {
+    if (isObject(part) && part['type'] === 'text' && typeof part['text'] === 'string' && part['text'].trim() !== '') emit('agent', part['text'], at);
+  }
+}
+
+// M9 fix 1252: the word-independent half of a transcript, what the app's
+// main process keeps per file so a repeat search reads only what grew:
+// the header and every prompt and reply text in file order.
+export interface SearchMessage {
+  who: 'you' | 'agent';
+  text: string;
+  at: number | null;
+}
+
+export interface SearchText {
+  cwd: string | null;
+  firstPrompt: string | null;
+  aiTitle: string | null;
+  customTitle: string | null;
+  messages: SearchMessage[];
+}
+
+export function searchText(): SearchText {
+  return { cwd: null, firstPrompt: null, aiTitle: null, customTitle: null, messages: [] };
+}
+
+// A whole-line fold like searchFoldText, with no words and so no needle
+// skip: every line is parsed. Fed in two chunks cut at a newline it
+// answers as fed whole.
+export function searchTextFold(t: SearchText, text: string): void {
+  for (const raw of text.split('\n')) {
+    const o = parseObject(raw);
+    if (o === null) continue;
+    searchLine(t, o, (who, msg, at) => {
+      t.messages.push({ who, text: msg, at });
+    });
+  }
+}
+
+// A search's state over a kept text, as searchFoldText would leave it over
+// the file: the header copied and every message not before `since`
+// searched, so searchTitle works unchanged.
+export function searchTextState(t: SearchText, words: readonly string[], since: number | null): SearchState {
+  const state = searchState(words, since);
+  state.cwd = t.cwd;
+  state.firstPrompt = t.firstPrompt;
+  state.aiTitle = t.aiTitle;
+  state.customTitle = t.customTitle;
+  for (const m of t.messages) {
+    if (since !== null && m.at !== null && m.at < since) continue;
+    searchMessage(state, m.who, m.text, m.at);
+  }
+  return state;
 }
 
 function searchMessage(state: SearchState, who: SearchHit['who'], text: string, at: number | null): void {

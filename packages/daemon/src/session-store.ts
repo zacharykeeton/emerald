@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { encodeProjectDir, folderName, isSessionColor, isSessionId, isSessionPhase, isShellId, pickSessionColor, readTask } from '@emerald/shared';
 import { claudeHome } from '@emerald/shared/claude-home';
-import type { ContextWindow, KeptScreen, SessionCommit, SessionCommitAgent, SessionConversation, SessionInfo, SessionKind, SessionPhase, SessionSpan, SessionTask, SessionTokens, SessionTouched, ShellId } from '@emerald/shared';
+import type { ContextWindow, KeptScreen, SessionCommit, SessionCommitAgent, SessionConversation, SessionInfo, SessionKind, SessionPhase, SessionSleep, SessionSpan, SessionTask, SessionTokens, SessionTouched, ShellId } from '@emerald/shared';
 import type { Logger } from './log.ts';
 import { readFileRetried, setAsideBadFile, writeFileAtomic } from './store-file.ts';
 
@@ -76,6 +76,12 @@ export interface PersistedSession {
   keepWhole: boolean;
   // The mute (M9 fix 1232), so it outlives a restart and a resume.
   muted: boolean;
+  // The sleep (M9 fix 1254), a copy of info.sleep, null when absent. A
+  // record whose exitedAt is null and whose sleep has wokeAt and failed
+  // both null was asleep or waking when written, and restores asleep.
+  sleep: SessionSleep | null;
+  // Claude's pending timers at its last Stop (M9 fix 1254), null before one.
+  timers: number | null;
   createdAt: number;
   // Both null while the session is live. A session that was still live when
   // the daemon died loads with both null: nobody saw it exit.
@@ -138,6 +144,8 @@ export function toPersisted(info: SessionInfo, lastScreen: KeptScreen | null = n
     scheme: info.scheme ?? null,
     keepWhole: info.keepWhole === true,
     muted: info.muted === true,
+    sleep: info.sleep ? { ...info.sleep } : null,
+    timers: typeof info.timers === 'number' ? info.timers : null,
     createdAt: info.createdAt,
     exitCode: exited ? (info.exitCode ?? null) : null,
     // stateSince is when the state became exited.
@@ -315,6 +323,10 @@ function validateEntry(value: unknown, taken: string[]): PersistedSession | null
   // Files written before M9 fix 1232 have no mute; anything but true reads
   // as not muted.
   const muted = value['muted'] === true;
+  // Files written before M9 fix 1254 have no sleep and no timer count; a
+  // value of the wrong shape reads as none.
+  const sleep = readSleep(value['sleep']);
+  const timers = typeof value['timers'] === 'number' && Number.isInteger(value['timers']) && value['timers'] >= 0 ? value['timers'] : null;
   // Files written by a daemon whose pty gave no exit code (M9 fix 831) have
   // no key, and a value of the wrong shape reads as unknown too, rather than
   // dropping the session over it.
@@ -324,7 +336,24 @@ function validateEntry(value: unknown, taken: string[]): PersistedSession | null
   // Files written before M57 have no removed records.
   const removedAt = value['removedAt'] ?? null;
   if (removedAt !== null && typeof removedAt !== 'number') return null;
-  return { id, kind, name, autoName, spawnCwd, args, shell, cwd, groupCwd, claudeSessionId, remoteSessionId, startHead, conversation, transcriptPath, spans, commits, touched, lastPrompt, lastReply, lastPromptAt, lastReplyAt, model, contextPercent, contextWindow, tokens, costUsd, tasks, lastScreen, comment, phase, color, scheme, keepWhole, muted, createdAt, exitCode: exitCodeRead, exitedAt, removedAt };
+  return { id, kind, name, autoName, spawnCwd, args, shell, cwd, groupCwd, claudeSessionId, remoteSessionId, startHead, conversation, transcriptPath, spans, commits, touched, lastPrompt, lastReply, lastPromptAt, lastReplyAt, model, contextPercent, contextWindow, tokens, costUsd, tasks, lastScreen, comment, phase, color, scheme, keepWhole, muted, sleep, timers, createdAt, exitCode: exitCodeRead, exitedAt, removedAt };
+}
+
+function readSleep(v: unknown): SessionSleep | null {
+  if (!isRecord(v) || typeof v['at'] !== 'number') return null;
+  const from = v['from'];
+  const by = v['by'];
+  if (from !== 'done' && from !== 'idle') return null;
+  if (by !== 'count' && by !== 'memory' && by !== 'hand') return null;
+  const wokeAt = typeof v['wokeAt'] === 'number' ? v['wokeAt'] : null;
+  const failed = typeof v['failed'] === 'string' ? v['failed'] : null;
+  return { at: v['at'], from, by, wokeAt, failed };
+}
+
+// A record that was asleep or waking when written (M9 fix 1254): no exit
+// seen and a sleep neither woken nor failed.
+export function persistedAsleep(s: Pick<PersistedSession, 'exitedAt' | 'sleep'>): boolean {
+  return s.exitedAt === null && s.sleep !== null && s.sleep.wokeAt === null && s.sleep.failed === null;
 }
 
 // The transcript of the conversation resumePlan would resume (the first of

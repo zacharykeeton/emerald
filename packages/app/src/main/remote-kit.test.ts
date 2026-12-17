@@ -100,6 +100,7 @@ function ptyTarball(): Buffer {
     e('prebuilds/win32-x64/pty.node'),
     e('prebuilds/win32-x64/pty.pdb'),
     e('prebuilds/win32-x64/conpty/conpty.dll'),
+    e('prebuilds/win32-x64/conpty/OpenConsole.exe'),
     e('prebuilds/win32-arm64/pty.node'),
     e('prebuilds/darwin-arm64/pty.node'),
     e('prebuilds/darwin-arm64/spawn-helper'),
@@ -250,6 +251,7 @@ test('assembleKit builds the win32 kit: node.exe repacked flat, the host prebuil
       'node_modules/node-pty/lib/windowsConoutConnection.js',
       'node_modules/node-pty/lib/worker/conoutSocketWorker.js',
       'node_modules/node-pty/package.json',
+      'node_modules/node-pty/prebuilds/win32-x64/conpty/OpenConsole.exe',
       'node_modules/node-pty/prebuilds/win32-x64/conpty/conpty.dll',
       'node_modules/node-pty/prebuilds/win32-x64/pty.node',
     ],
@@ -357,6 +359,15 @@ test('assembleKit refuses a node-pty tarball whose integrity differs from the pi
     { message: "the node-pty download did not match package-lock.json's integrity: node-pty-1.1.0.tgz" },
   );
   assert.ok(!fs.existsSync(path.join(f.cacheRoot, 'win32-x64', '0.1.1079', 'manifest.json')));
+});
+
+// M9 fix 1245: the fixture's win32-arm64 prebuild has pty.node and no conpty folder.
+test('assembleKit refuses a win32 kit whose prebuild holds no bundled ConPTY (fix 1245)', async () => {
+  const f = fixture({ arch: 'arm64' });
+  await assert.rejects(
+    assembleKit({ os: 'win32', arch: 'arm64', appVersion: '0.1.1079', cacheRoot: f.cacheRoot, root: f.root, env, log: () => {}, read: f.read }),
+    { message: 'node-pty-1.1.0.tgz holds no prebuilds/win32-arm64/conpty/conpty.dll' },
+  );
 });
 
 test('assembleKit refuses an arch node-pty has no prebuild for', async () => {

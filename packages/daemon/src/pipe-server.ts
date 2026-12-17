@@ -409,6 +409,13 @@ export class PipeServer {
       this.opts.modPoll?.end(info.id);
       this.modEverUp.delete(info.id);
     });
+    // M9 fix 1254: a sleep does the mod half of an exit's work, and tells no
+    // attached client the process died, so no pane draws a killed line.
+    manager.on('asleep', (info: SessionInfo) => {
+      this.resolveModWaits(info.id, false);
+      this.opts.modPoll?.end(info.id);
+      this.modEverUp.delete(info.id);
+    });
     manager.on('activity', ({ id, at }: { id: string; at: number }) => this.broadcast('activity', { type: 'pty.activity', sessionId: id, at }));
     manager.on('rate', ({ id, samples, at }: { id: string; samples: number[]; at: number }) => this.broadcast('rate', { type: 'pty.rate', sessionId: id, samples, at }));
     manager.on('removed', (sessionId: string) => {
@@ -489,6 +496,23 @@ export class PipeServer {
 
   get clientCount(): number {
     return this.clients.size;
+  }
+
+  // The sessions some open connection holds awake (M9 fix 1254): emmer
+  // wait and emmer prompt send session.hold, released when they close.
+  heldSessions(): Set<string> {
+    const out = new Set<string>();
+    for (const client of this.clients) for (const id of client.heldIds()) out.add(id);
+    return out;
+  }
+
+  // The sessions attached by a connection that keeps no layout (M9 fix
+  // 1254): on a remote host the window's panes live in this PC's layout,
+  // so every session a window shows anywhere stays awake, the safe side.
+  shownOutsideLayout(): Set<string> {
+    const out = new Set<string>();
+    for (const client of this.clients) for (const id of client.shownOutsideLayout()) out.add(id);
+    return out;
   }
 
   private onConnection(socket: net.Socket): void {
@@ -946,6 +970,8 @@ class ClientConnection {
   private readonly topics = new Set<Topic>();
   // Sessions this client is attached to, with the sink registered on each.
   private readonly attachments = new Map<string, OutputSink>();
+  // Sessions this connection holds awake until it closes (M9 fix 1254).
+  private readonly holds = new Set<string>();
   // Sessions this client paused because its socket buffer filled up.
   private readonly paused = new Set<string>();
   private closed = false;
@@ -1062,7 +1088,17 @@ class ClientConnection {
     if (msg.type === 'pty.input') {
       try {
         const sessionId = expectString(msg, 'sessionId');
-        const pty = this.manager.get(sessionId).pty;
+        const rec = this.manager.get(sessionId);
+        // M9 fix 1254: keys into a sleeper, or one still waking, go nowhere
+        // and never wake it: a window's terminal answers queries it parses
+        // off the kept frame's replay, and a terminal's own answer is not
+        // a person's touch. The wake is a request of its own.
+        if (rec.info.state === 'asleep' || rec.info.state === 'waking') {
+          this.warnOnce(msg, 'input into an asleep or waking session dropped', { sessionId, state: rec.info.state });
+          return;
+        }
+        this.manager.touch(sessionId);
+        const pty = rec.pty;
         // Under EMERALD_LOOP_DELAY (M9 fix 226) the time from this write to
         // the session's next byte out is logged too: conpty and the shell's
         // own echo, the one leg of a keystroke's trip the loop delay
@@ -1082,7 +1118,8 @@ class ClientConnection {
     }
     if (msg.type === 'pty.resize') {
       try {
-        this.manager.get(expectString(msg, 'sessionId')).pty?.resize(expectNumber(msg, 'cols'), expectNumber(msg, 'rows'));
+        // Through the manager, which keeps the size for a wake (M9 fix 1255).
+        this.manager.resize(expectString(msg, 'sessionId'), expectNumber(msg, 'cols'), expectNumber(msg, 'rows'));
       } catch (err) {
         this.warnOnce(msg, 'pty.resize failed', err);
       }
@@ -1267,6 +1304,21 @@ class ClientConnection {
         const rows = expectNumber(req, 'rows');
         return this.spawnEnv().then((layer) => ({ session: this.manager.resume(sessionId, cols, rows, layer) }));
       }
+      case 'session.wake': {
+        // M9 fix 1255: any touch's wake; a session not asleep is answered
+        // as it is.
+        const sessionId = expectString(req, 'sessionId');
+        const size = req as Record<string, unknown>;
+        const cols = size['cols'] === undefined ? undefined : expectNumber(req, 'cols');
+        const rows = size['rows'] === undefined ? undefined : expectNumber(req, 'rows');
+        this.manager.touch(sessionId);
+        return this.spawnEnv().then((layer) => this.manager.wake(sessionId, cols, rows, layer)).then((session) => ({ session }));
+      }
+      case 'session.sleep': {
+        // M9 fix 1256: the hand form, refused with the gate's words.
+        const sessionId = expectString(req, 'sessionId');
+        return this.manager.sleep(sessionId).then((session) => ({ session }));
+      }
       case 'session.remove': {
         const sessionId = expectString(req, 'sessionId');
         if (req.host !== undefined) {
@@ -1314,9 +1366,21 @@ class ClientConnection {
         this.manager.set(expectString(req, 'sessionId'), fields);
         return {};
       }
-      case 'session.ack':
-        this.manager.ack(expectString(req, 'sessionId'));
+      case 'session.ack': {
+        const sessionId = expectString(req, 'sessionId');
+        this.manager.ack(sessionId);
+        this.manager.touch(sessionId);
         return {};
+      }
+      case 'session.hold': {
+        // M9 fix 1254: the session does not sleep while this connection
+        // stays open (emmer wait, emmer prompt).
+        const sessionId = expectString(req, 'sessionId');
+        this.manager.get(sessionId);
+        this.holds.add(sessionId);
+        this.manager.touch(sessionId);
+        return {};
+      }
       case 'session.read': {
         const rec = this.manager.get(expectString(req, 'sessionId'));
         // Restored from sessions.json: no PTY, no scrollback, and a cursor
@@ -1490,7 +1554,11 @@ class ClientConnection {
       case 'session.submit': {
         const sessionId = expectString(req, 'sessionId');
         const text = expectString(req, 'text');
-        this.manager.get(sessionId);
+        const state = this.manager.get(sessionId).info.state;
+        // M9 fix 1254: a prompt to a sleeper wakes it first (sendNow and
+        // emmer prompt do), so one sent straight here is refused.
+        if (state === 'asleep' || state === 'waking') throw new SessionError('bad-request', `session ${sessionId} is ${state}; wake it first`);
+        this.manager.touch(sessionId);
         return this.hooks.submitToMod({ sessionId, text });
       }
       case 'session.context': {
@@ -1514,9 +1582,12 @@ class ClientConnection {
           if (this.opts.onStop !== undefined) setTimeout(this.opts.onStop, 50);
           return { kept };
         });
-      case 'pty.attach':
-        this.attach(expectString(req, 'sessionId'));
+      case 'pty.attach': {
+        const sessionId = expectString(req, 'sessionId');
+        this.attach(sessionId);
+        this.manager.touch(sessionId);
         return {};
+      }
       case 'pty.detach':
         this.detach(expectString(req, 'sessionId'));
         return {};
@@ -1669,8 +1740,22 @@ class ClientConnection {
     }
   }
 
+  // The sessions this connection holds awake (M9 fix 1254, session.hold).
+  heldIds(): ReadonlySet<string> {
+    return this.holds;
+  }
+
+  // The sessions this connection shows when it keeps no layout of its own
+  // (M9 fix 1254): a remote host's daemon has no app layout, so a session a
+  // window's host client attached counts as shown. Empty for a connection
+  // that subscribed to the layout topic, whose panes the layout says.
+  shownOutsideLayout(): Iterable<string> {
+    return this.topics.has('layout') ? [] : this.attachments.keys();
+  }
+
   private onClose(): void {
     this.closed = true;
+    this.holds.clear();
     for (const sessionId of [...this.attachments.keys()]) {
       try {
         this.detach(sessionId);

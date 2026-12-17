@@ -22,9 +22,11 @@ export interface CloseTyping {
   enterDelayMs: number;
 }
 
-// What to type to close the session gently; null for one with no PTY.
+// What to type to close the session gently; null for one with no PTY, or
+// one asleep or waking (M9 fix 1255), whose keys the daemon drops, so a
+// typed /exit would go nowhere; the close kills those.
 export function closeTyping(session: Pick<SessionInfo, 'kind' | 'claudeSessionId' | 'state'>): CloseTyping | null {
-  if (session.state === 'exited') return null;
+  if (session.state === 'exited' || session.state === 'asleep' || session.state === 'waking') return null;
   return runningKind(session) === 'claude' ? { text: '/exit', enterDelayMs: CLAUDE_ENTER_DELAY_MS } : { text: 'exit', enterDelayMs: 0 };
 }
 

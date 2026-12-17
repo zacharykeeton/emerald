@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Layout } from './layout.ts';
 import { addGroupTab, addTab, addTabHolding, closeTab, currentTab, freeTabName, nextTabName, renameTab, replaceTab, switchTab } from './layout-tabs.ts';
-import { FIRST_WINDOW_ID, claimLooseTabs, closeWindow, fitWindows, frontWindow, mergeWindowView, moveTabToWindow, openWindow, setFrontWindow, windowHolding, windowView, windowsOf } from './layout-windows.ts';
+import { FIRST_WINDOW_ID, claimLooseTabs, closeWindow, fitWindows, frontWindow, mergeWindowView, moveTabToWindow, openWindow, sessionsOnFronts, setFrontWindow, windowHolding, windowView, windowsOf } from './layout-windows.ts';
 import { LayoutError, defaultLayout, setPaneSession, validateLayout } from './tree.ts';
 
 function counter(prefix = 'n'): () => string {
@@ -249,4 +249,16 @@ test('claimLooseTabs puts a tab a whole-layout edit made into the window named, 
   assert.equal(claimLooseTabs(layout, 'w2'), layout);
   const { layout: one } = threeTabs();
   assert.equal(claimLooseTabs(one, FIRST_WINDOW_ID), one);
+});
+
+test('sessionsOnFronts is every window\'s front tab, a background tab\'s session out (M9 fix 1254)', () => {
+  const { layout } = threeTabs();
+  // s1 on Panes (n2), in the background; s2 on Panes 3 (n6), the first
+  // window's front; s3 on Panes 2 (n4), the second window's.
+  let l = replaceTab(layout, setPaneSession(currentTab(layout), 'n5', 's2'));
+  l = switchTab(l, 'n4');
+  l = replaceTab(l, setPaneSession(currentTab(l), 'n3', 's3'));
+  l = openWindow(switchTab(l, 'n6'), 'w2', 'n4');
+  assert.deepEqual([...sessionsOnFronts(l)].sort(), ['s2', 's3']);
+  assert.deepEqual([...sessionsOnFronts(layout)], [], 'one window whose front tab is empty');
 });

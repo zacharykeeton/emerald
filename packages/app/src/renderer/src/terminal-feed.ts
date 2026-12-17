@@ -58,6 +58,7 @@ export interface FeedHandle {
   // shown in two panes copies once; and nothing copies while a replay is
   // being parsed, since the daemon's ring replays raw bytes and every
   // reattach, reload and late mirror would copy an old write again.
+  // Fix 1245 reads the same rule for a terminal query's reply (terminal-replies.ts).
   copies(): boolean;
 }
 

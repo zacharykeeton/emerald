@@ -1,7 +1,7 @@
 import type { EffortState, NeedsInputReason, SessionState, Step, StepTurn, TeamCounts } from '@emerald/shared';
 import type { SessionInfo } from '@emerald/shared';
 import { unwrapPasted } from '@emerald/shared';
-import { switchDialog } from '@emerald/shared';
+import { liveSwitchDialog } from '@emerald/shared';
 import type { SwitchDialog } from '@emerald/shared';
 import { normalizePath, relativePath } from './files-model.ts';
 import { aboveBtwPanel, isQuestionDialog } from './screen-prompt-model.ts';
@@ -112,8 +112,9 @@ export function askHeading(reason: NeedsInputReason | null | undefined, rows?: r
   if (reason === 'agent-permission') return 'A subagent is asking permission';
   if (reason === 'question') return 'Claude has a question';
   if (reason === 'trust') return 'Trust this folder?';
-  // M9 fix 976: the switch confirmation's own title when its rows are read.
-  if (reason === 'switch') return (rows === undefined ? null : switchDialog(rows)?.title) ?? 'Confirm a switch';
+  // M9 fix 976: the switch confirmation's own title when its rows are read,
+  // at rest or mid-turn (M9 fix 1247).
+  if (reason === 'switch') return (rows === undefined ? null : liveSwitchDialog(rows)?.title) ?? 'Confirm a switch';
   return 'Waiting on you';
 }
 
@@ -990,41 +991,6 @@ export function noticeRefusal(title: string): string {
   return `Claude Code is asking '${title}'; answer it in the terminal first`;
 }
 
-// M9 fix 1237: Claude Code's "Switch model?" or "Change effort level?"
-// confirmation on the screen, at rest or mid-turn. At rest the dialog takes
-// the prompt box's place and switchDialog reads it as it is. Mid-turn
-// (2.1.340) it is drawn above an empty prompt box, which switchDialog's
-// guard takes for a reply quoting the options, so the rows over the prompt
-// box's top rule are read on their own, and two checks tell the dialog from
-// a quote: its last option row is the last text above the box (past the
-// footer and blanks), and a rule sits over its title. A pane narrow enough
-// to wrap an option row fails the first check and reads null mid-turn, so a
-// pick there types as before; that is the one shape left.
-const SWITCH_FOOTER = 'Enter to confirm · Esc to cancel';
-export function liveSwitchDialog(rows: readonly string[]): SwitchDialog | null {
-  const rest = switchDialog(rows);
-  if (rest !== null) return rest;
-  const y = promptRowAt(rows);
-  if (y < 1 || !rows[y - 1]!.trimStart().startsWith('─')) return null;
-  const above = rows.slice(0, y - 1);
-  const d = switchDialog(above);
-  if (d === null) return null;
-  let i = above.length - 1;
-  while (i >= 0 && (above[i]!.trim() === '' || above[i]!.trim() === SWITCH_FOOTER)) i--;
-  if (i < 0) return null;
-  const last = above[i]!.trim();
-  if (!last.endsWith('No, go back') && !last.includes('Yes, switch to ')) return null;
-  for (; i >= 0; i--) {
-    if (above[i]!.trim() !== d.title) continue;
-    for (let j = i - 1; j >= 0; j--) {
-      const t = above[j]!.trim();
-      if (t === '') continue;
-      return above[j]!.trimStart().startsWith('─') ? d : null;
-    }
-    return null;
-  }
-  return null;
-}
 
 // M9 fix 1237: a pick refused while that dialog is up, the same words on
 // both faces (the chat's hint line, the title's corner note).

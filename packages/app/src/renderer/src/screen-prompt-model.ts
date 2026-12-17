@@ -6,7 +6,7 @@
 // characters are stripped before a row is judged blank or read for an
 // option.
 
-import { switchDialog, trustKeys } from '@emerald/shared';
+import { liveSwitchDialog, trustKeys } from '@emerald/shared';
 import type { NeedsInputReason, SwitchDialog } from '@emerald/shared';
 
 export interface AnswerOption {
@@ -474,8 +474,9 @@ export interface CardOptions {
 export function cardOptions(reason: NeedsInputReason | null, rows: readonly string[] | null, review: AskReview | null, ask: AskQuestion | null): CardOptions {
   const read: (AnswerOption | AskOption)[] = review?.options ?? ask?.options ?? (rows === null ? [] : answerOptions(rows));
   // M9 fix 976: the switch confirmation drawn without digits offers its two
-  // options all the same, each answered by the pointer's arrows and Enter.
-  const switched = reason === 'switch' && review === null && ask === null && read.length === 0 && rows !== null ? switchDialog(rows) : null;
+  // options all the same, each answered by the pointer's arrows and Enter,
+  // at rest or mid-turn (M9 fix 1247).
+  const switched = reason === 'switch' && review === null && ask === null && read.length === 0 && rows !== null ? liveSwitchDialog(rows) : null;
   const options = switched === null ? read : switched.options.map((o, i) => ({ key: String(i + 1), label: o.label }));
   return { options, switched };
 }
@@ -634,8 +635,9 @@ export function dialogKey(rows: readonly string[], cursor: { x: number; y: numbe
       options.map((o) => o.label),
     ]);
   }
-  // M9 fix 976: the switch confirmation drawn without digits.
-  const switched = switchDialog(rows);
+  // M9 fix 976: the switch confirmation drawn without digits, at rest or
+  // mid-turn (M9 fix 1247).
+  const switched = liveSwitchDialog(rows);
   if (switched !== null) return JSON.stringify(['switch', switched.title, switched.options.map((o) => o.label)]);
   return null;
 }

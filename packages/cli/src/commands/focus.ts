@@ -44,6 +44,9 @@ const command: Command = {
       // The revision the edit was based on travels with it; a stale one is
       // refused by the daemon, and a second try would only race the app again.
       await client.request('layout.set', { layout: next });
+      // M9 fix 1255: a sleeper shown is woken, not waited on; the person is
+      // shown the waking row. An older daemon refuses the request.
+      if (found.state === 'asleep') await client.request('session.wake', { sessionId: found.id }).catch(() => {});
       const tab = currentTab(next);
       // The pane and its tab, always (M9 fix 404): paneShowingIn picks
       // one of a session's panes for you, so the reply names which even

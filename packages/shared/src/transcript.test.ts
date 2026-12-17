@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SEARCH_HITS_KEPT, SEARCH_LINE_CHARS, assistantText, compactNoteText, hitLine, searchFoldText, searchState, searchTitle, searchWords, editCounts, effortFold, effortOf, effortState, forkAgentIds, modRowLine, movesEnd, movesHead, parseSteps, parseTurns, resultText, saidFold, saidState, stepFold, stepFoldEntry, stepFork, stepList, stepState, usageFold, usageList, usageOf, usageState } from './transcript.ts';
+import { SEARCH_HITS_KEPT, SEARCH_LINE_CHARS, assistantText, compactNoteText, hitLine, searchFoldText, searchState, searchText, searchTextFold, searchTextState, searchTitle, searchWords, editCounts, effortFold, effortOf, effortState, forkAgentIds, modRowLine, movesEnd, movesHead, parseSteps, parseTurns, resultText, saidFold, saidState, stepFold, stepFoldEntry, stepFork, stepList, stepState, usageFold, usageList, usageOf, usageState } from './transcript.ts';
 import { Limits } from './limits.ts';
 import type { Step, StepTurn } from './transcript.ts';
 
@@ -1055,6 +1055,31 @@ test('searchFoldText: a line before since gives no hit, and the first prompt is 
   assert.equal(state.count, 1);
   assert.equal(state.hits[0]!.who, 'agent');
   assert.equal(state.firstPrompt, 'find the quorum file');
+});
+
+// M9 fix 1252: the kept text answers as the fold over the file does.
+test('searchTextFold then searchTextState agree with searchFoldText, and two chunks cut at a newline answer as one', () => {
+  const cases: Array<[string[], number | null]> = [
+    [['quorum'], null],
+    [['alpha', 'beta'], null],
+    [['quorum'], Date.parse('2026-12-01T10:00:03.000Z')],
+  ];
+  const whole = searchText();
+  searchTextFold(whole, searchFixture);
+  const cut = searchFixture.indexOf('\n', searchFixture.length / 2) + 1;
+  const split = searchText();
+  searchTextFold(split, searchFixture.slice(0, cut));
+  searchTextFold(split, searchFixture.slice(cut));
+  assert.deepEqual(split, whole);
+  for (const [words, since] of cases) {
+    const want = searchState(words, since);
+    searchFoldText(want, searchFixture);
+    const got = searchTextState(whole, words, since);
+    assert.deepEqual(got.hits, want.hits, `hits for ${words.join(' ')} since ${since}`);
+    assert.equal(got.count, want.count);
+    assert.equal(got.cwd, want.cwd);
+    assert.equal(searchTitle(got), searchTitle(want));
+  }
 });
 
 test('searchFoldText: past SEARCH_HITS_KEPT every hit is counted and three kept', () => {

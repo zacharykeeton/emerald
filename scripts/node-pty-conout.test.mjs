@@ -41,8 +41,8 @@ async function fakeConout() {
 }
 
 // A connection whose out socket is connected; collects what reaches it.
-async function connect(name) {
-  const conn = new mod.ConoutConnection(name, false);
+async function connect(name, useConptyDll = false) {
+  const conn = new mod.ConoutConnection(name, useConptyDll);
   await new Promise((r) => conn.onReady(r));
   const out = new net.Socket();
   out.setEncoding('utf8');
@@ -138,6 +138,25 @@ test('destroying the out socket disposes its connection (a pty that exits on its
   // The close disposes; the drain then runs its second.
   await until(() => !mod.conoutWorkerState().names.includes(fd.name), 2000, 'D leaves on its socket close');
   await carries(fe, e, 'eps-1');
+  e.out.destroy();
+  await until(() => !mod.conoutWorkerState().live, 3000, 'the worker ends after E closes');
+});
+
+// M9 fix 1245: a session on node-pty's bundled ConPTY makes its connection
+// with the DLL flag, whose dispose() re-arms the drain rather than
+// returning once disposed; the worker still drops it once. A pin, since
+// fix 1156 already covers the flag.
+test('destroying the out socket disposes a bundled-ConPTY connection too, and a second dispose leaves it dropped (fix 1245)', opts, async () => {
+  const fd = await fakeConout();
+  const fe = await fakeConout();
+  const d = await connect(fd.name, true);
+  const e = await connect(fe.name);
+  d.out.destroy();
+  await until(() => !mod.conoutWorkerState().names.includes(fd.name), 3000, 'D leaves on its socket close');
+  d.conn.dispose();
+  await sleep(1500);
+  assert.equal(mod.conoutWorkerState().names.includes(fd.name), false, 'a second dispose does not bring D back');
+  await carries(fe, e, 'zeta-1');
   e.out.destroy();
   await until(() => !mod.conoutWorkerState().live, 3000, 'the worker ends after E closes');
 });

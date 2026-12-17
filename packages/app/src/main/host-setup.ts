@@ -450,7 +450,8 @@ export function resetPruned(): void {
 // key goes into done when the answer is yes, so a daemon that will not stop
 // is met again with the banner's row.
 export function restartsUnasked(host: RemoteHost, daemon: DaemonInfo, sessions: readonly Pick<SessionInfo, 'state'>[], done: Set<string>): boolean {
-  if (host.kitVersion === undefined || !isNewerVersion(host.kitVersion, daemon.version) || sessions.some((s) => s.state !== 'exited')) return false;
+  // An asleep session loses nothing to a restart (M9 fix 1256): it comes back asleep.
+  if (host.kitVersion === undefined || !isNewerVersion(host.kitVersion, daemon.version) || sessions.some((s) => s.state !== 'exited' && s.state !== 'asleep')) return false;
   const key = `${host.name}\0${daemon.pid}\0${daemon.startedAt ?? ''}`;
   if (done.has(key)) return false;
   done.add(key);

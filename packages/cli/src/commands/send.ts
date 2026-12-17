@@ -7,6 +7,7 @@ import { connectHello, findSession } from '../connect.ts';
 import { sleep } from '../daemon-process.ts';
 import { QUEUED_AT_SEND, queuedLine, refuseBusy } from '../mod-route.ts';
 import { shortId } from '../resolve.ts';
+import { wakeAndWait } from '../wake.ts';
 
 const options = {
   // Press Enter after the text.
@@ -45,8 +46,10 @@ const command: Command = {
     if (text === '' && !v.enter && !v.interrupt) throw usageError('missing text (or pass --enter alone to press Enter, --interrupt for Ctrl+C)');
     const { client, hello } = await connectHello();
     try {
-      const found = await findSession(client, ref);
-      if (found.state === 'exited') throw new CliError(`${shortId(found.id)} ${found.name} has exited; resume it first`);
+      const asFound = await findSession(client, ref);
+      if (asFound.state === 'exited') throw new CliError(`${shortId(asFound.id)} ${asFound.name} has exited; resume it first`);
+      // M9 fix 1255: a sleeper is woken and waited on before any key goes.
+      const found = await wakeAndWait(client, asFound);
       if (parsed.values['if-idle']) refuseBusy(found);
       // The interrupt stays a typed Ctrl+C: the mod's $.turn.abort ended
       // a turn ten seconds late in fix 741's probe, where Ctrl+C ended it

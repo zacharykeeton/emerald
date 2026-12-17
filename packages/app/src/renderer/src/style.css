@@ -16751,6 +16751,8 @@ div.rail-context-head-row:hover {
 .browser-ask-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-ask-count { flex: none; color: var(--focus); font-variant-numeric: tabular-nums; }
 .browser-ask-yes, .browser-ask-no { flex: none; }
+/* M9 fix 1250: the strip's 30 px is the page's no longer, so its top row stays pressable. Only the scroll box moves; the webview is never re-parented. */
+.browser-frame[data-asking] .browser-scroll { top: 30px; }
 
 /* M9 fix 1243: the search inside the conversations, under the Sessions
    tab's rows, and the hit's turn in the Turns tab. Static. */
@@ -16828,4 +16830,32 @@ div.rail-context-head-row:hover {
 
 .transcript-turn[data-hit] {
   box-shadow: inset 2px 0 0 var(--find-active-border);
+}
+
+/* M9 fix 1251: the hit the arrow keys have marked from the search box. */
+.history-hit[data-marked] {
+  background: var(--row-selected);
+}
+
+/* M9 fix 1258: the muted mark on a pane's title goes with the name, hidden
+   from the sixth squeeze level as the name is. */
+.pane-title[data-squeeze="6"] .pane-muted,
+.pane-title[data-squeeze="7"] .pane-muted,
+.pane-title[data-squeeze="8"] .pane-muted,
+.pane-title[data-squeeze="9"] .pane-muted,
+.pane-title[data-squeeze="10"] .pane-muted {
+  display: none;
+}
+
+/* M9 fix 1256: an asleep or waking session in the idle tone's colour; the
+   crescent is the asleep mark's whole glyph, and the kept rows are dimmed by
+   .term-wrap[data-kept]. No animation. */
+.state-asleep,
+.state-waking {
+  color: var(--idle);
+}
+.session-mark-still[data-glyph='moon'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }

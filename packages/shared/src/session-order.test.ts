@@ -49,6 +49,15 @@ test('sort follows the plan: needs-input, errored, done, working, idle, starting
   assert.deepEqual(sorted, order);
 });
 
+test('waking sorts after idle and asleep before exited; a row slept from done sorts as done (M9 fix 1254)', () => {
+  const order: SessionState[] = ['done', 'working', 'waiting', 'idle', 'waking', 'starting', 'asleep', 'exited'];
+  const shuffled = [...order].reverse().map((state, i) => session(`s${i}`, state, 1000));
+  assert.deepEqual([...shuffled].sort(compareSessions).map((s) => s.state), order);
+  const unseen = { ...session('u', 'asleep', 1000), sleep: { at: 1000, from: 'done' as const, by: 'count' as const, wokeAt: null, failed: null } };
+  const working = session('w', 'working', 2000);
+  assert.deepEqual([working, unseen].sort(compareSessions).map((s) => s.id), ['u', 'w'], 'a sleeper nobody has looked at keeps done\'s place');
+});
+
 test('needs-input is oldest first, everything else newest first', () => {
   const blockedOld = session('old', 'needs-input', 1000);
   const blockedNew = session('new', 'needs-input', 5000);

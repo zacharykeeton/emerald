@@ -6,8 +6,10 @@ import type { HistoryScan, HistorySession, TranscriptTurns } from '../../preload
 import { resumeSession, resumeTranscript, showSessionAuto } from './actions.ts';
 import { focusTerminal } from './focus.ts';
 import { useTranscriptCost } from './history-cost.ts';
-import { focusedProject, groupByProject, hitPieces, hitsCountText, hitsNoteText, matches, promptsText } from './history-model.ts';
+import { focusedProject, groupByProject, hitKeys, hitPieces, hitsCountText, hitsNoteText, matches, promptsText, stepMark } from './history-model.ts';
+import type { HitKey } from './history-model.ts';
 import { clearHistorySearch, requestTurnJump, runHistorySearch, useHistoryHits } from './history-search-store.ts';
+import type { HitsState } from './history-search-store.ts';
 import { Menu } from './Menu.tsx';
 import { useFocusedSession } from './shown-sessions.ts';
 import { publishHistoryTitles } from './history-index.ts';
@@ -38,6 +40,11 @@ export function HistoryPanel() {
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const [turns, setTurns] = useState<ReadonlyMap<string, TurnsRead>>(new Map());
   const [menu, setMenu] = useState<MenuState | null>(null);
+  // M9 fix 1251: the hit the arrow keys have marked, a drawn state while
+  // the keyboard stays in the box. The panel's own state, so a rail
+  // collapse drops it and the reopened rail starts with no mark.
+  const [mark, setMark] = useState<HitKey | null>(null);
+  const hits = useHistoryHits();
   const live = useLiveByClaudeId();
   const now = useNow();
   const scanning_ = useRef(false);
@@ -222,19 +229,41 @@ export function HistoryPanel() {
               // M9 fix 1243: an edit drops the hits, which were found for
               // the words before it.
               clearHistorySearch();
+              setMark(null);
               setHistorySearch(e.target.value);
             }}
+            // M9 fix 1251: a mark is never drawn while the keys cannot move it.
+            onBlur={() => setMark(null)}
             onKeyDown={(ev) => {
               // Escape clears and hands the keyboard back, as the files
               // filter does; no key here should reach a chord.
               if (ev.key === 'Escape') {
                 clearHistorySearch();
+                setMark(null);
                 setHistorySearch('');
                 focusTerminal();
               }
+              // M9 fix 1251: Up and Down walk the hits across conversations
+              // with the keyboard still in the box; with no hits drawn they
+              // are the input's own.
+              if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+                const keys = hitKeys(hits?.sessions ?? []);
+                if (keys.length > 0 || mark !== null) {
+                  ev.preventDefault();
+                  setMark(stepMark(keys, mark, ev.key === 'ArrowDown' ? 1 : -1));
+                }
+              }
               // M9 fix 1243: Enter searches inside the conversations; a
-              // second Enter starts it again.
-              if (ev.key === 'Enter' && searchWords(search).length > 0) runHistorySearch(search);
+              // second Enter starts it again. M9 fix 1251: with a hit
+              // marked, Enter opens it as its click does.
+              if (ev.key === 'Enter') {
+                const marked = markedHit(hits?.sessions ?? [], mark);
+                if (marked !== null) openHit(marked.session, marked.at);
+                else if (searchWords(search).length > 0) {
+                  setMark(null);
+                  runHistorySearch(search);
+                }
+              }
               ev.stopPropagation();
             }}
           />
@@ -244,6 +273,7 @@ export function HistoryPanel() {
               title="Clear"
               onClick={() => {
                 clearHistorySearch();
+                setMark(null);
                 setHistorySearch('');
                 focusTerminal();
               }}
@@ -272,7 +302,7 @@ export function HistoryPanel() {
             </div>
           );
         })}
-        <ConversationHits search={search} scan={scan} now={now} />
+        <ConversationHits hits={hits} mark={mark} search={search} scan={scan} now={now} />
       </div>
       {menu !== null && <RowMenu menu={menu} own={live.get(menu.session.id)} onAct={act} onClose={() => setMenu(null)} />}
     </div>
@@ -479,19 +509,37 @@ function TurnLines({ turn, whole }: { turn: Turn; whole: boolean }) {
 // marked. No element here is a .history-row, .history-group or
 // .files-empty, which verify:history counts. A hit's click opens the
 // Turns tab at its turn, where the reply shows whole.
-function ConversationHits({ search, scan, now }: { search: string; scan: HistoryScan | null; now: number }) {
-  const hits = useHistoryHits();
+// M9 fix 1251: a hit's open, shared by its click and by Enter on a marked
+// hit in the box.
+function openHit(s: SearchSession, at: number | null): void {
+  requestTurnJump(s.path, at);
+  openTranscriptTab(s.path, 'turns');
+}
+
+// The marked hit if the current hits still hold it; a mark they do not
+// hold is none.
+function markedHit(sessions: readonly SearchSession[], mark: HitKey | null): { session: SearchSession; at: number | null } | null {
+  if (mark === null) return null;
+  const s = sessions.find((x) => x.id === mark.id);
+  const h = s?.hits[mark.index];
+  return s === undefined || h === undefined ? null : { session: s, at: h.at };
+}
+
+function ConversationHits({ hits, mark, search, scan, now }: { hits: HitsState; mark: HitKey | null; search: string; scan: HistoryScan | null; now: number }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  // The marked row kept in view as the keys walk past the rail's edge.
+  useLayoutEffect(() => {
+    if (mark === null) return;
+    listRef.current?.querySelector('.history-hit[data-marked]')?.scrollIntoView({ block: 'nearest' });
+  }, [mark]);
   if (hits === null) {
     if (searchWords(search).length === 0) return null;
     return <div className="history-hits-hint">Enter searches inside the conversations</div>;
   }
   const note = hitsNoteText(hits);
-  const open = (s: SearchSession, at: number | null) => {
-    requestTurnJump(s.path, at);
-    openTranscriptTab(s.path, 'turns');
-  };
+  const open = openHit;
   return (
-    <div className="history-hits" data-state={hits.state}>
+    <div className="history-hits" data-state={hits.state} ref={listRef}>
       <div className="history-hits-heading">
         In the conversations <span className="history-hits-count">{hitsCountText(hits.sessions.length, hits.capped)}</span>
       </div>
@@ -506,7 +554,15 @@ function ConversationHits({ search, scan, now }: { search: string; scan: History
             </div>
             <div className="history-hit-facts">{facts}</div>
             {s.hits.map((h, i) => (
-              <div key={i} className="history-hit" data-at={h.at ?? ''} title={h.line} onClick={() => open(s, h.at)} onMouseDown={(ev) => ev.preventDefault()}>
+              <div
+                key={i}
+                className="history-hit"
+                data-at={h.at ?? ''}
+                data-marked={(mark !== null && mark.id === s.id && mark.index === i) || undefined}
+                title={h.line}
+                onClick={() => open(s, h.at)}
+                onMouseDown={(ev) => ev.preventDefault()}
+              >
                 <span className="history-hit-who">{h.who === 'you' ? 'You:' : 'Agent:'}</span>{' '}
                 {hitPieces(h.line, h.marks).map((p, j) => (p.mark ? <mark key={j}>{p.text}</mark> : <span key={j}>{p.text}</span>))}
               </div>

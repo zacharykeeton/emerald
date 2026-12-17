@@ -148,7 +148,10 @@ export const PROTOCOL_VERSION = 1;
 //  86: M9 fix 1206, viewport on a browser view, { width, height? } in CSS pixels from 200 to 3840, the page held at that size inside its pane; dropped, never refused, outside those bounds
 //  87: M9 fix 1232, muted on SessionInfo and session.set, a session the person muted for good, kept on its record
 //  87: M9 fix 1235, browser.run takes the verb ask, relayed to a window at level 87 alone, answered when the person picks on the pane's strip, the wait runs out or the person has left the pane
-export const DAEMON_FEATURE_LEVEL = 87;
+//  88: M9 fix 1245, a Windows build under 22000 runs its panes on node-pty's bundled ConPTY (conpty.dll and OpenConsole.exe), and the daemon answers a pane's terminal queries while no window is attached
+//  88: M9 fix 1247, a switch dialog raised mid-turn puts a working Claude at needs-input/switch, back to working when it goes
+//  88: M9 fixes 1254 to 1256, the asleep and waking states, session.sleep on the record, session.hold, session.wake and session.sleep requests (an app older than 88 reads either state as idle, cannot wake a sleeper, and its keys into one are dropped)
+export const DAEMON_FEATURE_LEVEL = 88;
 
 // The level at which the daemon keeps the remote hosts record and pushes
 // hosts.changed (M9 fix 1080).
@@ -267,6 +270,15 @@ export interface Requests {
   // last conversation it hosted with claude --resume (typed into a shell
   // that hosted one), else a fresh claude or shell in spawnCwd (M48).
   'session.resume': { req: { sessionId: string; cols: number; rows: number };              res: { session: SessionInfo } };
+  // Brings an asleep session back with claude --resume under the same id
+  // (M9 fix 1255); a session in any other state is answered as it is, so a
+  // caller need not read the state first. With no size it takes the pty's
+  // last.
+  'session.wake':   { req: { sessionId: string; cols?: number; rows?: number };            res: { session: SessionInfo } };
+  // Puts a Claude session at done or idle to sleep at once (M9 fix 1256),
+  // skipping the pressure, the age and the shown-pane rule and nothing
+  // else; refused bad-request with the gate's words.
+  'session.sleep':  { req: { sessionId: string };                                          res: { session: SessionInfo } };
   // Forgets an exited session: gone from the list, the file and every pane.
   // host (M9 fix 1182) names a remote host: this daemon carries the request to a window at level 84 as host.requested and replies when its host.done says done.
   'session.remove': { req: { sessionId: string; host?: string };                           res: {} };
@@ -280,6 +292,10 @@ export interface Requests {
   // (M9 fix 1232) mutes a session for good.
   'session.set':    { req: { sessionId: string; comment?: string | null; phase?: SessionPhase | null; color?: string; scheme?: string | null; keepWhole?: boolean; muted?: boolean }; res: {} };
   'session.ack':    { req: { sessionId: string };                                          res: {} };   // done -> idle when you look at it
+  // The session does not sleep while the connection that asked stays open
+  // (M9 fix 1254); for emmer wait and emmer prompt, the nearest thing to a
+  // coordinator's dispatch.
+  'session.hold':   { req: { sessionId: string };                                          res: {} };
   // since: only the bytes after that sequence number; next is the number to
   // pass back for the bytes after these, and oldest is set when the ring had
   // already dropped some of what was asked for. lastOutputAt is when the

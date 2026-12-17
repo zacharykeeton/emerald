@@ -82,6 +82,19 @@ export function SessionMark({ kind, tone, working, failed, size, title, classNam
   const familyName = size === 'unit' && family !== undefined ? (family === null ? 'none' : family) : undefined;
   const star = familyName === undefined ? STAR_SIZE[size] : familyStar(family ?? null);
   const gemPx = Math.round((star + (size === 'face' ? 4 : 2)) * 9) / 10;
+  // M9 fix 1256: an asleep Claude draws a crescent in the star's place,
+  // under both skins, with no stepping frames.
+  if (tone === 'asleep') {
+    return (
+      <span className={classes.join(' ')} data-size={size} data-tone={tone} data-asleep="" data-family={familyName} title={title}>
+        <span className="session-mark-still" data-glyph="moon">
+          <svg width={star} height={star} viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M10.5 2.2a6 6 0 1 0 3.3 9.6A5 5 0 0 1 10.5 2.2Z" fill="currentColor" />
+          </svg>
+        </span>
+      </span>
+    );
+  }
   return (
     <span className={classes.join(' ')} data-size={size} data-tone={tone} data-working={working || undefined} data-family={familyName} data-glyphs={skin === 'emerald' ? 'gem' : undefined} title={title}>
       <span className="session-mark-still" data-glyph={glyphs.still ?? undefined}>

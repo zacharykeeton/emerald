@@ -1,6 +1,6 @@
 import type { HistorySession, HistoryTranscript, TranscriptCost } from '../../preload/api.ts';
 import { SEARCH_SESSION_CAP, isCompactBoundary, remoteSessionIdOfLine, repeatsPrompt } from '@emerald/shared';
-import type { Turn } from '@emerald/shared';
+import type { SearchSession, Turn } from '@emerald/shared';
 import { isBuiltinCommand } from './claude-commands.ts';
 
 // The pure part of the session history panel: reading Claude Code's own
@@ -505,6 +505,29 @@ export function hitPieces(line: string, marks: ReadonlyArray<readonly [number, n
   }
   if (at < line.length) pieces.push({ text: line.slice(at), mark: false });
   return pieces;
+}
+
+// M9 fix 1251: the arrow keys' walk over the hits from the search box. A
+// key names one drawn .history-hit row by its conversation's id and the
+// hit's index in that conversation's hits; the title row is not a stop.
+export type HitKey = { id: string; index: number };
+
+export function hitKeys(sessions: ReadonlyArray<Pick<SearchSession, 'id' | 'hits'>>): HitKey[] {
+  const keys: HitKey[] = [];
+  for (const s of sessions) for (let i = 0; i < s.hits.length; i += 1) keys.push({ id: s.id, index: i });
+  return keys;
+}
+
+// The next mark: Down from none is the first, Down on the last stays (no
+// wrap), Up from the first or from none is null (back to the box). A mark
+// the keys no longer hold walks as none.
+export function stepMark(keys: readonly HitKey[], mark: HitKey | null, dir: 1 | -1): HitKey | null {
+  if (keys.length === 0) return null;
+  const at = mark === null ? -1 : keys.findIndex((k) => k.id === mark.id && k.index === mark.index);
+  if (at === -1) return dir === 1 ? keys[0]! : null;
+  const next = at + dir;
+  if (next < 0) return null;
+  return keys[Math.min(next, keys.length - 1)]!;
 }
 
 // The Turns tab's turn for a hit at a time: the last turn that began at or

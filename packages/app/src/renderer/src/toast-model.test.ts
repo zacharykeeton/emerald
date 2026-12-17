@@ -34,3 +34,7 @@ test('failedText and failedToast say what was refused and why, and log as warn d
   assert.equal(getToast()?.text, 'Could not rename: x');
   dismissToast();
 });
+
+test("failedText says a refused forward in main's own words (M9 fix 1257)", () => {
+  assert.equal(failedText('forward', new Error("Error invoking remote method 'emerald:host-forward': Error: stub is not connected")), 'Could not forward: stub is not connected');
+});

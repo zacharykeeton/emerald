@@ -682,6 +682,55 @@ try {
   await s.waitFor(`!document.querySelector('.history-hits-hint')`, 'no hint with an empty box');
   step('M9 fix 1243: Enter searches inside the conversations: a word in one reply and in no title matches no row, gives one hit with its line marked and none for the tool call that holds it, after reading all five transcripts; a click opens the Turns tab at that turn with its reply whole; an edit clears the hits');
 
+  // M9 fix 1251: the arrow keys walk the hits with the keyboard still in
+  // the box. "the" is in A2's, A1's and B1's prompts, so at least two
+  // conversations carry a hit.
+  await setSearch(s, 'the');
+  await s.evalJs(`document.querySelector('.history-search input').focus()`);
+  await s.key('Enter', 'Enter', 13);
+  await s.waitFor(`!!document.querySelector('.history-hits[data-state="done"]')`, 'the search for the done', 15000);
+  const hits1251 = await s.evalJs(
+    `[...document.querySelectorAll('.history-hit-session')].map((x) => ({ id: x.dataset.id, path: x.title, hits: x.querySelectorAll('.history-hit').length }))`,
+  );
+  expect(hits1251.length >= 2 && hits1251.every((x) => x.hits > 0), `at least two conversations with a hit, got ${JSON.stringify(hits1251)}`);
+  const marked1251 = () =>
+    s.evalJs(
+      `(() => { const all = [...document.querySelectorAll('.history-hit')]; const m = [...document.querySelectorAll('.history-hit[data-marked]')]; return { count: m.length, index: m.length === 1 ? all.indexOf(m[0]) : -1, session: m.length === 1 ? m[0].closest('.history-hit-session').dataset.id : null, boxFocused: document.activeElement === document.querySelector('.history-search input') }; })()`,
+    );
+  await s.key('ArrowDown', 'ArrowDown', 40);
+  let m1251 = await marked1251();
+  expect(m1251.count === 1 && m1251.index === 0 && m1251.boxFocused, `Down marks the first hit alone with the box still focused, got ${JSON.stringify(m1251)}`);
+  await s.key('ArrowUp', 'ArrowUp', 38);
+  m1251 = await marked1251();
+  expect(m1251.count === 0 && m1251.boxFocused, `Up from the first goes back to the box with no mark, got ${JSON.stringify(m1251)}`);
+  for (let i = 0; i < hits1251[0].hits + 1; i += 1) await s.key('ArrowDown', 'ArrowDown', 40);
+  m1251 = await marked1251();
+  expect(m1251.count === 1 && m1251.index === hits1251[0].hits && m1251.session === hits1251[1].id && m1251.boxFocused, `Down walks into the second conversation's first hit, got ${JSON.stringify(m1251)} over ${JSON.stringify(hits1251)}`);
+  await s.key('Enter', 'Enter', 13);
+  await s.waitFor(`document.querySelector('.file-view[data-view="turns"]')?.dataset.path === ${JSON.stringify(hits1251[1].path)}`, "the second conversation's Turns tab", 8000);
+  await s.evalJs(`document.querySelector('.tab-file[data-active] .tab-close').click()`);
+  await s.waitFor(`!document.querySelector('.tab-file')`, 'the tab closed');
+  await setSearch(s, '');
+  step("M9 fix 1251: Down from the box marks the first hit, Up from the first goes back to the box, Down walks across conversations, Enter opens the marked hit's conversation at its turn");
+
+  // M9 fix 1252: main keeps each transcript's prompts and replies, so a
+  // repeat search reads no file that has not changed. The fix 1243 step's
+  // pass was the first and read all five (A2's 4 MB filler among them).
+  await setSearch(s, 'quorum');
+  await s.evalJs(`document.querySelector('.history-search input').focus()`);
+  await s.key('Enter', 'Enter', 13);
+  await s.waitFor(`!!document.querySelector('.history-hits[data-state="done"]')`, 'the repeat search done', 15000);
+  const passes1252 = fs
+    .readFileSync(path.join(process.env['EMERALD_HOME'], 'logs', 'main.log'), 'utf8')
+    .split('\n')
+    .filter((l) => l.includes('history search:'))
+    .map((l) => l.trim());
+  const first1252 = /5 of 5 conversations, ([\d.]+) MB in \d+ ms, 1 with a hit$/.exec(passes1252[0] ?? '');
+  expect(first1252 !== null && first1252[1] !== '0.0', `the first pass read the five from disk, got ${JSON.stringify(passes1252)}`);
+  expect(/5 of 5 conversations, 0\.0 MB in \d+ ms, 1 with a hit$/.test(passes1252[passes1252.length - 1] ?? ''), `the last pass read 0.0 MB and found the one hit, got ${JSON.stringify(passes1252)}`);
+  await setSearch(s, '');
+  step("M9 fix 1252: a repeat search reads no unchanged transcript: main.log's last pass reads 0.0 MB and finds the same hit");
+
   console.log('[verify] M19 history: PASS');
 } catch (err) {
   console.error('[verify] FAIL', err);

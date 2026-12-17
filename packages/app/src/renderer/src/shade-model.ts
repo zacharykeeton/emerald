@@ -22,7 +22,8 @@ export const SHADE_TICK_MS = 5000;
 // waiting on background tasks and needs-input never shade themselves; a
 // needs-input pane is asking for the person, and a working one is what
 // they came to watch.
-const RESTING: ReadonlySet<SessionState> = new Set(['idle', 'done', 'exited']);
+// M9 fix 1256: an asleep session rests too.
+const RESTING: ReadonlySet<SessionState> = new Set(['idle', 'done', 'exited', 'asleep']);
 
 export interface ShadeCandidate {
   focused: boolean;

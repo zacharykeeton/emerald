@@ -173,8 +173,16 @@ export function trustDialog(rows: readonly string[]): TrustDialog | null {
 // M9 fix 881: the dialog's text as paragraphs, each run of rows the TUI
 // wrapped at its own width joined back into one line, so a card rewraps it
 // at its own. A word the TUI broke inside, longer than the row, would read
-// with a space in it.
+// with a space in it. M9 fix 1248: Ink wraps with trim off, so on a narrow
+// pane the space after a row filled exactly is drawn on a row of its own,
+// which reads blank; a blank line after a line exactly as wide as the
+// widest, with text on both sides, is that space and the paragraph goes
+// on. The heading is put back whole, never a row, so it is left out of the
+// widest and never joins. A paragraph whose last row is exactly full joins
+// the next one, since no trailing space is drawn after its last word; that
+// is the shape left.
 export function trustParagraphs(lines: readonly string[]): string[] {
+  const widest = Math.max(0, ...lines.filter((l) => l !== HEADING).map((l) => l.length));
   const out: string[] = [];
   let run: string[] = [];
   const close = () => {
@@ -183,9 +191,16 @@ export function trustParagraphs(lines: readonly string[]): string[] {
     out.push(run.join(' '));
     run = [];
   };
-  for (const line of lines) {
-    if (line === '') close();
-    else run.push(line);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line !== '') {
+      run.push(line);
+      continue;
+    }
+    const before = i > 0 ? lines[i - 1]! : '';
+    const after = i + 1 < lines.length ? lines[i + 1]! : '';
+    const wrappedSpace = before !== '' && before !== HEADING && before.length === widest && after !== '';
+    if (!wrappedSpace) close();
   }
   close();
   return out;
@@ -214,6 +229,13 @@ function switchOption(row: string): { text: string; key: string | null; pointer:
 }
 
 export function switchDialog(rows: readonly string[]): SwitchDialog | null {
+  return switchDialogSpan(rows)?.dialog ?? null;
+}
+
+// M9 fix 1246: switchDialog's read with where it lies: `title` the row the
+// title starts on, `end` the last row of the last option, so a reader of
+// the mid-turn shape can check what lies over and under the dialog.
+export function switchDialogSpan(rows: readonly string[]): { dialog: SwitchDialog; title: number; end: number } | null {
   // M9 fix 1239: each option, and the title, read across the rows a narrow
   // pane wrapped it onto (wrappedRun).
   const words = (row: string) => switchOption(row).text;
@@ -231,11 +253,13 @@ export function switchDialog(rows: readonly string[]): SwitchDialog | null {
   // a row of its own here and there, and no row window can, since the
   // paragraph runs to dozens of rows at a few columns.
   let title: SwitchDialog['title'] | null = null;
+  let titleRow = -1;
   for (let i = top.start - 1; i >= 0 && title === null; i--) {
     const text = unframed(rows[i]!);
     if (text === '' && rows[i]!.includes('─')) break;
     if (text === '' && i + 1 < top.start && unframed(rows[i + 1]!) === '') break;
     title = SWITCH_TITLES.find((t) => wrappedRun(rows, i, t, 'whole') !== null) ?? null;
+    if (title !== null) titleRow = i;
   }
   if (title === null) return null;
   // The dialog takes the prompt box's place, so a prompt box under the
@@ -249,7 +273,49 @@ export function switchDialog(rows: readonly string[]): SwitchDialog | null {
     const o = switchOption(rows[run.start]!);
     return { label: run === n ? SWITCH_NO : run.text, pick: (run === yes ? 'yes' : 'no') as 'yes' | 'no', key: o.key, pointer: o.pointer };
   });
-  return { title, options };
+  return { dialog: { title, options }, title: titleRow, end: bottom.end };
+}
+
+// The row of Claude Code's prompt box: the last row starting with ❯ (after
+// its indent) whose row above starts with a rule (─), else -1. The
+// renderer's promptRowAt falls back to a bare ❯ row, which the read below
+// refuses anyway, so this is the same answer for it.
+function promptBoxRow(rows: readonly string[]): number {
+  for (let i = rows.length - 1; i >= 1; i--) if (rows[i]!.trimStart().startsWith('❯') && rows[i - 1]!.trimStart().startsWith('─')) return i;
+  return -1;
+}
+
+// M9 fix 1237: Claude Code's "Switch model?" or "Change effort level?"
+// confirmation on the screen, at rest or mid-turn. At rest the dialog takes
+// the prompt box's place and switchDialog reads it as it is. Mid-turn
+// (2.1.340) it is drawn above an empty prompt box, which switchDialog's
+// guard takes for a reply quoting the options, so the rows over the prompt
+// box's top rule are read on their own, and two checks tell the dialog from
+// a quote: a rule sits over its title, and the dialog ends at its last
+// option, so everything between that and the prompt box's rule must be
+// blank or the footer (M9 fix 1246, which reads the footer without its case
+// or whitespace, so one a narrow pane wrapped over several rows reads too).
+// Read by the renderer's picks and card, and by the daemon to mark a
+// working Claude as asking (M9 fix 1247).
+// Claude Code's footer under the switch options, case and whitespace
+// dropped: 2.1.340 drew `Enter to confirm · Esc to cancel`, 2.1.346
+// `enter to confirm · esc to cancel`.
+export const SWITCH_FOOTER = 'entertoconfirm·esctocancel';
+export function liveSwitchDialog(rows: readonly string[]): SwitchDialog | null {
+  const rest = switchDialog(rows);
+  if (rest !== null) return rest;
+  const y = promptBoxRow(rows);
+  if (y < 1) return null;
+  const above = rows.slice(0, y - 1);
+  const span = switchDialogSpan(above);
+  if (span === null) return null;
+  const under = above.slice(span.end + 1).map((r) => r.replace(/\s+/g, '').toLowerCase()).join('');
+  if (under !== '' && under !== SWITCH_FOOTER) return null;
+  for (let j = span.title - 1; j >= 0; j--) {
+    if (above[j]!.trim() === '') continue;
+    return above[j]!.trimStart().startsWith('─') ? span.dialog : null;
+  }
+  return null;
 }
 
 // The keys that move the pointer to the picked option and confirm it; null

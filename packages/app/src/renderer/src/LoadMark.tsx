@@ -24,7 +24,8 @@ export function LoadMark({ session, now, ceiling }: { session: SessionInfo; now:
   // A dead tree has no load to be unmeasured: not a dash, nothing at all
   // (M9 fix 314). The daemon keeps the samples, so a card stays possible
   // later; only the row's mark goes.
-  if (session.state === 'exited') return null;
+  // No process, no load (M9 fix 1256: asleep too).
+  if (session.state === 'exited' || session.state === 'asleep') return null;
   const samples = session.load ?? null;
   // The count in the span rides on the mark for the verify script, which
   // reads the dash and the count in one go.

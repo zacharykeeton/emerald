@@ -104,7 +104,8 @@ const command: Command = {
     // shell runs when its record says so (M9 fix 196); the CLI has no
     // output rate to read for the others.
     const running = new Set(sessions.filter((s) => shellCommand(s)?.state === 'running').map((s) => s.id));
-    const alive = sessions.filter((s) => s.state !== 'exited');
+    // An asleep row holds no process either (M9 fix 1256).
+    const alive = sessions.filter((s) => s.state !== 'exited' && s.state !== 'asleep');
     const box = rollupText(folderRollup({ sessions: alive }, running));
     if (box !== '') println(box);
     for (const group of groupSessions(sessions, order, labels)) {

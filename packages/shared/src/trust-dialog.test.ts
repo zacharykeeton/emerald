@@ -1,12 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { switchDialog, trustDialog, trustKeys, trustParagraphs } from './trust-dialog.ts';
+import { liveSwitchDialog, switchDialog, switchDialogSpan, trustDialog, trustKeys, trustParagraphs } from './trust-dialog.ts';
 
 // The trust dialog as Claude Code 2.1.302 drew it for a fresh folder under
 // %TEMP%, read off the daemon's screen at 120 x 30 (M9 fix 808's capture),
 // the folder's stamp shortened and the user's name replaced (the public
 // export refuses a home path in the tree).
 const RULE = '─'.repeat(120);
+// M9 fix 881: CAPTURED's text as the cards draw it, a paragraph a line
+// (hoisted for fix 1248's widths).
+const PARAGRAPHS = [
+  'Accessing workspace:',
+  '',
+  "Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.",
+  '',
+  "Claude Code'll be able to read, edit, and execute files here.",
+  '',
+  'Security guide',
+];
 const CAPTURED = [
   '',
   RULE,
@@ -70,19 +81,13 @@ const CAPTURED_60 = [
 ];
 
 test('trustParagraphs joins each run of wrapped rows into one line, whatever width the TUI drew (M9 fix 881)', () => {
-  const paragraphs = [
-    'Accessing workspace:',
-    '',
-    "Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.",
-    '',
-    "Claude Code'll be able to read, edit, and execute files here.",
-    '',
-    'Security guide',
-  ];
+  const paragraphs = PARAGRAPHS;
   assert.deepEqual(trustParagraphs(trustDialog(CAPTURED)!.lines), paragraphs);
   assert.notDeepEqual(trustDialog(CAPTURED_60)!.lines, trustDialog(CAPTURED)!.lines);
   assert.deepEqual(trustParagraphs(trustDialog(CAPTURED_60)!.lines), paragraphs);
-  assert.deepEqual(trustParagraphs(['a', 'b', '', 'c']), ['a b', '', 'c']);
+  // M9 fix 1248: a blank after a line as wide as the widest is a wrapped
+  // space, so the line before the blank here is the shorter one.
+  assert.deepEqual(trustParagraphs(['a longer row', 'b', '', 'c']), ['a longer row b', '', 'c']);
   assert.deepEqual(trustParagraphs(['Accessing workspace:']), ['Accessing workspace:']);
 });
 
@@ -188,6 +193,39 @@ function inkWrap(text: string, width: number): string[] {
   return rows;
 }
 const text8 = (text: string) => inkWrap(text, 6).map((r) => (r === '' ? '' : ' ' + r));
+
+test('trustParagraphs joins a wrapped space and keeps the paragraphs at every width from 20 to 61 (M9 fix 1248)', () => {
+  // The real 8-column capture drew no blank row between its paragraphs, so
+  // one paragraph is what the screen holds (three before, a sentence cut).
+  assert.deepEqual(trustParagraphs(trustDialog(CAPTURED_8)!.lines), [
+    "moment to review what's in this folder first. Claude Code' ll be able to read, edit, and ex ecute files here. Securi ty guide",
+  ]);
+  const path = 'C:\\Users\\someone\\AppData\\Local\\Temp\\emerald-verify\\trust-1792';
+  for (let w = 20; w <= 61; w++) {
+    const wrap = (t: string) => inkWrap(t, w - 1).map((r) => (r === '' ? '' : ' ' + r));
+    const rows = [
+      '',
+      '─'.repeat(w),
+      ...wrap('Accessing workspace:'),
+      '',
+      ...wrap(path),
+      '',
+      ...wrap(PARAGRAPHS[2]!),
+      '',
+      ...wrap(PARAGRAPHS[4]!),
+      '',
+      ...wrap('Security guide'),
+      '',
+      ' ❯ No, exit',
+      '   Yes, I trust this folder',
+      '',
+      ...wrap('Enter to confirm · Esc to cancel'),
+    ];
+    const d = trustDialog(rows);
+    assert.ok(d, `a dialog at ${w}`);
+    assert.deepEqual(trustParagraphs(d.lines), PARAGRAPHS, `the paragraphs at ${w}`);
+  }
+});
 // An option at 8 columns: `lead` on its first row, its words in what is
 // left, continuation rows under the words or, with `flush`, at the margin.
 const option8 = (text: string, lead: string, flush = false) =>
@@ -379,4 +417,155 @@ test('switchDialog reads a dialog a narrow pane wrapped: its title and both opti
   // title no dialog.
   assert.equal(switchDialog([...effort, '─'.repeat(8), '❯ ', '─'.repeat(8)]), null);
   assert.equal(switchDialog(model.filter((r) => r !== ' Switch' && r !== ' model?')), null);
+});
+
+test('switchDialogSpan: the row the title starts on and the last option row, with the dialog switchDialog reads (M9 fix 1246)', () => {
+  const effort = switchDialogSpan(EFFORT_ROWS);
+  assert.ok(effort);
+  assert.equal(effort.title, 2);
+  assert.equal(effort.end, 8);
+  assert.deepEqual(effort.dialog, switchDialog(EFFORT_ROWS));
+  const model = switchDialogSpan(MODEL_ROWS);
+  assert.ok(model);
+  assert.equal(model.title, 1);
+  assert.equal(model.end, 7);
+  assert.deepEqual(model.dialog, switchDialog(MODEL_ROWS));
+});
+
+// M9 fix 1237: the switch dialog Claude Code 2.1.340 draws mid-turn, above
+// an empty prompt box (rows 8 to 28 of line 12 of probe 1222's
+// run1-model-first screens.jsonl); switchDialog alone reads it null. Moved
+// here from the renderer's chat-model.test.ts with the read (M9 fix 1247).
+const RULE_1237 = '─'.repeat(73);
+const MID_TURN_1237 = [
+  '● Bash(powershell -NoProfile -Command Start-Sleep 25)',
+  '  ⎿  Waiting…',
+  '',
+  '✶ Embellishing… (running PreToolUse hooks… 1/2 · 5s · ↓ 91 tokens)',
+  '',
+  RULE_1237,
+  '  Switch model?',
+  '  Your next response will be slower and use more tokens',
+  '',
+  '  This conversation is cached for the current model. Switching to Haiku',
+  '  5.5 means the full history gets re-read.',
+  '',
+  '  ❯ 1. Yes, switch to Haiku 5.5',
+  '    2. No, go back',
+  '',
+  '  Enter to confirm · Esc to cancel',
+  '',
+  RULE_1237,
+  '❯',
+  RULE_1237,
+  '  ⏵⏵ auto mode on                                    ◐ medium · /effort',
+];
+
+test('liveSwitchDialog: the mid-turn dialog above a prompt box and the one at rest, never a quote of it (M9 fix 1237)', () => {
+  const RULE = RULE_1237;
+  assert.deepEqual(liveSwitchDialog(MID_TURN_1237), {
+    title: 'Switch model?',
+    options: [
+      { label: 'Yes, switch to Haiku 5.5', pick: 'yes', key: '1', pointer: true },
+      { label: 'No, go back', pick: 'no', key: '2', pointer: false },
+    ],
+  });
+  const rest = liveSwitchDialog([RULE, ' Switch model?', ' Your next response will be slower and use more tokens', '', '   Yes, switch to Opus 5.5', ' ❯ No, go back']);
+  assert.equal(rest?.title, 'Switch model?');
+  assert.equal(liveSwitchDialog(['● Here is the dialog:', '  Switch model?', '  Yes, switch to Opus 5.5', '  No, go back', '', '✻ Cooked for 3s', RULE, '❯ ', RULE]), null, 'a quote with a line under it');
+  assert.equal(
+    liveSwitchDialog(['● It reads', '', '  Switch model?', '  ❯ 1. Yes, switch to Opus 5.5', '    2. No, go back', '', '  Enter to confirm · Esc to cancel', '', RULE, '❯ ', RULE]),
+    null,
+    'a quote with no rule over its title',
+  );
+  assert.equal(liveSwitchDialog(['● done', RULE, '❯', RULE]), null);
+});
+
+// M9 fix 1246: Claude Code 2.1.346's real mid-turn screen (rows 13 to 32 of
+// emerald-wt/ct-1229-realswitch-before.json), its footer lower case; the
+// 2.1.351 one beside it (emerald-wt/ct-1245-realswitch), the same footer;
+// and the dialog as Ink wraps it at 20 columns.
+const REAL_2_1_346 = [
+  '',
+  '✶ Ionizing… (1s · ↓ 18 tokens · thinking)',
+  '  ⎿  Tip: Use /voice for push-to-talk dictation',
+  '',
+  RULE_1237,
+  '  Switch model?',
+  '  Your next response will be slower and use more tokens',
+  '',
+  '  This conversation is cached for the current model. Switching to Opus',
+  '  5.5 means the full history gets re-read.',
+  '',
+  '  ❯ 1. Yes, switch to Opus 5.5',
+  '    2. No, go back',
+  '',
+  '  enter to confirm · esc to cancel',
+  '',
+  RULE_1237,
+  '❯',
+  RULE_1237,
+  '  ⏸ manual mode on                                   ◐ medium · /effort',
+];
+const REAL_2_1_351 = [
+  '',
+  '✢ Razzmatazzing… (1s · ↓ 25 tokens · thinking)',
+  '  ⎿  Tip: Use /voice for push-to-talk dictation',
+  '',
+  RULE_1237,
+  '  Switch model?',
+  '  Your next response will be slower and use more tokens',
+  '',
+  '  This conversation is cached for the current model. Switching to',
+  '  Sonnet 5.5 means the full history gets re-read.',
+  '',
+  '  ❯ 1. Yes, switch to Sonnet 5.5',
+  '    2. No, go back',
+  '',
+  '  enter to confirm · esc to cancel',
+  '',
+  RULE_1237,
+  '❯',
+  RULE_1237,
+  '  ⏸ manual mode on',
+];
+const NARROW_20 = [
+  '✶ Ionizing… (1s ·', '↓ 18 tokens ·', 'thinking)', '',
+  '─'.repeat(20),
+  '  Switch model?', '  Your next response', '', '  will be slower and', '', '  use more tokens', '',
+  '  This conversation', '  is cached for the', '  current model.', '  Switching to Opus', '  5.5 means the full', '', '  history gets', '  re-read.', '',
+  '  ❯ 1. Yes, switch', '       to Opus 5.5', '    2. No, go back', '',
+  '  enter to confirm ·', '', '  esc to cancel', '',
+  '─'.repeat(20), '❯', '─'.repeat(20),
+  '  ⏸ manual mode on ◐', '', '  medium · /effort',
+];
+const OPUS_DIALOG = {
+  title: 'Switch model?',
+  options: [
+    { label: 'Yes, switch to Opus 5.5', pick: 'yes', key: '1', pointer: true },
+    { label: 'No, go back', pick: 'no', key: '2', pointer: false },
+  ],
+};
+
+test('liveSwitchDialog: the lower-case footer of 2.1.346 and 2.1.351, and the dialog a 20-column pane wrapped, never a quote with a reply under it (M9 fix 1246)', () => {
+  const RULE = RULE_1237;
+  assert.deepEqual(liveSwitchDialog(REAL_2_1_346), OPUS_DIALOG);
+  assert.deepEqual(liveSwitchDialog(REAL_2_1_351), {
+    title: 'Switch model?',
+    options: [
+      { label: 'Yes, switch to Sonnet 5.5', pick: 'yes', key: '1', pointer: true },
+      { label: 'No, go back', pick: 'no', key: '2', pointer: false },
+    ],
+  });
+  assert.deepEqual(liveSwitchDialog(NARROW_20), OPUS_DIALOG);
+  const footer = NARROW_20.indexOf('  enter to confirm ·');
+  const capital = [...NARROW_20];
+  capital[footer] = '  Enter to confirm ·';
+  capital[footer + 2] = '  Esc to cancel';
+  assert.deepEqual(liveSwitchDialog(capital), OPUS_DIALOG);
+  assert.equal(
+    liveSwitchDialog([RULE, '  Switch model?', '  ❯ 1. Yes, switch to Opus 5.5', '    2. No, go back', '', '  that was the dialog', '', RULE, '❯', RULE]),
+    null,
+    'a quote with a rule over it and a reply line under',
+  );
 });

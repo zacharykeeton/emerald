@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { continuedLinkHolds, isAbsolutePath, joinContinuedRows, joinWrappedRows, linkPressKept, pathLinkAction, pathLinkParts, pathLinkTitle, pathLinksIn, resolvePathLink, seamIn, urlLinkTitle, WRAP_ROW_CAP } from './path-links.ts';
+import { continuedLinkHolds, forwardedUrl, isAbsolutePath, joinContinuedRows, joinWrappedRows, linkPressKept, loopbackForward, pathLinkAction, pathLinkParts, pathLinkTitle, pathLinksIn, resolvePathLink, seamIn, urlLinkTitle, WRAP_ROW_CAP } from './path-links.ts';
 import type { WrapBuffer, WrapLine } from './path-links.ts';
 
 const texts = (line: string) => pathLinksIn(line).map((l) => l.text);
@@ -153,6 +153,32 @@ test('pathLinkTitle: a folder opens in Explorer, a file says beside when a file 
 test('urlLinkTitle: a URL says beside when a browser pane can take it, and the fix 204 text when not (M9 fix 863)', () => {
   assert.equal(urlLinkTitle('https://ex.io/204', true), 'Ctrl+click opens https://ex.io/204 in a pane beside');
   assert.equal(urlLinkTitle('https://ex.io/204', false), 'Ctrl+click opens https://ex.io/204');
+});
+
+test('urlLinkTitle: a loopback link on a remote pane names the port and the host it forwards from (M9 fix 1257)', () => {
+  const from = { host: 'wfs-db', port: 5173 };
+  assert.equal(urlLinkTitle('http://localhost:5173/', true, from), 'Ctrl+click forwards port 5173 from wfs-db and opens http://localhost:5173/ in a pane beside');
+  assert.equal(urlLinkTitle('http://localhost:5173/', false, from), 'Ctrl+click forwards port 5173 from wfs-db and opens http://localhost:5173/');
+});
+
+test('loopbackForward: loopback http and https links forward, every other link does not (M9 fix 1257)', () => {
+  assert.deepEqual(loopbackForward('http://localhost:5173/x'), { target: 'localhost', port: 5173 });
+  assert.deepEqual(loopbackForward('https://127.0.0.1/'), { target: '127.0.0.1', port: 443 });
+  assert.deepEqual(loopbackForward('http://localhost/'), { target: 'localhost', port: 80 });
+  assert.deepEqual(loopbackForward('http://[::1]:3000'), { target: '[::1]', port: 3000 });
+  assert.deepEqual(loopbackForward('http://0.0.0.0:8000/'), { target: '127.0.0.1', port: 8000 });
+  assert.deepEqual(loopbackForward('https://LOCALHOST/'), { target: 'localhost', port: 443 });
+  assert.equal(loopbackForward('http://example.com:5173/'), null);
+  assert.equal(loopbackForward('http://10.0.0.5:5173/'), null);
+  assert.equal(loopbackForward('ftp://localhost:21/'), null);
+  assert.equal(loopbackForward('not a url'), null);
+});
+
+test('forwardedUrl: the page opens on 127.0.0.1 at the local port, path, query and hash kept (M9 fix 1257)', () => {
+  assert.equal(forwardedUrl('http://[::1]:5173/x?a=1#h', 5174), 'http://127.0.0.1:5174/x?a=1#h');
+  assert.equal(forwardedUrl('http://localhost:5173', 5174), 'http://127.0.0.1:5174/');
+  assert.equal(forwardedUrl('https://LOCALHOST/', 10443), 'https://127.0.0.1:10443/');
+  assert.equal(forwardedUrl('http://0.0.0.0:8000/a', 8001), 'http://127.0.0.1:8001/a');
 });
 
 test('linkPressKept: a Ctrl press on a shown link is kept from a program that tracks the mouse, and nothing else is (M9 fix 1098)', () => {

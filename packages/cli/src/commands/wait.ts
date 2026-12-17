@@ -7,7 +7,7 @@ import type { Command } from '../command.ts';
 import { connect } from '../connect.ts';
 import { resolveSession, shortId } from '../resolve.ts';
 
-const STATES: SessionState[] = ['starting', 'idle', 'working', 'waiting', 'needs-input', 'done', 'errored', 'exited'];
+const STATES: SessionState[] = ['starting', 'idle', 'working', 'waiting', 'needs-input', 'done', 'errored', 'waking', 'asleep', 'exited'];
 
 // Conditions on the PTY rather than the hook-derived state, so they work
 // for a plain shell and for a Claude session before its hooks report in.
@@ -51,6 +51,10 @@ async function waitFor(ref: string, target: SessionState | Flag, timeoutMs: numb
     await client.request('subscribe', { topics: ['sessions'] });
     const { sessions } = await client.request('session.list', {});
     const found = resolveSession(sessions, ref);
+    // M9 fix 1254: a wait holds the session awake while it runs, the nearest
+    // thing to a coordinator's dispatch; a wait for the sleep itself does
+    // not, or it would never come. An older daemon refuses the request.
+    if (target !== 'asleep') await client.request('session.hold', { sessionId: found.id }).catch(() => {});
     if (atTarget(found, target)) return { kind: 'reached', session: found };
     if (found.state === 'exited') return { kind: 'gone', session: found };
 
@@ -91,6 +95,7 @@ async function waitQuiet(ref: string, quietMs: number, timeoutMs: number): Promi
     await client.request('subscribe', { topics: ['sessions', 'activity'] });
     const { sessions } = await client.request('session.list', {});
     const found = resolveSession(sessions, ref);
+    await client.request('session.hold', { sessionId: found.id }).catch(() => {});
     if (found.state === 'exited') return { kind: 'reached', session: found };
     const { lastOutputAt } = await client.request('session.read', { sessionId: found.id, maxBytes: 0 });
     let quietSince = lastOutputAt ?? 0;

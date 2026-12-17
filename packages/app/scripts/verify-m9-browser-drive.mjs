@@ -675,6 +675,10 @@ try {
   let strip = await stripRead();
   const firstCount = /^(\d+) s$/.exec(strip?.count ?? '');
   expect(strip !== null && strip.text === `${ownName} wants to drive this page` && firstCount !== null && (firstCount[1] === '9' || firstCount[1] === '10') && strip.yes === 'Let it drive' && strip.no === 'Keep it' && strip.same === true, `the strip's words, its count and the keyboard left where it was (${JSON.stringify(strip)})`);
+  // M9 fix 1249: the installed exe's order, the page already off the keyboard (the body active) when the press reaches the strip.
+  if (!(await s.evalJs('(document.activeElement.blur(), document.activeElement === document.body)'))) {
+    console.log(`[1249] note: blur() left ${await s.evalJs(`(() => { const a = document.activeElement; return a === null ? 'nothing' : a.tagName + '.' + a.className; })()`)} active; the installed order is read at the click-through`);
+  }
   let at = await centreOf(`${askSel} .browser-ask-yes`);
   await s.click(at.x, at.y);
   r = await asking;
@@ -749,6 +753,57 @@ try {
   }
   await waitLog(`browser: pane ${id8} ask restarted by the person's click`, 'the restart');
   step("M9 fix 1235: the person's click in the page restarts the ask's count");
+
+  // 4b. M9 fix 1250: the strip's 30 px is the page's no longer.
+  {
+    const frameSel = `.browser-frame[data-browser-pane=${JSON.stringify(driven.id)}]`;
+    const boxes = () => s.evalJs(`(() => { const f = document.querySelector(${JSON.stringify(frameSel)}); const b = (el) => { if (el === null) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, width: r.width, height: r.height }; }; return { frame: b(f), strip: b(f.querySelector('.browser-ask')), scroll: b(f.querySelector('.browser-scroll')), web: b(f.querySelector('webview')) }; })()`);
+    // The driven pane's view with the held size, or none, on every tab and split; focusedPaneId stays as it was.
+    const withHeld = (node, viewport) => {
+      if (node.kind !== 'pane') return { ...node, first: withHeld(node.first, viewport), second: withHeld(node.second, viewport) };
+      if (node.id !== driven.id) return node;
+      const { viewport: _held, ...rest } = node.view;
+      return { ...node, view: viewport === undefined ? rest : { ...rest, viewport } };
+    };
+    const hold = async (viewport) => {
+      const t = await getTabs(s);
+      await s.evalJs(`window.emerald.request('layout.set', ${JSON.stringify({ layout: { ...t, tabs: t.tabs.map((tab) => ({ ...tab, root: withHeld(tab.root, viewport) })) } })})`);
+    };
+    const near = (a, b) => Math.abs(a - b) <= 1;
+    await pauseByClick();
+    asking = askOn('--wait', '10');
+    await stripUp();
+    let bx = await boxes();
+    expect(bx.strip !== null && near(bx.scroll.top, bx.strip.bottom) && bx.web.top >= bx.strip.bottom - 1, `the page sits under the strip (${JSON.stringify(bx)})`);
+    {
+      const before = linesWith(`browser: pane ${id8} ask restarted by the person's click`);
+      await s.click(bx.web.left + bx.web.width / 2, bx.web.top + 8);
+      await waitLogCount(`browser: pane ${id8} ask restarted by the person's click`, before + 1, "a press in the page's top row");
+    }
+    at = await centreOf(`${askSel} .browser-ask-yes`);
+    await s.click(at.x, at.y);
+    r = await asking;
+    expect(r.code === 0, `ask answered by Let it drive after the top-row press (${said(r)})`);
+    await stripGone();
+    bx = await boxes();
+    expect(near(bx.web.top, bx.frame.top), `the page is back up at the frame's top (${bx.web.top} against ${bx.frame.top})`);
+    // The held half.
+    await hold({ width: 390, height: 844 });
+    await s.waitFor(`Math.abs(document.querySelector(${JSON.stringify(`${frameSel} webview`)}).getBoundingClientRect().width - 390) <= 1`, 'the page held 390 wide', 5000);
+    await pauseByClick();
+    asking = askOn('--wait', '10');
+    await stripUp();
+    bx = await boxes();
+    expect(near(bx.web.height, 844) && near(bx.scroll.top, bx.strip.bottom), `the held page keeps its 844 px under the strip (${JSON.stringify(bx)})`);
+    at = await centreOf(`${askSel} .browser-ask-yes`);
+    await s.click(at.x, at.y);
+    r = await asking;
+    expect(r.code === 0, `ask answered by Let it drive on the held page (${said(r)})`);
+    await stripGone();
+    await hold(undefined);
+    await s.waitFor(`(() => { const f = document.querySelector(${JSON.stringify(frameSel)}); const w = f.querySelector('webview').getBoundingClientRect(); const h = f.querySelector('.browser-scroll').getBoundingClientRect(); return Math.abs(w.width - h.width) <= 2 && Math.abs(w.height - h.height) <= 2; })()`, 'the page filling its box again', 5000);
+  }
+  step("M9 fix 1250: the ask's strip pushes the page down by its 30 px, a press in the page's top row reaches the page, and a held page keeps its 844 px and scrolls");
 
   // 5. The person has left: (a) at the start, (b) while it counts, (c) the window's focus.
   await pauseByClick();

@@ -34,7 +34,8 @@ import {
   tabHolding,
   windowView,
 } from '@emerald/shared';
-import type { Layout, LayoutTab, PaneContent, PaneView, ShellId, SplitDirection, SplitPlace } from '@emerald/shared';
+import { Limits } from '@emerald/shared';
+import type { Layout, LayoutTab, PaneContent, PaneView, SessionInfo, ShellId, SplitDirection, SplitPlace } from '@emerald/shared';
 import type { SplitKind } from './pane-menu-model.ts';
 import { folderTabName, newTabNameFor, viewName } from './show-model.ts';
 import { besideTarget } from './open-beside-model.ts';
@@ -66,7 +67,8 @@ import { copiedNote } from './copy-note.ts';
 import { refusalReason, refusedText, type RefusedVerb } from './toast-model.ts';
 import { showToast } from './toast-store.ts';
 import { FREE_MOVE_WAIT_MS, askQuestion, freeAnswerKeys, freeOption, submitMoves } from './screen-prompt-model.ts';
-import { PICK_SETTLE_MS, PICK_SETTLE_POLL_MS, liveSwitchDialog, pickSettle, switchRefusal } from './chat-model.ts';
+import { liveSwitchDialog } from '@emerald/shared';
+import { PICK_SETTLE_MS, PICK_SETTLE_POLL_MS, pickSettle, switchRefusal } from './chat-model.ts';
 import type { PickSettle } from './chat-model.ts';
 
 // Layout and session actions shared by the sidebar, the picker and the
@@ -88,12 +90,28 @@ import type { PickSettle } from './chat-model.ts';
 // the layout edit.
 export function showSession(sessionId: string, paneId: string | null = null): Promise<Layout> {
   showTab(PANES);
-  return editLayout((l) => {
+  const edited = editLayout((l) => {
     const already = paneShowingIn(l, sessionId, l.currentTabId);
     if (already !== null) return switchTab(replaceTab(l, focusPane(already.tab, already.pane.id)), already.tab.id);
     const tab = (paneId === null ? null : tabHolding(l, paneId)) ?? currentTab(l);
     return replaceTab(l, setPaneSession(tab, paneId ?? tab.focusedPaneId, sessionId));
   });
+  // M9 fix 1255: putting a sleeper in front is a touch, so it wakes, a
+  // row click on one already in front included.
+  void edited.then(() => wakeIfAsleep(sessionId), () => {});
+  return edited;
+}
+
+// M9 fix 1255: wakes the session when the store has it asleep; nothing
+// asks the person, and a session in any other state is left alone (the
+// daemon answers a wake of one as it is anyway).
+export async function wakeIfAsleep(sessionId: string): Promise<void> {
+  if (getState().sessions.get(sessionId)?.state !== 'asleep') return;
+  try {
+    await window.emerald.request('session.wake', { sessionId });
+  } catch (err) {
+    console.warn('[emerald] wake failed', err);
+  }
 }
 
 // M9 fix 91: the other answer to a row click, a new pane to the right of
@@ -110,6 +128,7 @@ export async function showSessionBeside(sessionId: string): Promise<void> {
   showTab(PANES);
   const paneId = await roomBesideFocused();
   await editTab((t) => setPaneSession(t, paneId, sessionId));
+  void wakeIfAsleep(sessionId);
 }
 
 // The chooser's third answer and the row menu's (M9 fix 578): a layout tab
@@ -125,6 +144,7 @@ export async function showSessionInNewTab(sessionId: string): Promise<void> {
   if (session === undefined) return;
   showTab(PANES);
   await newGroupTab(newTabNameFor(session, folders), [sessionId]);
+  void wakeIfAsleep(sessionId);
 }
 
 // What a click means when there is no row to ask from: a notification
@@ -686,10 +706,45 @@ export function sendAskSubmit(sessionId: string): Promise<'sent' | 'not-moved'> 
   });
 }
 
+// M9 fix 1255: a prompt to a sleeper wakes it and waits for the wake,
+// answering the woken session, or null when the wake failed (the row
+// exited) or ran past its timeout.
+async function wokenSession(sessionId: string): Promise<SessionInfo | null> {
+  const down = (s: SessionInfo | undefined) => s !== undefined && (s.state === 'asleep' || s.state === 'waking');
+  if (getState().sessions.get(sessionId)?.state === 'asleep') {
+    try {
+      await window.emerald.request('session.wake', { sessionId });
+    } catch (err) {
+      console.warn('[emerald] wake failed', err);
+      return null;
+    }
+  }
+  const settled = await new Promise<boolean>((resolve) => {
+    if (!down(getState().sessions.get(sessionId))) return resolve(true);
+    const off = subscribe(() => {
+      if (down(getState().sessions.get(sessionId))) return;
+      off();
+      clearTimeout(timer);
+      resolve(true);
+    });
+    const timer = setTimeout(() => {
+      off();
+      resolve(false);
+    }, Limits.wakeTimeoutMs + 5000);
+  });
+  const now = getState().sessions.get(sessionId);
+  return settled && now !== undefined && now.state !== 'exited' ? now : null;
+}
+
 async function sendNow(sessionId: string, text: string, typed: boolean): Promise<PromptOutcome> {
   // Read again here: the chain may have waited, and the state with it.
-  const session = getState().sessions.get(sessionId);
+  let session = getState().sessions.get(sessionId);
   if (session === undefined) return { kind: 'refused', reason: 'No such session' };
+  if (session.state === 'asleep' || session.state === 'waking') {
+    const woken = await wokenSession(sessionId);
+    if (woken === null) return { kind: 'refused', reason: 'The wake failed; resume it first' };
+    session = woken;
+  }
   const reason = promptRefusal(session);
   if (reason !== null) return { kind: 'refused', reason };
   const busy = isBusy(session.state);
@@ -1048,7 +1103,12 @@ export async function closeSessionGently(sessionId: string): Promise<void> {
   const session = getState().sessions.get(sessionId);
   if (session === undefined) return;
   const typing = closeTyping(session);
-  if (typing === null) return;
+  if (typing === null) {
+    // M9 fix 1255: a sleeper or a waking session has nothing to type into,
+    // so its close is the kill, which ends it as killed.
+    if (session.state === 'asleep' || session.state === 'waking') await killSessionUnrecorded(sessionId);
+    return;
+  }
   typeInto(sessionId, typing.text);
   if (typing.enterDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, typing.enterDelayMs));
   typeInto(sessionId, '\r');

@@ -6,7 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { mkTemp, removeTemps } from '@emerald/shared/test-temp';
 import { PROMPT_WRAPPER } from './launchers/shell.ts';
-import { PtySession, clampPtySize, stampEnv, type PtyHandle } from './pty-session.ts';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { PtySession, clampPtySize, conptyChoice, stampEnv, type PtyHandle } from './pty-session.ts';
 
 // A scriptable stand-in for node-pty so the batching rules can be tested
 // without a real process.
@@ -276,7 +278,190 @@ test('a spawn size past the ceiling is clamped by the constructor, and the floor
 
 // A test that spawns PowerShell or reads ConPTY runs on Windows alone (M9
 // fix 1018); its assertions are as they were.
+// M9 fix 1245: a Windows build under 22000 takes node-pty's bundled ConPTY,
+// and EMERALD_CONPTY_DLL forces either way on Windows alone.
+test('conptyChoice takes the bundled ConPTY below build 22000 and honours the override on Windows alone (fix 1245)', () => {
+  assert.deepEqual(conptyChoice('win32', '10.0.19045', undefined), { dll: true, build: 19045, forced: false });
+  assert.deepEqual(conptyChoice('win32', '10.0.21999', undefined), { dll: true, build: 21999, forced: false });
+  assert.deepEqual(conptyChoice('win32', '10.0.22000', undefined), { dll: false, build: 22000, forced: false });
+  assert.deepEqual(conptyChoice('win32', '10.0.26300', undefined), { dll: false, build: 26300, forced: false });
+  assert.deepEqual(conptyChoice('win32', '10.0.26300', '1'), { dll: true, build: 26300, forced: true });
+  assert.deepEqual(conptyChoice('win32', '10.0.19045', '0'), { dll: false, build: 19045, forced: true });
+  assert.deepEqual(conptyChoice('win32', '10.0.26300', 'yes'), { dll: false, build: 26300, forced: false });
+  assert.deepEqual(conptyChoice('darwin', '24.1.0', '1'), { dll: false, build: 0, forced: false });
+  assert.equal(conptyChoice('win32', 'nonsense', undefined).build, 0);
+});
+
+// M9 fix 1245: the headless terminal's replies to a query go to the
+// program when no window was attached as the query's chunk arrived, and
+// never otherwise.
+test('the daemon answers a query whose chunk came with no window attached, and only then (fix 1245)', async () => {
+  const fake = new FakePty();
+  const s = new PtySession(fake, { cols: 20, rows: 4 });
+  fake.emitData('\x1b[c');
+  await s.screen();
+  assert.deepEqual(fake.writes, ['\x1b[?1;2c']);
+
+  fake.writes = [];
+  const { sink } = collector();
+  s.attach(sink);
+  fake.emitData('\x1b[c\x1b[6n');
+  await s.screen();
+  assert.deepEqual(fake.writes, [], 'a window attached answers for itself');
+
+  s.detach(sink);
+  fake.emitData('\x1b[2;3H\x1b[6n');
+  await s.screen();
+  assert.deepEqual(fake.writes, ['\x1b[2;3R']);
+});
+
+test('a window attaching before the parse gets the query as a replay and the daemon answers it once (fix 1245)', async () => {
+  const fake = new FakePty();
+  const s = new PtySession(fake, { cols: 20, rows: 4 });
+  const { chunks, sink } = collector();
+  fake.emitData('\x1b[c');
+  s.attach(sink);
+  await s.screen();
+  assert.deepEqual(fake.writes, ['\x1b[?1;2c']);
+  assert.deepEqual(chunks, [{ text: '\x1b[c', replay: true }]);
+});
+
+test('a window attached when the query came and gone before the parse leaves it unanswered, the accepted case (fix 1245)', async () => {
+  const fake = new FakePty();
+  const s = new PtySession(fake, { cols: 20, rows: 4 });
+  const { sink } = collector();
+  s.attach(sink);
+  fake.emitData('\x1b[c');
+  s.detach(sink);
+  await s.screen();
+  assert.deepEqual(fake.writes, []);
+});
+
+test('nothing is answered after the exit (fix 1245)', async () => {
+  const fake = new FakePty();
+  const s = new PtySession(fake, { cols: 20, rows: 4 });
+  fake.emitExit(0);
+  fake.emitData('\x1b[c');
+  await s.screen();
+  await sleep(50);
+  assert.deepEqual(fake.writes, []);
+});
+
 const windowsOnly = { skip: process.platform !== 'win32' };
+
+// A node script in a temp folder, for the bundled ConPTY tests below.
+function scriptFile(prefix: string, body: string): string {
+  const dir = fs.realpathSync.native(mkTemp('emerald-1245-'));
+  const file = path.join(dir, `${prefix}-${randomBytes(4).toString('hex')}.js`);
+  fs.writeFileSync(file, body);
+  return file;
+}
+
+async function ringHolds(s: PtySession, re: RegExp, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    await s.screen();
+    if (re.test(s.ring.readAll().toString('utf8'))) return true;
+    if (Date.now() > deadline) return false;
+    await sleep(25);
+  }
+}
+
+test('the bundled ConPTY starts a program with no window attached at once, the daemon answering its DA1 (fix 1245)', windowsOnly, async () => {
+  const file = scriptFile('ready', "process.stdout.write('ready-1245\\r\\n'); setTimeout(() => process.exit(0), 1500);\n");
+  const t0 = Date.now();
+  const s = PtySession.spawn({ file: process.execPath, args: [file], cwd: path.dirname(file), env: stampEnv(process.env, { sessionId: 'test-1245-c' }), cols: 80, rows: 24, useConptyDll: true });
+  const exit = once(s, 'exit');
+  try {
+    assert.ok(await ringHolds(s, /ready-1245/, 2000), `no ready-1245 within 2000 ms of the spawn; got ${JSON.stringify(s.ring.readAll().toString('utf8'))}`);
+    assert.ok(Date.now() - t0 < 2500);
+    const [code] = await exit;
+    assert.equal(code, 0);
+  } finally {
+    s.kill();
+  }
+});
+
+const CURSOR_CHILD =
+  "const E = String.fromCharCode(27);\n" +
+  "process.stdin.setRawMode(true);\n" +
+  "process.stdin.on('data', (d) => process.stdout.write('GOT:' + Buffer.from(d).toString('hex') + '\\r\\n'));\n" +
+  "process.stdout.write(E + '[6n');\n" +
+  "setTimeout(() => process.exit(0), 1500);\n";
+
+test("the daemon answers a program's cursor query on the bundled ConPTY with no window, and not with one (fix 1245)", windowsOnly, async () => {
+  const file = scriptFile('cursor', CURSOR_CHILD);
+  const spawnIt = () => PtySession.spawn({ file: process.execPath, args: [file], cwd: path.dirname(file), env: stampEnv(process.env, { sessionId: 'test-1245-d' }), cols: 80, rows: 24, useConptyDll: true });
+  const alone = spawnIt();
+  try {
+    assert.ok(await ringHolds(alone, /GOT:1b5b[0-9a-f]*52/, 3000), `no cursor reply read; got ${JSON.stringify(alone.ring.readAll().toString('utf8'))}`);
+  } finally {
+    alone.kill();
+  }
+  const watched = spawnIt();
+  const { sink } = collector();
+  watched.attach(sink);
+  const exit = once(watched, 'exit');
+  try {
+    const timeout = sleep(15_000).then(() => 'timeout');
+    assert.notEqual(await Promise.race([exit, timeout]), 'timeout', 'the child exits by itself');
+    assert.doesNotMatch(watched.ring.readAll().toString('utf8'), /GOT:/);
+  } finally {
+    watched.kill();
+  }
+});
+
+// Lines of `name|parent|path|command line` for every process whose name or
+// command line the filter takes, read through a script file (as
+// kill-guard.ts does), never by a pid remembered alone.
+function runPs(script: string): string[] {
+  const dir = mkTemp('emerald-1245-ps-');
+  const file = path.join(dir, 'run.ps1');
+  fs.writeFileSync(file, script + '\r\n');
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  return (r.stdout ?? '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
+}
+
+function processLines(filter: string): string[] {
+  return runPs(`Get-CimInstance Win32_Process | Where-Object { ${filter} } | ForEach-Object { "$($_.Name)|$($_.ParentProcessId)|$($_.ExecutablePath)|$($_.CommandLine)" }`);
+}
+
+async function until(read: () => boolean, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (read()) return true;
+    if (Date.now() > deadline) return false;
+    await sleep(250);
+  }
+}
+
+for (const dll of [true, false]) {
+  test(`a kill ends a shell's child on the ${dll ? 'bundled' : 'system'} ConPTY and leaves no OpenConsole.exe of ours (fix 1245)`, windowsOnly, async () => {
+    const marker = `sleeper-1245-${randomBytes(4).toString('hex')}`;
+    const dir = fs.realpathSync.native(mkTemp('emerald-1245-kill-'));
+    const sleeper = path.join(dir, `${marker}.js`);
+    fs.writeFileSync(sleeper, 'setTimeout(() => {}, 600000);\n');
+    const s = PtySession.spawn({ file: 'powershell.exe', args: ['-NoProfile', '-NoExit'], cwd: dir, env: stampEnv(process.env, { sessionId: 'test-1245-f' }), cols: 120, rows: 30, useConptyDll: dll });
+    const exit = once(s, 'exit');
+    const sleepers = () => processLines(`$_.CommandLine -like '*${marker}*' -and $_.Name -eq 'node.exe'`);
+    const consoles = () => processLines(`$_.Name -eq 'OpenConsole.exe' -and $_.ParentProcessId -eq ${process.pid} -and $_.ExecutablePath -like '*node-pty\\prebuilds*'`);
+    try {
+      s.write(`& '${process.execPath}' '${sleeper}'\r`);
+      assert.ok(await until(() => sleepers().length > 0, 30_000), 'the sleeper started');
+      if (dll) assert.ok(consoles().length > 0, 'the bundled ConPTY runs an OpenConsole.exe of ours');
+      s.kill();
+      const timeout = sleep(10_000).then(() => 'timeout');
+      assert.notEqual(await Promise.race([exit, timeout]), 'timeout', 'exit within 10 s of the kill');
+      assert.ok(await until(() => sleepers().length === 0, 10_000), `the sleeper outlived the kill: ${sleepers().join(' / ')}`);
+      assert.ok(await until(() => consoles().length === 0, 10_000), `an OpenConsole.exe outlived the kill: ${consoles().join(' / ')}`);
+    } finally {
+      s.kill();
+      // A sleeper the kill missed is ended here, found again by its
+      // marker at this moment, so a failing run leaves nothing behind.
+      runPs(`Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -like '*${marker}*' } | ForEach-Object { taskkill /pid $_.ProcessId /t /f | Out-Null }`);
+    }
+  });
+}
 
 test('spawns powershell, captures its output and exit code', windowsOnly, async () => {
   const s = PtySession.spawn({
@@ -475,7 +660,9 @@ test('a row with no prompt or no dim run has no ghost, and nor does the exit fra
 
 // The probe of whether ConPTY passes SGR 2 and 7 through to the headless
 // terminal; a real Claude Code on Windows draws through ConPTY too.
-test('a real ConPTY passes the dim run through (fix 779)', windowsOnly, async () => {
+// Both ConPTYs on this PC (fix 1245): build 26300's own keeps the dim too,
+// so the bundled form is what proves the screen read on the DLL path.
+for (const dll of [false, true]) test(`a real ConPTY passes the dim run through (fix 779) ${dll ? '(bundled, fix 1245)' : '(system)'}`, windowsOnly, async () => {
   const s = PtySession.spawn({
     file: 'powershell.exe',
     args: ['-NoProfile', '-NoLogo', '-NoExit', '-Command', '$null'],
@@ -483,6 +670,7 @@ test('a real ConPTY passes the dim run through (fix 779)', windowsOnly, async ()
     env: stampEnv(process.env, { sessionId: 'test-779' }),
     cols: 120,
     rows: 30,
+    useConptyDll: dll,
   });
   try {
     s.write("Write-Host ([char]0x276F + ' ' + [char]27 + '[7mR' + [char]27 + '[27m' + [char]27 + '[2mun the tests' + [char]27 + '[22m')\r");

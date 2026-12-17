@@ -6,13 +6,15 @@
 // (@emerald/shared/history-search) rather than part of the barrel, since
 // the renderer imports the barrel and this needs node:fs. No index: a
 // plain read each time, newest first, so a pass that stops at the cap or
-// is cancelled has read the conversations a person most likely means.
+// is cancelled has read the conversations a person most likely means;
+// since fix 1252 a caller may pass a store that keeps each file's prompts
+// and replies, and the pass then reads only what grew.
 // Nothing here writes under the home.
 import fs from 'node:fs';
 import path from 'node:path';
 import { underFolder } from './folders.ts';
-import { SEARCH_SESSION_CAP, searchFoldText, searchState, searchTitle } from './transcript.ts';
-import type { SearchProgress, SearchResult, SearchSession } from './transcript.ts';
+import { SEARCH_SESSION_CAP, searchFoldText, searchState, searchTextState, searchTitle } from './transcript.ts';
+import type { SearchProgress, SearchResult, SearchSession, SearchState, SearchText } from './transcript.ts';
 
 // The most often a pass calls onProgress.
 export const SEARCH_PROGRESS_MS = 200;
@@ -50,12 +52,23 @@ export async function listTranscripts(projects: string, log: (msg: string) => vo
   return found;
 }
 
+// M9 fix 1252: where a pass gets each file's prompts and replies when the
+// caller keeps them (the app's main process, search-text-store.ts), so a
+// repeat search reads only what grew. textOf answers null for a file it
+// could not read or a read the signal cut; `read` is the bytes it read
+// from disk. keepOnly drops every entry whose path is not listed.
+export interface SearchTextStore {
+  textOf(file: { id: string; path: string; mtime: number }, signal: AbortSignal | undefined, log: (msg: string) => void): Promise<{ text: SearchText; read: number } | null>;
+  keepOnly(paths: ReadonlySet<string>): void;
+}
+
 export interface SearchOptions {
   since?: number;
   folder?: string;
   signal?: AbortSignal;
   onProgress?: (p: SearchProgress) => void;
   log: (msg: string) => void;
+  store?: SearchTextStore;
 }
 
 export async function searchTranscripts(home: string, words: readonly string[], opts: SearchOptions): Promise<SearchResult> {
@@ -65,6 +78,8 @@ export async function searchTranscripts(home: string, words: readonly string[], 
   let bytes = 0;
   let done = 0;
   const listed = await listTranscripts(path.join(home, 'projects'), opts.log);
+  // Every listed path, an old one before `since` included, keeps its entry.
+  opts.store?.keepOnly(new Set(listed.values()));
   const files: Array<{ id: string; path: string; mtime: number }> = [];
   for (const [id, file] of listed) {
     try {
@@ -82,42 +97,28 @@ export async function searchTranscripts(home: string, words: readonly string[], 
   const result = (capped: boolean, cancelled: boolean): SearchResult => ({ done, total, sessions, bytes, ms: Date.now() - started, capped, cancelled });
   for (const f of files) {
     if (opts.signal?.aborted) return result(false, true);
-    const state = searchState(words, since);
-    let dropped = false;
-    let handle: fs.promises.FileHandle | null = null;
-    try {
-      handle = await fs.promises.open(f.path, 'r');
-      const buf = Buffer.alloc(CHUNK);
-      let carry: Buffer = Buffer.alloc(0);
-      for (;;) {
-        if (opts.signal?.aborted) return result(false, true);
-        const { bytesRead } = await handle.read(buf, 0, CHUNK, null);
-        if (bytesRead === 0) break;
-        bytes += bytesRead;
-        const chunk = carry.length === 0 ? buf.subarray(0, bytesRead) : Buffer.concat([carry, buf.subarray(0, bytesRead)]);
-        const cut = chunk.lastIndexOf(0x0a);
-        if (cut === -1) {
-          carry = Buffer.from(chunk);
-          continue;
-        }
-        // Copied, since buf is read into again on the next pass.
-        carry = Buffer.from(chunk.subarray(cut + 1));
-        searchFoldText(state, chunk.subarray(0, cut + 1).toString('utf8'));
-        // A conversation started outside the folder is dropped as soon as
-        // its cwd is known.
-        if (opts.folder !== undefined && state.cwd !== null && !underFolder(state.cwd, opts.folder)) {
-          dropped = true;
-          break;
-        }
+    let state: SearchState;
+    let dropped: boolean;
+    if (opts.store !== undefined) {
+      // M9 fix 1252: the kept text in place of a read; the folder is
+      // applied by the text's cwd once the whole is known.
+      const got = await opts.store.textOf(f, opts.signal, opts.log);
+      if (opts.signal?.aborted) return result(false, true);
+      if (got === null) {
+        state = searchState(words, since);
+        dropped = true;
+      } else {
+        bytes += got.read;
+        state = searchTextState(got.text, words, since);
+        dropped = opts.folder !== undefined && (state.cwd === null || !underFolder(state.cwd, opts.folder));
       }
-    } catch (err) {
-      opts.log(`could not read ${f.path}: ${String(err)}`);
-      dropped = true;
-    } finally {
-      await handle?.close();
+    } else {
+      state = searchState(words, since);
+      const read = await readFolded(f.path, state, opts);
+      bytes += read.bytes;
+      if (read.cancelled) return result(false, true);
+      dropped = read.dropped;
     }
-    // A file whose fold never found a cwd cannot be said to be in the folder.
-    if (opts.folder !== undefined && state.cwd === null) dropped = true;
     done += 1;
     if (!dropped && state.count > 0) {
       sessions.push({ id: f.id, path: f.path, title: searchTitle(state), cwd: state.cwd, lastAt: f.mtime, hits: state.hits, count: state.count });
@@ -129,4 +130,47 @@ export async function searchTranscripts(home: string, words: readonly string[], 
     }
   }
   return result(false, false);
+}
+
+// The read with no store (the CLI's, and the app's before fix 1252): the
+// file whole in whole-line chunks through searchFoldText, dropped as soon
+// as a cwd outside the folder is known.
+async function readFolded(file: string, state: SearchState, opts: SearchOptions): Promise<{ bytes: number; dropped: boolean; cancelled: boolean }> {
+  let bytes = 0;
+  let dropped = false;
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    handle = await fs.promises.open(file, 'r');
+    const buf = Buffer.alloc(CHUNK);
+    let carry: Buffer = Buffer.alloc(0);
+    for (;;) {
+      if (opts.signal?.aborted) return { bytes, dropped, cancelled: true };
+      const { bytesRead } = await handle.read(buf, 0, CHUNK, null);
+      if (bytesRead === 0) break;
+      bytes += bytesRead;
+      const chunk = carry.length === 0 ? buf.subarray(0, bytesRead) : Buffer.concat([carry, buf.subarray(0, bytesRead)]);
+      const cut = chunk.lastIndexOf(0x0a);
+      if (cut === -1) {
+        carry = Buffer.from(chunk);
+        continue;
+      }
+      // Copied, since buf is read into again on the next pass.
+      carry = Buffer.from(chunk.subarray(cut + 1));
+      searchFoldText(state, chunk.subarray(0, cut + 1).toString('utf8'));
+      // A conversation started outside the folder is dropped as soon as
+      // its cwd is known.
+      if (opts.folder !== undefined && state.cwd !== null && !underFolder(state.cwd, opts.folder)) {
+        dropped = true;
+        break;
+      }
+    }
+  } catch (err) {
+    opts.log(`could not read ${file}: ${String(err)}`);
+    dropped = true;
+  } finally {
+    await handle?.close();
+  }
+  // A file whose fold never found a cwd cannot be said to be in the folder.
+  if (opts.folder !== undefined && state.cwd === null) dropped = true;
+  return { bytes, dropped, cancelled: false };
 }

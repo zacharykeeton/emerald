@@ -1,5 +1,5 @@
 import type { Layout, LayoutTab, LayoutWindow } from './layout.ts';
-import { findTab, nextTabName } from './layout-tabs.ts';
+import { findTab, nextTabName, sessionsOnTab } from './layout-tabs.ts';
 import { LayoutError, newTab, randomId } from './tree.ts';
 import type { IdGenerator } from './tree.ts';
 
@@ -25,6 +25,19 @@ export function windowHolding(layout: Layout, tabId: string): LayoutWindow | nul
 // The window in front: the one holding layout.currentTabId.
 export function frontWindow(layout: Layout): LayoutWindow {
   return windowHolding(layout, layout.currentTabId) ?? windowsOf(layout)[0]!;
+}
+
+// The sessions on any pane of any window's front tab (M9 fix 1254), which
+// the daemon's sleep gate never sleeps by itself: a pane a person can see
+// stays awake. A window naming a missing tab adds nothing.
+export function sessionsOnFronts(layout: Layout): Set<string> {
+  const out = new Set<string>();
+  for (const w of windowsOf(layout)) {
+    const tab = findTab(layout, w.currentTabId);
+    if (tab === null) continue;
+    for (const id of sessionsOnTab(tab)) out.add(id);
+  }
+  return out;
 }
 
 // What one window shows, as a Layout of its own tabs: the layout itself

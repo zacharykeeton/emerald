@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { HEAD_TOOLS, Limits, MOD_APPEND, MOD_TOOL_RUNNING, appendTouched, autoNameFor, classifyHook, commandDir, folderName, initialState, isForeignHook, isKnownAgent, isSessionId, namesUnknownTask, pickSessionColor, pushSample, reduce, runningKind, staleThresholdMs, toolPhrase, touchedPath } from '@emerald/shared';
+import { HEAD_TOOLS, KILLED_EXIT_CODE, Limits, MOD_APPEND, MOD_TOOL_RUNNING, appendTouched, autoNameFor, classifyHook, commandDir, folderName, initialState, isForeignHook, isKnownAgent, isSessionId, namesUnknownTask, pickSessionColor, pushSample, reduce, runningKind, staleThresholdMs, toolPhrase, touchedPath } from '@emerald/shared';
 import type { ClaudeAuth, HookOutcome, HookPayload, KeptScreen, ModRow, LoadSample, UsageLimit, SessionInfo, SessionKind, SessionPhase, SessionTask, ShellId, ShellOption, TeamMember } from '@emerald/shared';
 import type { HookResult } from './hook-sink.ts';
 import { RequestError } from './errors.ts';
@@ -25,13 +25,16 @@ import { BASH_RC, ShellLauncher, ZSH_FILES, bashRc, zshDirFor } from './launcher
 import { findShells } from './shells.ts';
 import type { SessionLauncher } from './launchers/types.ts';
 import type { Logger } from './log.ts';
-import { toPersisted } from './session-store.ts';
+import { persistedAsleep, toPersisted } from './session-store.ts';
 import { writeFileAtomic } from './store-file.ts';
 import type { PersistedSession, SessionStore } from './session-store.ts';
 import { LoadSampler } from './load-sampler.ts';
 import type { SweepMethod, TreeReading } from './load-sampler.ts';
 import { SwitchRead } from './switch-read.ts';
 import { TrustRead } from './trust-read.ts';
+import { resumePlan } from './resume-plan.ts';
+import { inputEmpty, pickSleeper, sleepRefusal } from './sleep-gate.ts';
+import type { SleepFacts } from './sleep-gate.ts';
 
 // One load tick (M9 fix 703), emitted as 'load' once per tick in place of
 // a 'changed' per session: the samples in the sessions.load push's shape,
@@ -107,6 +110,33 @@ export interface SessionRecord {
   // turn's own pace says how long a silence is too long. Cleared by the
   // next prompt; not persisted, since a restored session is exited.
   toolAt?: number[];
+  // The last touch (M9 fix 1254): spawn, resume, restore, a key, an
+  // attach, an ack, a submit, a hold, a wake, or a gate tick while it is on
+  // a front pane. Not persisted.
+  touchedAt?: number;
+  // A slept process still closing (M9 fix 1254): ending settles, through
+  // ended, when its exit lands, so a wake never starts a second Claude on
+  // the transcript while the first is still up.
+  ending?: Promise<void> | null;
+  ended?: (() => void) | null;
+  // The last refusal said at the sleep itself (M9 fix 1254), so the log
+  // line is written once per reason.
+  sleepRefused?: string;
+  // M9 fix 1255: the wake in flight, so a row click and the pane coming in
+  // front start one process between them; the timer that fails a wake
+  // with no SessionStart, and when the relaunch went out, for the woke
+  // line's ms; and the pty's last size, for a wake that names none.
+  wakeStarting?: Promise<SessionInfo> | null;
+  wakeTimer?: NodeJS.Timeout | null;
+  wakeAt?: number;
+  size?: { cols: number; rows: number };
+}
+
+// What the sleep gate is fed from outside the manager (M9 fix 1254): the
+// sessions on a front pane and those an emmer wait or prompt holds.
+export interface SleepView {
+  shown: () => ReadonlySet<string>;
+  held: () => ReadonlySet<string>;
 }
 
 export interface SessionManagerOptions {
@@ -178,6 +208,11 @@ export interface SessionManagerOptions {
   // claude auth status --json); a test hands in a stub, and absent runs
   // the claude findClaude finds on that environment.
   readClaudeAuth?: (env: Record<string, string>) => Promise<ClaudeAuth | null>;
+  // The sleep gate's knobs (M9 fix 1254), the Limits values and
+  // os.freemem by default; checkMs 0 disables the timer (the unit tests
+  // call checkSleep themselves). Nothing sleeps by itself until
+  // setSleepView is called.
+  sleep?: { afterMs?: number; keepAwake?: number; floorBytes?: number; checkMs?: number; wakeTimeoutMs?: number; freeMem?: () => number };
 }
 
 // Kept as its own class so a stack trace says where the error came from.
@@ -242,6 +277,13 @@ export class SessionManager extends EventEmitter {
   // The claude.auth read in flight (M9 fix 1094), handed to every ask until
   // it settles, so a burst of picks starts one claude.
   private authRead: Promise<ClaudeAuth | null> | null = null;
+  // The sleep gate (M9 fix 1254): its timer, the view main.ts hands in
+  // once the server is built (null until then, so nothing sleeps by
+  // itself), and whether a sleep is in flight (one at a time).
+  private readonly sleepTimer: NodeJS.Timeout | null;
+  private sleepView: SleepView | null = null;
+  private sleeping = false;
+  private checking = false;
 
   constructor(log: Logger, opts: SessionManagerOptions = {}) {
     super();
@@ -257,6 +299,9 @@ export class SessionManager extends EventEmitter {
     this.staleTimer = interval > 0 ? setInterval(() => this.checkStale(Date.now()), interval) : null;
     // The timer must not keep a daemon alive that is otherwise shutting down.
     this.staleTimer?.unref();
+    const sleepEvery = opts.sleep?.checkMs ?? Limits.sleepCheckMs;
+    this.sleepTimer = sleepEvery > 0 ? setInterval(() => void this.checkSleep(Date.now()), sleepEvery) : null;
+    this.sleepTimer?.unref();
     // A reftable repository's branch arrives from git after the read that
     // asked for it (M9 fix 558), so every session in that gitdir takes it
     // when it lands.
@@ -372,16 +417,22 @@ export class SessionManager extends EventEmitter {
     if (store === undefined) return;
     const now = Date.now();
     let count = 0;
+    let asleep = 0;
     for (const p of store.load()) {
       if (this.sessions.has(p.id) || this.removed.has(p.id)) continue;
       if (p.removedAt !== null) {
         this.removed.set(p.id, restoredInfo(p, now));
         continue;
       }
-      this.sessions.set(p.id, { info: restoredInfo(p, now), pty: null, kept: p.lastScreen });
-      count++;
+      const info = restoredInfo(p, now);
+      this.sessions.set(p.id, { info, pty: null, kept: p.lastScreen, touchedAt: now });
+      if (info.state === 'asleep') asleep++;
+      else count++;
     }
     if (count > 0) this.log.info('sessions restored as exited', { count });
+    // M9 fix 1254: a sleeper comes back asleep, and so does one stopped
+    // mid-wake, whose new process died with the daemon.
+    if (asleep > 0) this.log.info('sessions restored asleep', { count: asleep });
   }
 
   get(sessionId: string): SessionRecord {
@@ -463,7 +514,7 @@ export class SessionManager extends EventEmitter {
       exitCode: null,
       createdAt: now,
     };
-    const rec: SessionRecord = { info, pty, tail: null };
+    const rec: SessionRecord = { info, pty, tail: null, touchedAt: now, size: { cols: req.cols, rows: req.rows } };
     this.sessions.set(id, rec);
     this.log.info('session spawned', { id, kind: req.kind, pid: pty.pid, cwd: req.cwd, args: info.args, shell: info.shell });
     // Subscribers learn about new sessions the same way they learn about
@@ -528,7 +579,95 @@ export class SessionManager extends EventEmitter {
   // `registry` as spawn's (M9 fix 996).
   resume(sessionId: string, cols: number, rows: number, registry: Record<string, string> | null = null): SessionInfo {
     const rec = this.get(sessionId);
+    if (rec.info.state === 'asleep') throw new SessionError('bad-request', `session ${sessionId} is asleep; a touch wakes it`);
     if (rec.info.state !== 'exited') throw new SessionError('bad-request', `session ${sessionId} is still running`);
+    return this.relaunch(rec, cols, rows, registry, initialState(rec.info.kind) === 'starting' ? 'starting' : 'idle');
+  }
+
+  // Brings an asleep session back with claude --resume under the same id
+  // (M9 fix 1255). A session in any other state is answered as it is, so a
+  // caller need not read the state first; a second call while one is in
+  // flight gets the same promise, so one process starts between them.
+  wake(sessionId: string, cols: number | undefined, rows: number | undefined, registry: Record<string, string> | null = null): Promise<SessionInfo> {
+    const rec = this.get(sessionId);
+    if (rec.wakeStarting) return rec.wakeStarting;
+    if (rec.info.state !== 'asleep') return Promise.resolve({ ...rec.info });
+    const starting = this.wakeNow(rec, cols, rows, registry).finally(() => {
+      rec.wakeStarting = null;
+    });
+    rec.wakeStarting = starting;
+    return starting;
+  }
+
+  private async wakeNow(rec: SessionRecord, cols: number | undefined, rows: number | undefined, registry: Record<string, string> | null): Promise<SessionInfo> {
+    const id = rec.info.id;
+    const current = () => this.sessions.get(id) === rec && rec.info.state === 'asleep';
+    // The slept process may still be closing (a wake in the same moment as
+    // the sleep). Two Claudes on one transcript is the one thing a wake must
+    // never make, so the wake waits for it, and fails if it never ends.
+    if (rec.ending) {
+      let timer: NodeJS.Timeout | undefined;
+      const ended = await Promise.race([
+        rec.ending.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), Limits.sleepEndMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (!current()) return { ...rec.info };
+      if (!ended) return this.wakeFailed(rec, 'its old process did not end');
+    }
+    if (!current()) return { ...rec.info };
+    const transcript = rec.info.transcriptPath;
+    if (transcript === null || !fs.existsSync(transcript)) return this.wakeFailed(rec, 'its transcript is gone');
+    // A wake with no size takes the pty's last; a restart forgets it, and
+    // the pane refits on its attach.
+    const size = cols !== undefined && rows !== undefined ? { cols, rows } : (rec.size ?? { cols: 120, rows: 30 });
+    try {
+      this.relaunch(rec, size.cols, size.rows, registry, 'waking');
+    } catch (err) {
+      return this.wakeFailed(rec, err instanceof Error ? err.message : String(err));
+    }
+    const pty = rec.pty;
+    const ms = this.opts.sleep?.wakeTimeoutMs ?? Limits.wakeTimeoutMs;
+    rec.wakeAt = Date.now();
+    if (rec.wakeTimer) clearTimeout(rec.wakeTimer);
+    rec.wakeTimer = setTimeout(() => {
+      rec.wakeTimer = null;
+      if (rec.info.state !== 'waking' || rec.pty !== pty || pty === null) return;
+      // The exit path then makes the row exited with this reason, since
+      // the process is still the record's.
+      const reason = `no SessionStart within ${Math.round(ms / 1000)} s`;
+      if (rec.info.sleep) rec.info = { ...rec.info, sleep: { ...rec.info.sleep, failed: reason } };
+      this.log.info('wake failed', { id, reason });
+      pty.kill();
+    }, ms);
+    rec.wakeTimer.unref();
+    return { ...rec.info };
+  }
+
+  // A wake that never started: the row goes to exited with its reason, for
+  // a Resume by hand.
+  private wakeFailed(rec: SessionRecord, reason: string): SessionInfo {
+    this.log.info('wake failed', { id: rec.info.id, reason });
+    this.apply(rec, { type: 'wake-failed', reason, at: Date.now() });
+    this.emit('exit', { ...rec.info });
+    return { ...rec.info };
+  }
+
+  // The pty's size, kept for a wake that names none (M9 fix 1255).
+  resize(sessionId: string, cols: number, rows: number): void {
+    const rec = this.get(sessionId);
+    rec.size = { cols, rows };
+    rec.pty?.resize(cols, rows);
+  }
+
+  // A new process under the old id for an exited session (resume) or an
+  // asleep one (wake, M9 fix 1255), the state it starts in the only
+  // difference besides the sleep, which a wake keeps (it is the field the
+  // wake finishes) and a resume drops.
+  private relaunch(rec: SessionRecord, cols: number, rows: number, registry: Record<string, string> | null, state: 'starting' | 'idle' | 'waking'): SessionInfo {
+    const sessionId = rec.info.id;
     this.stopTail(rec);
     const plan = resumePlan(rec.info);
     // The conversation's folder can be gone (a worktree removed since);
@@ -557,6 +696,8 @@ export class SessionManager extends EventEmitter {
     const pty = this.launch(sessionId, rec.info.kind, args, cwd, cols, rows, shell, registry);
     const now = Date.now();
     rec.pty = pty;
+    rec.touchedAt = now;
+    rec.size = { cols, rows };
     rec.spinnerFromMod = false;
     rec.kept = null;
     if (rec.typeAtPrompt) clearTimeout(rec.typeAtPrompt.timer);
@@ -564,9 +705,12 @@ export class SessionManager extends EventEmitter {
     // The old process's context breakdown goes with it, beside contextWindow
     // below (M9 fix 1036); a destructure, since a key set to undefined is
     // refused.
-    const { context: _context, ...kept } = rec.info;
+    // An exited row resumed by hand is no longer a sleeper (M9 fix 1254),
+    // so its sleep goes the same way; a wake keeps it (M9 fix 1255).
+    const { context: _context, sleep, ...kept } = rec.info;
     rec.info = {
       ...kept,
+      ...(state === 'waking' && sleep ? { sleep } : {}),
       // Live facts start over; identity (id, name, spawnCwd, createdAt) stays,
       // and so does the last turn: a resumed Claude picks that conversation
       // up, in the folder it was started in (M48).
@@ -576,7 +720,7 @@ export class SessionManager extends EventEmitter {
       shell: shell?.id ?? null,
       shellCwd: null,
       command: null,
-      state: initialState(rec.info.kind),
+      state,
       stateSince: now,
       lastEventAt: null,
       stale: false,
@@ -610,7 +754,13 @@ export class SessionManager extends EventEmitter {
       endReason: null,
       turn: null,
     };
-    this.log.info('session resumed', { id: sessionId, kind: rec.info.kind, pid: pty.pid, cwd, args, typed: plan.typed });
+    // The move to waking is said as a state line too, since the relaunch
+    // sets the record outside apply, so a reader of the state lines sees it.
+    if (state === 'waking') {
+      this.log.info('session state', { id: sessionId, from: 'asleep', to: 'waking', reason: null });
+      this.log.info('session waking', { id: sessionId, pid: pty.pid, cwd, args });
+    }
+    else this.log.info('session resumed', { id: sessionId, kind: rec.info.kind, pid: pty.pid, cwd, args, typed: plan.typed });
     this.changed(rec);
     this.watch(rec, pty);
     return { ...rec.info };
@@ -623,6 +773,16 @@ export class SessionManager extends EventEmitter {
     const rec = this.get(sessionId);
     if (remove && rec.info.state === 'exited') {
       this.remove(sessionId);
+      return;
+    }
+    // M9 fix 1254: a sleeper has no process of its own to end, so the kill
+    // lands at once, as killed, and a Close, a sweep or emmer kill ends it
+    // as it ends a live one.
+    if (rec.info.state === 'asleep') {
+      this.apply(rec, { type: 'pty.exit', exitCode: KILLED_EXIT_CODE, at: Date.now() });
+      this.log.info('asleep session killed', { id: sessionId });
+      this.emit('exit', { ...rec.info });
+      if (remove) this.remove(sessionId);
       return;
     }
     if (remove) rec.removeOnExit = true;
@@ -909,6 +1069,155 @@ export class SessionManager extends EventEmitter {
     for (const rec of this.sessions.values()) {
       this.apply(rec, { type: 'stale-check', at: now, staleAfterMs: staleThresholdMs(rec.toolAt ?? [], this.staleAfterMs) });
       if (rec.pty !== null) this.refreshBranch(rec);
+    }
+  }
+
+  // A touch (M9 fix 1254): a key, an attach, an ack, a submit, a hold or a
+  // wake, called by the pipe server. The gate's age runs from the latest of
+  // this, the state's change and the last hook.
+  touch(sessionId: string, at: number = Date.now()): void {
+    const rec = this.sessions.get(sessionId);
+    if (rec !== undefined) rec.touchedAt = at;
+  }
+
+  // The front panes and the holds (M9 fix 1254), handed in by main.ts once
+  // the server is built; until then nothing sleeps by itself.
+  setSleepView(view: SleepView): void {
+    this.sleepView = view;
+  }
+
+  // The facts the gate reads about one record, at now.
+  private sleepFacts(rec: SessionRecord, shown: ReadonlySet<string>, held: ReadonlySet<string>): SleepFacts {
+    const transcript = rec.info.transcriptPath ?? null;
+    return {
+      info: rec.info,
+      live: rec.pty !== null,
+      touchedAt: rec.touchedAt ?? 0,
+      held: held.has(rec.info.id),
+      shown: shown.has(rec.info.id),
+      transcriptOnDisk: transcript !== null && fs.existsSync(transcript),
+    };
+  }
+
+  // The hand form (M9 fix 1256): the row menu's Sleep and emmer sleep put a
+  // Claude session at done or idle to sleep now, skipping the pressure,
+  // the age and the shown-pane rule and nothing else. A refusal throws
+  // with the gate's words.
+  async sleep(sessionId: string): Promise<SessionInfo> {
+    const rec = this.get(sessionId);
+    const held = this.sleepView?.held() ?? new Set<string>();
+    const refused = sleepRefusal(this.sleepFacts(rec, new Set(), held), true, Date.now(), this.opts.sleep?.afterMs ?? Limits.sleepAfterMs);
+    if (refused !== null) throw new SessionError('bad-request', refused);
+    const live = [...this.sessions.values()].filter((r) => r.pty !== null && r.info.state !== 'exited' && runningKind(r.info) === 'claude').length;
+    const again = await this.sleepNow(rec, 'hand', true, live);
+    if (again !== null) throw new SessionError('bad-request', again);
+    return { ...rec.info };
+  }
+
+  // The gate's tick (M9 fix 1254), public so the tests drive the clock: one
+  // sleep at a time, the sessions on a front pane touched at the tick, the
+  // eligible set built by the gate and pickSleeper naming at most one.
+  // Returns the id put to sleep, or null.
+  async checkSleep(now: number): Promise<string | null> {
+    const view = this.sleepView;
+    if (view === null || this.sleeping || this.checking || this.closed) return null;
+    this.checking = true;
+    try {
+      return await this.checkSleepOnce(view, now);
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  private async checkSleepOnce(view: SleepView, now: number): Promise<string | null> {
+    const shown = view.shown();
+    const held = view.held();
+    for (const id of shown) this.touch(id, now);
+    const afterMs = this.opts.sleep?.afterMs ?? Limits.sleepAfterMs;
+    const eligible = new Set<string>();
+    const live: Array<{ id: string; touched: number; claude: boolean }> = [];
+    for (const rec of this.sessions.values()) {
+      const info = rec.info;
+      if (rec.pty !== null && info.state !== 'exited' && info.state !== 'asleep' && runningKind(info) === 'claude') {
+        live.push({ id: info.id, touched: Math.max(rec.touchedAt ?? 0, info.stateSince, info.lastEventAt ?? 0), claude: true });
+      }
+      if (sleepRefusal(this.sleepFacts(rec, shown, held), false, now, afterMs) === null) eligible.add(info.id);
+    }
+    const freeMem = this.opts.sleep?.freeMem ?? os.freemem;
+    const freeBytes = freeMem();
+    // One sleep a tick. A pick its screen refuses (typed text, a dialog)
+    // is taken out and the next asked, so one session with text in its box
+    // does not keep every other from sleeping.
+    for (;;) {
+      const pick = pickSleeper({ live, eligible, keepAwake: this.opts.sleep?.keepAwake ?? Limits.sleepKeepAwake, freeBytes, floorBytes: this.opts.sleep?.floorBytes ?? Limits.sleepFreeFloorBytes });
+      if (pick === null) return null;
+      const rec = this.sessions.get(pick.id);
+      if (rec === undefined) return null;
+      const refused = await this.sleepNow(rec, pick.by, false, live.length);
+      if (refused === null) return pick.id;
+      this.noteSleepRefused(rec, refused);
+      eligible.delete(pick.id);
+    }
+  }
+
+  // A refusal at the sleep itself, logged when it differs from the last one
+  // said for the session, so a tick every minute does not repeat it.
+  private noteSleepRefused(rec: SessionRecord, reason: string): void {
+    if (rec.sleepRefused === reason) return;
+    rec.sleepRefused = reason;
+    this.log.info('sleep refused', { id: rec.info.id, reason });
+  }
+
+  // Ends a session's process and keeps its record and screen (M9 fix 1254),
+  // shared with fix 1256's hand form. Returns null once asleep, or the
+  // refusal. The frame is read first (up to 1.5 s), so the gate is read
+  // again on the record as it stands after the await, and anything that
+  // moved refuses.
+  private async sleepNow(rec: SessionRecord, by: 'count' | 'memory' | 'hand', hand: boolean, alive: number): Promise<string | null> {
+    if (this.sleeping) return 'another sleep is in flight';
+    this.sleeping = true;
+    try {
+      const pty = rec.pty;
+      if (pty === null) return 'its process is not running';
+      const frame = await withTimeout(pty.screen(), Limits.keepScreenTimeoutMs);
+      if (frame === null) return 'its screen could not be read';
+      if (!inputEmpty(frame)) return 'its input is not empty or a dialog is up';
+      const view = this.sleepView;
+      const shown = view?.shown() ?? new Set<string>();
+      const held = view?.held() ?? new Set<string>();
+      const now = Date.now();
+      const afterMs = this.opts.sleep?.afterMs ?? Limits.sleepAfterMs;
+      if (this.sessions.get(rec.info.id) !== rec || rec.pty !== pty) return 'its process is not running';
+      const again = sleepRefusal(this.sleepFacts(rec, shown, held), hand, now, afterMs);
+      if (again !== null) return again;
+      const id = rec.info.id;
+      const idleMin = Math.floor((now - Math.max(rec.touchedAt ?? 0, rec.info.stateSince, rec.info.lastEventAt ?? 0)) / 60_000);
+      // Off the record first, so the exit handler knows the process is no
+      // longer the session's and announces nothing; the frame on the record
+      // and the sleep applied (and so saved) before the process goes.
+      rec.pty = null;
+      rec.kept = { rows: frame.rows, cursor: frame.cursor };
+      this.stopTail(rec);
+      this.dropTypeAtPrompt(rec);
+      this.apply(rec, { type: 'sleep', by, at: Date.now() });
+      this.emit('asleep', { ...rec.info });
+      rec.ending = new Promise<void>((resolve) => {
+        rec.ended = resolve;
+      });
+      this.log.info('session asleep', {
+        id,
+        name: rec.info.name,
+        by,
+        alive,
+        keepAwake: this.opts.sleep?.keepAwake ?? Limits.sleepKeepAwake,
+        freeMb: Math.floor((this.opts.sleep?.freeMem ?? os.freemem)() / (1024 * 1024)),
+        floorMb: Math.floor((this.opts.sleep?.floorBytes ?? Limits.sleepFreeFloorBytes) / (1024 * 1024)),
+        idleMin,
+      });
+      pty.kill();
+      return null;
+    } finally {
+      this.sleeping = false;
     }
   }
 
@@ -1272,7 +1581,9 @@ export class SessionManager extends EventEmitter {
   // along with any change still waiting on the timer. Returns how many
   // were kept.
   async keepScreens(timeoutMs: number = Limits.keepScreenTimeoutMs): Promise<number> {
-    const live = [...this.sessions.values()].filter((rec) => rec.pty !== null);
+    // A waking record keeps the sleep's frame (M9 fix 1254), so a stop
+    // mid-wake shows what the person last saw, not the new process's first.
+    const live = [...this.sessions.values()].filter((rec) => rec.pty !== null && rec.info.state !== 'waking');
     const frames = await Promise.all(live.map((rec) => withTimeout(rec.pty!.screen(), timeoutMs)));
     let kept = 0;
     frames.forEach((frame, i) => {
@@ -1297,6 +1608,7 @@ export class SessionManager extends EventEmitter {
     this.offReftable();
     this.flush();
     if (this.staleTimer !== null) clearInterval(this.staleTimer);
+    if (this.sleepTimer !== null) clearInterval(this.sleepTimer);
     this.load?.stop();
     for (const rec of this.sessions.values()) {
       this.stopTail(rec);
@@ -1462,19 +1774,24 @@ export class SessionManager extends EventEmitter {
       },
     });
     // And Claude Code's switch confirmation (M9 fix 976), read off the
-    // screen of a Claude at rest, since no hook fires while it is up.
-    const switchGate = (): 'rest' | 'switch' | null => {
+    // screen of a Claude at rest or mid-turn (M9 fix 1247), since no hook
+    // fires while it is up. One raised mid-turn goes back to working when
+    // it goes, the turn having streamed on behind it; switchBack is where
+    // the row came from when the dialog was read up.
+    const switchGate = (): 'look' | 'switch' | null => {
       if (rec.pty !== pty || runningKind(rec.info) !== 'claude') return null;
       const state = rec.info.state;
-      if (state === 'idle' || state === 'done' || state === 'waiting') return 'rest';
+      if (state === 'idle' || state === 'done' || state === 'waiting' || state === 'working') return 'look';
       return state === 'needs-input' && rec.info.needsInputReason === 'switch' ? 'switch' : null;
     };
+    let switchBack: 'working' | 'rest' = 'rest';
     const switchRead = new SwitchRead({
       read: () => pty.screen(),
       gate: switchGate,
       apply: (shown) => {
-        this.apply(rec, { type: 'switch', shown, at: Date.now() });
-        this.log.info(shown ? 'the switch dialog is on screen' : 'the switch dialog is gone', { id });
+        this.log.info(shown ? 'the switch dialog is on screen' : 'the switch dialog is gone', { id, from: rec.info.state });
+        if (shown) switchBack = rec.info.state === 'working' ? 'working' : 'rest';
+        this.apply(rec, { type: 'switch', shown, at: Date.now(), ...(!shown && switchBack === 'working' ? { back: 'working' as const } : {}) });
       },
     });
     pty.on('data', (chunk: Buffer) => {
@@ -1532,9 +1849,32 @@ export class SessionManager extends EventEmitter {
     pty.on('exit', (exitCode: number | undefined) => {
       // node-pty on Windows sometimes reports no code (M9 fix 831); null is "unknown", which the store keeps.
       const code = exitCode ?? null;
+      // M9 fix 1254: an exit of a process that is no longer the record's
+      // says nothing about the session. A sleep ends the process after
+      // taking it off the record, and nothing else replaces rec.pty while
+      // the old one lives, since resume needs exited. No pty.exit applied
+      // and no exit emitted, so no attached client is told the process died
+      // and no [killed from emerald] line is drawn.
+      if (rec.pty !== pty) {
+        trust.dispose();
+        switchRead.dispose();
+        this.log.info('slept session process ended', { id, exitCode: code });
+        rec.ended?.();
+        rec.ending = null;
+        rec.ended = null;
+        return;
+      }
       trust.dispose();
       switchRead.dispose();
       if (rec.pty === pty) this.dropTypeAtPrompt(rec);
+      // M9 fix 1255: a claude --resume that ends before its SessionStart
+      // (one that found no conversation) is a failed wake, said as such; a
+      // kill by hand reads killed, and the timer has set its own words.
+      if (rec.info.state === 'waking' && rec.info.sleep && rec.info.sleep.failed === null && code !== KILLED_EXIT_CODE) {
+        const reason = `the process exited with code ${code ?? 'unknown'} while waking`;
+        rec.info = { ...rec.info, sleep: { ...rec.info.sleep, failed: reason } };
+        this.log.info('wake failed', { id, reason });
+      }
       // The frame at the exit (M9 fix 159), read once the emulator has
       // applied the last bytes; it lands on the record a moment after
       // the exit itself and is saved on its own.
@@ -1564,6 +1904,13 @@ export class SessionManager extends EventEmitter {
     rec.info = next;
     if (before.state !== next.state) {
       this.log.info('session state', { id: next.id, from: before.state, to: next.state, reason: next.needsInputReason });
+    }
+    // M9 fix 1255: the wake's timer goes once the row leaves waking, by a
+    // SessionStart or by the exit.
+    if (before.state === 'waking' && next.state !== 'waking') {
+      if (rec.wakeTimer) clearTimeout(rec.wakeTimer);
+      rec.wakeTimer = null;
+      if (next.state === 'done' || next.state === 'idle') this.log.info('session woke', { id: next.id, ms: Date.now() - (rec.wakeAt ?? next.stateSince) });
     }
     if (before.state !== next.state || before.transcriptPath !== next.transcriptPath) this.syncTail(rec);
     // A change to a field the file does not keep (a shell's command, M9
@@ -1638,31 +1985,10 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
   });
 }
 
-// What a resumed session is launched as (M48): the folder, the args and a
-// line to type at the first prompt. A Claude session with a conversation
-// starts in the folder Claude was in with its args and --resume; ours goes
-// last so a session that was itself started with --resume <old> picks up
-// the bound conversation, not the one from before. A shell that hosted one
-// comes back as a shell in that folder and gets claude --resume typed, so
-// the pane is a shell again when Claude leaves, as it was. A session with
-// no conversation behind it starts again in its spawn folder with its
-// args. A bound id with no conversation (a SessionStart without a cwd)
-// still resumes, in the spawn folder.
-export interface ResumePlan {
-  cwd: string;
-  args: string[];
-  typed: string | null;
-}
-
-export function resumePlan(info: Pick<SessionInfo, 'kind' | 'claudeSessionId' | 'args' | 'spawnCwd' | 'conversation'>): ResumePlan {
-  // A malformed id already saved resumes like none (M9 fix 508): the
-  // typed line would run whatever it held.
-  const id = [info.conversation?.id, info.claudeSessionId].find(isSessionId) ?? null;
-  const cwd = info.conversation?.cwd ?? info.spawnCwd;
-  if (id === null) return { cwd: info.spawnCwd, args: [...info.args], typed: null };
-  if (info.kind === 'claude') return { cwd, args: [...info.args, '--resume', id], typed: null };
-  return { cwd, args: [...info.args], typed: `claude --resume ${id}` };
-}
+// resumePlan lives in resume-plan.ts since M9 fix 1254, re-exported here
+// for the callers and the tests that import it from the manager.
+export { resumePlan } from './resume-plan.ts';
+export type { ResumePlan } from './resume-plan.ts';
 
 function isDirectory(p: string): boolean {
   try {
@@ -1683,6 +2009,9 @@ function checkDirectory(cwd: string): void {
 }
 
 function restoredInfo(p: PersistedSession, now: number): SessionInfo {
+  // M9 fix 1254: a record asleep or waking when written comes back asleep,
+  // since the sleep already ended its process; its clock is the sleep's.
+  const asleep = p.removedAt === null && persistedAsleep(p);
   return {
     id: p.id,
     kind: p.kind,
@@ -1698,9 +2027,9 @@ function restoredInfo(p: PersistedSession, now: number): SessionInfo {
     lastReply: p.lastReply,
     lastPromptAt: p.lastPromptAt,
     lastReplyAt: p.lastReplyAt,
-    state: 'exited',
+    state: asleep ? 'asleep' : 'exited',
     // A session nobody saw exit is counted as exited from the restart.
-    stateSince: p.exitedAt ?? now,
+    stateSince: asleep ? p.sleep!.at : (p.exitedAt ?? now),
     lastEventAt: null,
     stale: false,
     needsInputReason: null,
@@ -1735,6 +2064,8 @@ function restoredInfo(p: PersistedSession, now: number): SessionInfo {
     command: null,
     pid: null,
     exitCode: p.exitCode,
+    ...(p.sleep === null ? {} : { sleep: { ...p.sleep } }),
+    ...(p.timers === null ? {} : { timers: p.timers }),
     createdAt: p.createdAt,
     removedAt: p.removedAt,
   };

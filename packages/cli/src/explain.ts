@@ -3,7 +3,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { DROPPING_NAME, ROTATING_NAME, SLIMMING_NAME, generationPaths } from '@emerald/shared/hook-log';
 import { commandText, costText, describeState, exitLabel, formatDuration, shellCommand, taskProgress, tokensDetail, waitingOnText } from '@emerald/shared';
-import type { SessionInfo, SessionTask, SessionKind, SessionState, SessionTouched } from '@emerald/shared';
+import type { SessionInfo, SessionSleep, SessionTask, SessionKind, SessionState, SessionTouched } from '@emerald/shared';
 import { emeraldHome } from './paths.ts';
 
 // The parts of `emmer explain` that touch no daemon: the hooks.jsonl parse
@@ -306,7 +306,17 @@ export interface ExplainSubject {
   // a session whose process is gone, a stop included.
   screen: string[] | null;
   source: 'daemon' | 'file';
+  // The sleep (M9 fix 1256): when and why it slept, when it woke, why a
+  // wake failed; null for a session that never slept.
+  sleep: SessionSleep | null;
 }
+
+// The words for who put a session to sleep (M9 fix 1256).
+const SLEEP_BY: Record<SessionSleep['by'], string> = {
+  count: 'to free memory, more than the warm sessions were alive',
+  memory: 'to free memory, free memory under the floor',
+  hand: 'put to sleep by hand',
+};
 
 export function subjectFromSession(s: SessionInfo, now: number = Date.now()): ExplainSubject {
   const { text, detail } = describeState(s, now);
@@ -334,6 +344,7 @@ export function subjectFromSession(s: SessionInfo, now: number = Date.now()): Ex
     touched: s.touched ?? [],
     screen: null,
     source: 'daemon',
+    sleep: s.sleep ?? null,
   };
 }
 
@@ -348,19 +359,27 @@ export interface StoredSession {
   exitCode: number | null;
   exitedAt: number | null;
   lastScreen: string[] | null;
+  sleep?: SessionSleep | null;
 }
 
 export function subjectFromStored(s: StoredSession): ExplainSubject {
   const exited = s.exitedAt !== null;
+  // M9 fix 1256: a stored sleeper comes back asleep, not exited.
+  const sleep = s.sleep ?? null;
+  const asleep = !exited && sleep !== null && sleep.wokeAt === null && sleep.failed === null;
   return {
     id: s.id,
     name: s.name,
     kind: s.kind,
     claudeSessionId: s.claudeSessionId,
-    state: exited ? 'exited' : null,
-    stateSince: s.exitedAt,
-    label: exited ? exitLabel(s.exitCode) : 'unknown',
-    detail: exited ? null : 'emmerd is not running, and the session was live when it last wrote sessions.json; it will list as exited once emmerd starts.',
+    state: exited ? 'exited' : asleep ? 'asleep' : null,
+    stateSince: exited ? s.exitedAt : asleep ? sleep.at : null,
+    label: exited ? exitLabel(s.exitCode) : asleep ? 'asleep' : 'unknown',
+    detail: exited
+      ? null
+      : asleep
+        ? 'emmerd is not running; the session was asleep and comes back asleep when emmerd starts.'
+        : 'emmerd is not running, and the session was live when it last wrote sessions.json; it will list as exited once emmerd starts.',
     lastPrompt: s.lastPrompt,
     lastReply: s.lastReply,
     liveTool: null,
@@ -375,6 +394,22 @@ export function subjectFromStored(s: StoredSession): ExplainSubject {
     touched: [],
     screen: s.lastScreen,
     source: 'file',
+    sleep,
+  };
+}
+
+// A stored sleep of the right shape, else null (M9 fix 1256).
+function readStoredSleep(v: unknown): SessionSleep | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const r = v as Record<string, unknown>;
+  const by = r['by'];
+  if (typeof r['at'] !== 'number' || (r['from'] !== 'done' && r['from'] !== 'idle') || (by !== 'count' && by !== 'memory' && by !== 'hand')) return null;
+  return {
+    at: r['at'],
+    from: r['from'],
+    by,
+    wokeAt: typeof r['wokeAt'] === 'number' ? r['wokeAt'] : null,
+    failed: typeof r['failed'] === 'string' ? r['failed'] : null,
   };
 }
 
@@ -413,6 +448,7 @@ export function readStoredSessions(file: string = path.join(emeraldHome(), 'sess
       exitCode: typeof r['exitCode'] === 'number' ? r['exitCode'] : null,
       exitedAt: typeof r['exitedAt'] === 'number' ? r['exitedAt'] : null,
       lastScreen: readScreenRows(r['lastScreen']),
+      sleep: readStoredSleep(r['sleep']),
     });
   }
   return out;
@@ -455,6 +491,13 @@ export function renderExplain(subject: ExplainSubject, events: readonly HookLogL
   out.push(`${subject.id.slice(0, 8)} ${subject.name}  ${subject.kind}  ${subject.label}${since}`);
   if (subject.source === 'file') out.push('emmerd is not running; the session is as sessions.json last wrote it');
   if (subject.detail !== null) out.push(subject.detail);
+  // M9 fix 1256: the sleep's own lines.
+  const sleep = subject.sleep;
+  if (sleep !== null) {
+    out.push(`asleep since ${formatTime(sleep.at, now)}, ${SLEEP_BY[sleep.by]}`);
+    if (sleep.wokeAt !== null) out.push(`woke at ${formatTime(sleep.wokeAt, now)} after ${formatDuration(sleep.at, sleep.wokeAt)} asleep`);
+    if (sleep.failed !== null) out.push(`the wake failed: ${sleep.failed}`);
+  }
   out.push(subject.claudeSessionId === null ? 'no Claude session id bound (a shell, or Claude has not reported in)' : `Claude session ${subject.claudeSessionId}`);
   if (subject.lastPrompt !== null) out.push(`last prompt: ${subject.lastPrompt}`);
   if (subject.lastReply !== null) out.push(`last reply: ${subject.lastReply}`);

@@ -37,6 +37,7 @@ export const commands: CommandEntry[] = [
     load: () => import('./set.ts').then((m) => m.default),
   },
   { name: 'kill', summary: 'end a session; it stays listed as exited', load: () => import('./kill.ts').then((m) => m.default) },
+  { name: 'sleep', summary: "end an idle Claude session's process now; any touch wakes it with claude --resume", load: () => import('./sleep.ts').then((m) => m.default) },
   { name: 'resume', summary: 'start an exited session again under the same id', load: () => import('./resume.ts').then((m) => m.default) },
   { name: 'rm', summary: 'forget an exited session', load: () => import('./rm.ts').then((m) => m.default) },
   {

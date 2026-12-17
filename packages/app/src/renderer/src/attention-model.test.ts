@@ -301,6 +301,10 @@ test('taskbarCounts reads working by the attention word and live as not exited (
   assert.deepEqual(taskbarCounts([]), { working: 0, live: 0 });
 });
 
+test('taskbarCounts leaves an asleep row out of live and keeps a waking one (M9 fix 1256)', () => {
+  assert.deepEqual(taskbarCounts([{ state: 'asleep' as const }, { state: 'waking' as const }, { state: 'idle' as const }]), { working: 0, live: 2 });
+});
+
 // M9 fix 1231: one attention set for the app. Each window observes the same
 // pushes; the person's word travels as shareAttention's write, tied to each
 // session's turn by (state, stateSince).
@@ -461,4 +465,22 @@ test('fix 1232: the shared form carries mutedUnseen across an adopt', () => {
   const A2 = acknowledge(A, 'a');
   B = adoptAttention(B, shareAttention(A2, after), new Map(after.map((s) => [s.id, s])));
   assert.equal(attentionCount(B), 0);
+});
+
+// M9 fix 1254: a done row nobody looked at stays wanting through its sleep
+// and its wake, with no arrival, and a look (the ack's from idle) drops it.
+test('a wanting done row that sleeps, wakes and lands done again stays wanting with nothing arrived; an ack drops it', () => {
+  const sleep = { at: 2000, from: 'done' as const, by: 'count' as const, wokeAt: null, failed: null };
+  let { model, arrived } = observe(emptyAttention(), [{ id: 'a', state: 'idle' as SessionState }]);
+  ({ model, arrived } = observe(model, [{ id: 'a', state: 'done' as SessionState }]));
+  assert.deepEqual(arrived, ['a']);
+  for (const state of ['asleep', 'waking', 'done'] as SessionState[]) {
+    ({ model, arrived } = observe(model, [{ id: 'a', state, sleep }]));
+    assert.deepEqual(arrived, [], `${state} is no arrival`);
+    assert.deepEqual(ids(model), ['a'], `still wanting at ${state}`);
+  }
+  assert.equal(attentionState({ state: 'asleep', sleep }), 'done');
+  assert.equal(attentionState({ state: 'asleep', sleep: { ...sleep, from: 'idle' } }), 'asleep');
+  ({ model, arrived } = observe(model, [{ id: 'a', state: 'asleep', sleep: { ...sleep, from: 'idle' } }]));
+  assert.deepEqual(ids(model), [], 'the look ends the pulse');
 });

@@ -173,7 +173,8 @@ test('switch: the dialog read moves only a row at rest to needs-input/switch, an
     assert.equal(asking.needsInputReason, 'switch');
     assert.equal(asking.stateSince, T0 + 10);
   }
-  for (const state of ['working', 'starting'] as const) {
+  // A working row takes it too since M9 fix 1247 (the test below).
+  for (const state of ['starting'] as const) {
     const s = session({ state });
     assert.equal(reduce(s, shown), s, `shown moves nothing from ${state}`);
   }
@@ -187,6 +188,29 @@ test('switch: the dialog read moves only a row at rest to needs-input/switch, an
   const permission = session({ state: 'needs-input', needsInputReason: 'permission' });
   assert.equal(reduce(permission, shown), permission, 'shown leaves a permission ask alone');
   assert.equal(reduce(permission, gone), permission, 'gone leaves a permission ask alone');
+});
+
+test('switch mid-turn: needs-input/switch, held through tool hooks, back to working when it goes; a Stop between wins (M9 fix 1247)', () => {
+  const shown: SessionEvent = { type: 'switch', shown: true, at: T0 + 10 };
+  const goneBack: SessionEvent = { type: 'switch', shown: false, at: T0 + 6000, back: 'working' };
+  const held = reduce(session({ state: 'working' }), shown);
+  assert.equal(held.state, 'needs-input', 'shown moves a working row');
+  assert.equal(held.needsInputReason, 'switch');
+  assert.equal(held.stateSince, T0 + 10);
+  const tool = reduce(held, hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
+  assert.equal(tool.state, 'needs-input', 'a tool hook of the turn going on behind it leaves the ask');
+  assert.equal(tool.needsInputReason, 'switch');
+  assert.equal(tool.stateSince, T0 + 10, 'and its age');
+  const back = reduce(tool, goneBack);
+  assert.equal(back.state, 'working', 'gone with back goes back to working');
+  assert.equal(back.needsInputReason, null);
+  const stopped = reduce(held, hook('Stop', {}));
+  assert.equal(stopped.state, 'done', 'a Stop while the dialog is up ends the turn as any Stop');
+  assert.equal(reduce(stopped, goneBack), stopped, 'and a gone read after it moves nothing');
+  const prompted = reduce(held, hook('UserPromptSubmit', { prompt: 'next' }));
+  assert.equal(prompted.state, 'working', 'a new prompt is a new turn');
+  const fromDone = reduce(session({ state: 'done' }), shown);
+  assert.equal(reduce(fromDone, { type: 'switch', shown: false, at: T0 + 30 }).state, 'idle', 'gone with no back from a row at rest goes to idle, as before');
 });
 
 test('the first SessionStart binds claudeSessionId and later ones do not rebind', () => {
@@ -2001,4 +2025,76 @@ test("a Claude session keeps its SessionEnd's reason through the exit, and a Ses
   assert.equal(Object.hasOwn(shell, 'endReason'), false, 'a shell hosting Claude keeps nothing');
   const plain = reduce(session({ state: 'idle' }), hook('SessionEnd', {}, T0 + 10));
   assert.equal(Object.hasOwn(plain, 'endReason'), false, 'a SessionEnd with no reason leaves the key alone');
+});
+
+test('sleep: a done or idle row sleeps, any other does not, and the span stays open (M9 fix 1254)', () => {
+  const span: SessionSpan = { conversation: BOUND, remoteSessionId: null, startedAt: T0, endedAt: null, startHead: null };
+  for (const from of ['done', 'idle'] as const) {
+    const before = session({ state: from, spans: [span] });
+    const slept = reduce(before, { type: 'sleep', by: 'count', at: T0 + 100 });
+    assert.equal(slept.state, 'asleep', from);
+    assert.equal(slept.stateSince, T0 + 100);
+    assert.equal(slept.pid, null);
+    assert.deepEqual(slept.sleep, { at: T0 + 100, from, by: 'count', wokeAt: null, failed: null });
+    assert.equal(slept.spans?.at(-1)?.endedAt, null, 'the span stays open');
+  }
+  for (const from of ['working', 'waiting', 'needs-input', 'starting', 'errored', 'exited'] as const) {
+    const before = session({ state: from });
+    assert.equal(reduce(before, { type: 'sleep', by: 'hand', at: T0 + 100 }), before, from);
+  }
+});
+
+test('sleep: every hook on an asleep row is dropped, and a waking row takes only its SessionStart (M9 fix 1254)', () => {
+  const asleep = reduce(session({ state: 'done' }), { type: 'sleep', by: 'memory', at: T0 + 100 });
+  assert.equal(reduce(asleep, hook('SessionEnd', { reason: 'other' }, T0 + 200)), asleep, 'a late SessionEnd moves nothing');
+  assert.equal(reduce(asleep, hook('StatusLine', { model: { id: 'x' } }, T0 + 200)), asleep, 'a late StatusLine moves nothing');
+  assert.equal(reduce(asleep, hook('UserPromptSubmit', { prompt: 'hi' }, T0 + 200)), asleep);
+  const waking: SessionInfo = { ...asleep, state: 'waking' };
+  assert.equal(reduce(waking, hook('SessionEnd', { reason: 'other' }, T0 + 200)), waking, 'the old process SessionEnd on a waking row moves nothing');
+});
+
+test('sleep: a Stop sets timers off session_crons, and one without the field leaves it (M9 fix 1254)', () => {
+  const two = reduce(session({ state: 'working' }), hook('Stop', { session_crons: [{ id: 'a' }, { id: 'b' }] }));
+  assert.equal(two.timers, 2);
+  const none = reduce(two, hook('Stop', { session_crons: [] }, T0 + 6000));
+  assert.equal(none.timers, 0);
+  const kept = reduce(two, hook('Stop', {}, T0 + 6000));
+  assert.equal(kept.timers, 2, 'a Stop with no list leaves the count');
+  const fresh = reduce(session({ state: 'working' }), hook('Stop', {}));
+  assert.equal(Object.hasOwn(fresh, 'timers'), false, 'no list, no key');
+});
+
+test('sleep: an ack on a row slept from done sets from to idle and keeps it asleep (M9 fix 1254)', () => {
+  const asleep = reduce(session({ state: 'done' }), { type: 'sleep', by: 'count', at: T0 + 100 });
+  const looked = reduce(asleep, { type: 'ack', at: T0 + 200 });
+  assert.equal(looked.state, 'asleep');
+  assert.equal(looked.sleep?.from, 'idle');
+  const fromIdle = reduce(session({ state: 'idle' }), { type: 'sleep', by: 'count', at: T0 + 100 });
+  assert.equal(reduce(fromIdle, { type: 'ack', at: T0 + 200 }), fromIdle, 'nothing to look at');
+});
+
+test('wake-failed: from asleep or waking the row is exited with the reason, from any other nothing (M9 fix 1254)', () => {
+  const asleep = reduce(session({ state: 'idle' }), { type: 'sleep', by: 'hand', at: T0 + 100 });
+  const failed = reduce({ ...asleep, state: 'waking' }, { type: 'wake-failed', reason: 'its transcript is gone', at: T0 + 300 });
+  assert.equal(failed.state, 'exited');
+  assert.equal(failed.sleep?.failed, 'its transcript is gone');
+  assert.equal(failed.exitCode, null);
+  const idle = session({ state: 'idle' });
+  assert.equal(reduce(idle, { type: 'wake-failed', reason: 'x', at: T0 + 300 }), idle);
+});
+
+test('wake: a SessionStart on a waking row lands where it slept and stamps wokeAt (M9 fix 1255)', () => {
+  const start = (at: number) => hook('SessionStart', { source: 'resume' }, at);
+  // Unbound, as the wake's relaunch leaves it, so the SessionStart binds.
+  const fromDone: SessionInfo = { ...reduce(session({ state: 'done' }), { type: 'sleep', by: 'count', at: T0 + 100 }), state: 'waking', claudeSessionId: null };
+  const done = reduce(fromDone, start(T0 + 500));
+  assert.equal(done.state, 'done');
+  assert.equal(done.sleep?.wokeAt, T0 + 500);
+  assert.equal(done.sleep?.failed, null);
+  const fromIdle: SessionInfo = { ...reduce(session({ state: 'idle' }), { type: 'sleep', by: 'memory', at: T0 + 100 }), state: 'waking', claudeSessionId: null };
+  const idle = reduce(fromIdle, start(T0 + 500));
+  assert.equal(idle.state, 'idle');
+  assert.equal(idle.sleep?.wokeAt, T0 + 500);
+  const plain = reduce(session({ state: 'done' }), start(T0 + 500));
+  assert.equal(plain.state, 'idle', 'a row that was not waking lands idle as before');
 });

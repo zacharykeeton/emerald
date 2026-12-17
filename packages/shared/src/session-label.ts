@@ -101,6 +101,8 @@ function wantingCommand(session: SessionInfo): boolean {
 // back at idle: a done, and a plain shell's failed command (M9 fix 196).
 // A Claude's errored waits for the next prompt instead.
 export function ackable(session: SessionInfo): boolean {
+  // M9 fix 1254: a row slept or waking from done still wants its look.
+  if ((session.state === 'asleep' || session.state === 'waking') && session.sleep?.from === 'done') return true;
   return session.state === 'done' || wantingCommand(session);
 }
 
@@ -163,8 +165,15 @@ export function describeState(session: SessionInfo, now: number = Date.now()): S
         return { text: 'signed out: run /login', detail: "Claude Code's login is missing or expired where this session runs. Run /login in the pane, then send the prompt again.", tone: 'errored' };
       }
       return { text: `errored: ${session.errorType ?? 'unknown'}`, detail: 'The last turn ended with an API error. Send a new prompt to retry.', tone: 'errored' };
-    case 'exited':
-      return { text: exitLabel(session.exitCode), detail: exitDetail(session.exitCode), tone: 'exited' };
+    case 'asleep':
+      return { text: `asleep ${formatDuration(session.stateSince, now)}`, detail: asleepDetail(session, now), tone: 'asleep' };
+    case 'waking':
+      return { text: 'waking', detail: 'Starting again with claude --resume; keys are refused until it reports in.', tone: 'waking' };
+    case 'exited': {
+      // M9 fix 1256: a wake that failed says why, in place of the exit's own words.
+      const failed = session.sleep?.failed ?? null;
+      return { text: exitLabel(session.exitCode), detail: failed !== null ? `The wake failed: ${failed}. Resume to try again.` : exitDetail(session.exitCode), tone: 'exited' };
+    }
     case 'starting':
       return {
         text: 'starting',
@@ -172,7 +181,7 @@ export function describeState(session: SessionInfo, now: number = Date.now()): S
         tone: 'starting',
       };
     case 'done':
-      return { text: 'done', detail: 'Claude finished a turn and nobody has looked yet.', tone: 'done' };
+      return { text: 'done', detail: withWoke('Claude finished a turn and nobody has looked yet.', session, now), tone: 'done' };
     case 'waiting':
       // The count is in the word so emmer ls prints it as it is, and the
       // list is in the detail, so the tooltip and explain say which tasks
@@ -181,10 +190,27 @@ export function describeState(session: SessionInfo, now: number = Date.now()): S
         ? { text: 'waiting', detail: 'Claude ended its turn with background tasks still running. It carries on when one finishes.', tone: 'waiting' }
         : { text: `waiting (${session.waitingOn.length})`, detail: waitingDetail(session.waitingOn), tone: 'waiting' };
     case 'idle':
-      return { text: 'idle', detail: null, tone: 'idle' };
+      return { text: 'idle', detail: withWoke(null, session, now), tone: 'idle' };
     default:
       return { text: session.state, detail: null, tone: session.state };
   }
+}
+
+// The detail behind an asleep badge (M9 fix 1256): who ended the process
+// and how it comes back, and for one that finished unlooked-at, so.
+function asleepDetail(session: SessionInfo, now: number): string {
+  const who = session.sleep?.by === 'hand' ? 'you put it to sleep' : 'emerald ended its process to free memory';
+  const base = `Asleep for ${formatDuration(session.stateSince, now)}: ${who} and kept its conversation and its last screen. Any touch wakes it with claude --resume: a click on its row, its pane shown or focused, emmer send, prompt or focus.`;
+  return session.sleep?.from === 'done' ? `${base} It finished before it slept and you have not looked at it yet.` : base;
+}
+
+// A woken session's detail gains when it woke and what the sleep cost (M9
+// fix 1256): after the state's own sentence, or as the whole detail.
+function withWoke(detail: string | null, session: SessionInfo, now: number): string | null {
+  const sleep = session.sleep;
+  if (!sleep || sleep.wokeAt === null || sleep.failed !== null) return detail;
+  const woke = `Woke ${formatDuration(sleep.wokeAt, now)} ago after ${formatDuration(sleep.at, sleep.wokeAt)} asleep; what lived in the process and not in the transcript is gone.`;
+  return detail === null ? woke : `${detail} ${woke}`;
 }
 
 // The sentence behind a waiting badge: the count by type, then one line
@@ -648,6 +674,8 @@ function spinnerText(session: Pick<SessionInfo, 'state'> & Partial<Pick<SessionI
 export type WorkingMotion = 'pulse';
 
 export function workingMotion(session: Pick<SessionInfo, 'state' | 'stale'>): WorkingMotion | null {
+  // M9 fix 1254: a waking session's mark steps while it comes back.
+  if (session.state === 'waking') return 'pulse';
   if (session.state !== 'working' || session.stale) return null;
   return 'pulse';
 }
@@ -670,6 +698,9 @@ const STATE_MARKERS: Record<Exclude<SessionInfo['state'], 'working'>, string> = 
   waiting: '⋯',
   starting: '◦',
   errored: '!',
+  // M9 fix 1254: a sleeper reads as at rest, a waking one as starting.
+  asleep: '·',
+  waking: '◦',
   exited: '×',
 };
 

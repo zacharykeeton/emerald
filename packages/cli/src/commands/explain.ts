@@ -24,7 +24,11 @@ async function subject(ref: string): Promise<ExplainSubject> {
     client = await connect();
   } catch (err) {
     if (!(err instanceof CliError) || !/not running/.test(err.message)) throw err;
-    const stored = readStoredSessions().map((s) => ({ ...s, state: s.exitedAt === null ? ('idle' as const) : ('exited' as const) }));
+    // A stored sleeper (no exit, a sleep neither woken nor failed) comes back
+    // asleep when emmerd starts, so it reads asleep (M9 fix 1256).
+    const storedState = (s: { exitedAt: number | null; sleep?: { wokeAt: number | null; failed: string | null } | null }) =>
+      s.exitedAt !== null ? ('exited' as const) : s.sleep && s.sleep.wokeAt === null && s.sleep.failed === null ? ('asleep' as const) : ('idle' as const);
+    const stored = readStoredSessions().map((s) => ({ ...s, state: storedState(s) }));
     if (stored.length === 0) throw new CliError('emmerd is not running and sessions.json lists no sessions');
     const found = resolveSession(stored, ref);
     return subjectFromStored(found);
@@ -35,7 +39,7 @@ async function subject(ref: string): Promise<ExplainSubject> {
     // The kept frame (M9 fix 159): an exited session's pane shows it, so
     // the report does too. A daemon from before the request answers no
     // rows and no kept mark.
-    if (found.state === 'exited') {
+    if (found.state === 'exited' || found.state === 'asleep') {
       const screen = await client.request('pty.screen', { sessionId: found.id }).catch(() => null);
       if (screen !== null && screen.kept === true) found.screen = screen.rows;
     }

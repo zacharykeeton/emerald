@@ -78,6 +78,11 @@ export function stage({ arch = 'arm64', platform = process.platform } = {}) {
   require(path.join(shared, 'dist', 'index.js'), 'run npm run build at the repo root');
   if (prebuild !== null) require(path.join(nodePty, 'prebuilds', prebuild, 'pty.node'), 'npm install did not fetch node-pty 1.1.0');
   else require(path.join(nodePty, 'build', 'Release', 'pty.node'), 'npm ci did not build node-pty (install build-essential and python3)');
+  // M9 fix 1245: a Windows build under 22000 runs its panes on node-pty's bundled ConPTY, and a missing conpty.dll fails every spawn there.
+  if (prebuild !== null && prebuild.startsWith('win32-')) {
+    require(path.join(nodePty, 'prebuilds', prebuild, 'conpty', 'conpty.dll'), "npm install did not fetch node-pty 1.1.0's conpty (fix 1245)");
+    require(path.join(nodePty, 'prebuilds', prebuild, 'conpty', 'OpenConsole.exe'), "npm install did not fetch node-pty 1.1.0's conpty (fix 1245)");
+  }
   // M9 fix 1156: the root postinstall lays one shared conout worker over node-pty's worker per pty; a stage without it ships a daemon at about 11 MB more a pty.
   for (const rel of ['windowsConoutConnection.js', 'worker/conoutSocketWorker.js']) {
     const f = path.join(nodePty, 'lib', rel);

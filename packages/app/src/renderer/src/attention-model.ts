@@ -23,8 +23,12 @@ export const ATTENTION_STATES: ReadonlySet<AttentionState> = new Set(['needs-inp
 // M9 fix 812: a done row the idle compactor took to working reads done
 // across the compaction, so the pulse, the hush and the seen state stay and
 // its return to done is no arrival and no second chime.
-export function attentionState(session: { state: SessionState; stale?: boolean; compactFrom?: SessionInfo['compactFrom'] }): AttentionState {
+// M9 fix 1254: a row slept (or waking) from done is a result nobody has
+// looked at, so it reads done through the sleep and the wake, neither an
+// arrival, until an ack sets its sleep.from to idle.
+export function attentionState(session: { state: SessionState; stale?: boolean; compactFrom?: SessionInfo['compactFrom']; sleep?: SessionInfo['sleep'] }): AttentionState {
   if (session.state === 'working' && session.compactFrom?.state === 'done') return 'done';
+  if ((session.state === 'asleep' || session.state === 'waking') && session.sleep?.from === 'done') return 'done';
   return session.state === 'working' && session.stale === true ? 'quiet' : session.state;
 }
 
@@ -35,7 +39,8 @@ export function taskbarCounts(sessions: Iterable<Parameters<typeof attentionStat
   let working = 0;
   let live = 0;
   for (const s of sessions) {
-    if (s.state !== 'exited') live += 1;
+    // An asleep row holds no process (M9 fix 1256); a waking one does.
+    if (s.state !== 'exited' && s.state !== 'asleep') live += 1;
     if (attentionState(s) === 'working') working += 1;
   }
   return { working, live };
@@ -128,7 +133,7 @@ export function chiming(model: AttentionModel): boolean {
 // nothing changed, so a caller can skip a store update. `answering` is the
 // session the person is typing into (fix 701, answeringSession), whose
 // arrival is settled rather than announced.
-export function observe(model: AttentionModel, sessions: Iterable<{ id: string; state: SessionState; stale?: boolean; compactFrom?: SessionInfo['compactFrom']; stateSince?: number; muted?: boolean }>, answering: string | null = null): Observed {
+export function observe(model: AttentionModel, sessions: Iterable<{ id: string; state: SessionState; stale?: boolean; compactFrom?: SessionInfo['compactFrom']; stateSince?: number; muted?: boolean; sleep?: SessionInfo['sleep'] }>, answering: string | null = null): Observed {
   const seen = new Map<string, AttentionState>();
   const wanting = new Set(model.wanting);
   const hushed = new Set(model.hushed);

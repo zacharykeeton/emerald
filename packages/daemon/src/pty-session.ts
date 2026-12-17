@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
 import { spawn as ptySpawn } from 'node-pty';
 // A CommonJS bundle, so under ESM only the default import carries anything.
 import xtermHeadless from '@xterm/headless';
@@ -27,6 +28,31 @@ export interface SpawnOptions {
   env: Record<string, string>;
   cols: number;
   rows: number;
+  // Run on node-pty's bundled ConPTY (conpty.dll and OpenConsole.exe)
+  // rather than the system's; absent takes conptyChoice() (M9 fix 1245).
+  useConptyDll?: boolean;
+}
+
+// Windows 10's own ConPTY (build 19045) drops SGR 2, so Claude's dim
+// suggestion draws as typed text; the ConPTY node-pty bundles keeps it.
+// Windows 11 (build 22000 and up) keeps it too, and stays on the system
+// one (M9 fix 1245).
+export const CONPTY_DLL_BELOW_BUILD = 22000;
+
+// Which ConPTY a session takes. EMERALD_CONPTY_DLL=1 or 0 forces it on
+// Windows; off Windows there is no ConPTY and the answer is always false.
+export function conptyChoice(
+  platform: NodeJS.Platform = process.platform,
+  release: string = os.release(),
+  override: string | undefined = process.env['EMERALD_CONPTY_DLL'],
+): { dll: boolean; build: number; forced: boolean } {
+  const field = release.split('.')[2];
+  const parsed = field === undefined ? NaN : Number.parseInt(field, 10);
+  const build = Number.isFinite(parsed) ? parsed : 0;
+  if (platform !== 'win32') return { dll: false, build, forced: false };
+  if (override === '1') return { dll: true, build, forced: true };
+  if (override === '0') return { dll: false, build, forced: true };
+  return { dll: build < CONPTY_DLL_BELOW_BUILD, build, forced: false };
 }
 
 export interface EnvStamp {
@@ -268,9 +294,18 @@ export class PtySession extends EventEmitter {
   private readonly onClamp: ((text: string) => void) | undefined;
   private clampTold = false;
   private disposed = false;
+  // One entry per chunk handed to the headless terminal and not yet
+  // parsed: whether no window was attached when it arrived. The head is
+  // the chunk being parsed, since xterm parses its writes in order and
+  // calls each write's callback before it starts the next. A query reply
+  // is the daemon's to send only when its chunk came with no window, since
+  // a window attached then answers it live, and one that attaches later
+  // gets it as a replay and never answers (M9 fix 1245).
+  private readonly unattended: boolean[] = [];
 
   static spawn(opts: SpawnOptions, sessionOpts: PtySessionOptions = {}): PtySession {
     const size = clampPtySize(opts.cols, opts.rows);
+    const dll = opts.useConptyDll ?? conptyChoice().dll;
     const pty = ptySpawn(opts.file, opts.args, {
       name: 'xterm-256color',
       cols: size.cols,
@@ -278,6 +313,7 @@ export class PtySession extends EventEmitter {
       cwd: opts.cwd,
       env: opts.env,
       useConpty: true,
+      useConptyDll: dll,
     });
     // The unclamped size, so the constructor's clamp is the one that logs.
     return new PtySession(pty, { cols: opts.cols, rows: opts.rows, ...sessionOpts });
@@ -304,6 +340,14 @@ export class PtySession extends EventEmitter {
     // few screens of scrollback keep it on the resize path it is built for.
     const size = this.clamp(opts.cols ?? 80, opts.rows ?? 24);
     this.screenTerm = new Terminal({ cols: size.cols, rows: size.rows, scrollback: SCREEN_SCROLLBACK_ROWS, allowProposedApi: true });
+    // The headless terminal is fed live chunks alone, never a replay, a
+    // focus, a mouse or a paste event, so what it sends back is query
+    // replies (DA1, DA2, DSR, DECXCPR, DECRQM, DECRQSS). Node-pty's bundled
+    // ConPTY asks DA1 at start and holds the program about three seconds
+    // when nobody answers; with no window attached the daemon answers.
+    this.screenTerm.onData((reply) => {
+      if (this.unattended[0] === true) this.write(reply);
+    });
 
     pty.onData((data) => this.onData(Buffer.from(data, 'utf8')));
     pty.onExit(({ exitCode }) => this.onExit(exitCode));
@@ -434,7 +478,15 @@ export class PtySession extends EventEmitter {
     // Raw chunks as they arrive, before batching, for readers that look for
     // something in the stream (the prompt's folder) rather than render it.
     this.emit('data', chunk);
-    if (!this.exited) this.screenTerm.write(chunk);
+    if (!this.exited) {
+      // Who answers is settled now, when the output arrives, not when the
+      // reply is ready: a window attaching before the parse gets this chunk
+      // as a replay and stays silent, so the daemon must answer it.
+      this.unattended.push(this.sinks.size === 0);
+      this.screenTerm.write(chunk, () => {
+        this.unattended.shift();
+      });
+    }
     this.noteActivity();
     this.noteRate(chunk.length);
     this.pending.push(chunk);

@@ -10,6 +10,7 @@ import { sleep } from '../daemon-process.ts';
 import { QUEUED_AT_SEND, queuedLine, refuseBusy } from '../mod-route.ts';
 import type { PipeClient } from '@emerald/shared/pipe-client';
 import { resolveSession, shortId } from '../resolve.ts';
+import { wakeAndWait } from '../wake.ts';
 import { CLAUDE_ENTER_DELAY_MS } from './send.ts';
 
 // send --enter and wait in one command, with herdr's two gates: a session
@@ -179,7 +180,13 @@ export async function runPrompt(opts: PromptOptions): Promise<PromptOutcome> {
     // Subscribe before the list so no change can fall between the two.
     await client.request('subscribe', { topics: ['sessions'] });
     const { sessions } = await client.request('session.list', {});
-    const found = resolveSession(sessions, opts.ref);
+    const asFound = resolveSession(sessions, opts.ref);
+    // M9 fix 1254: held awake while the prompt runs; an older daemon refuses.
+    await client.request('session.hold', { sessionId: asFound.id }).catch(() => {});
+    if (asFound.state === 'exited') throw new CliError(`${shortId(asFound.id)} ${asFound.name} has exited; resume it first`);
+    // M9 fix 1255: a sleeper is woken and waited on; every read below is of
+    // the woken record.
+    const found = await wakeAndWait(client, asFound);
     let text = opts.text;
     if (opts.saved === true) {
       const { prompts } = await client.request('prompts.list', {});

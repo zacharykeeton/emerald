@@ -32,6 +32,11 @@ test('titleCounts leaves out exited sessions and empty panes, and counts only th
   assert.deepEqual(titleCounts(sessions, null), { sessions: 2, panes: 0, roll });
 });
 
+test('titleCounts leaves an asleep session out and keeps a waking one (M9 fix 1256)', () => {
+  const sessions = [session({ id: 'a', state: 'asleep' }), session({ id: 'b', state: 'waking' }), session({ id: 'c' })];
+  assert.equal(titleCounts(sessions, null).sessions, 2);
+});
+
 test('titleSummary reads the mock at four and drops the s at one', () => {
   assert.equal(titleSummary({ sessions: 4, panes: 4 }), '4 sessions, 4 panes on screen');
   assert.equal(titleSummary({ sessions: 1, panes: 1 }), '1 session, 1 pane on screen');

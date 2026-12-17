@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Limits, PROTOCOL_VERSION } from '@emerald/shared';
+import { Limits, PROTOCOL_VERSION, sessionsOnFronts } from '@emerald/shared';
 import { pipePathOf } from '@emerald/shared/pipe-name';
 import type { UsageEdge } from '@emerald/shared';
 import { ActivityLog, ROTATE_AT_BYTES } from './activity.ts';
@@ -31,6 +31,7 @@ import { HostsStore } from './hosts-store.ts';
 import { bashrcPath, daemonInfoPath, foldersPath, formerFoldersPath, hostsPath, loadScriptPath, logsDir, promptsPath, sessionsPath, statePath, emeraldHome } from './paths.ts';
 import { PipeServer, claimPipe } from './pipe-server.ts';
 import type { ClaimedPipe } from './pipe-server.ts';
+import { conptyChoice } from './pty-session.ts';
 import { SessionManager } from './session-manager.ts';
 import { findShells } from './shells.ts';
 import { LOAD_TICK_MS } from './load-sampler.ts';
@@ -234,6 +235,24 @@ async function main(): Promise<void> {
   // alarm can be read, and the check runs often enough to trip it.
   const staleAfter = Number(process.env['EMERALD_STALE_AFTER_MS']);
   const staleKnob = Number.isInteger(staleAfter) && staleAfter > 0 ? { staleAfterMs: staleAfter, staleCheckIntervalMs: Math.min(30_000, Math.max(500, Math.floor(staleAfter / 2))) } : {};
+  // The sleep gate's knobs (M9 fix 1254): verify:sleep's, and nothing else
+  // sets them. Each a positive integer or ignored, so the Limits hold.
+  const sleepKnob: { afterMs?: number; keepAwake?: number; floorBytes?: number; checkMs?: number; wakeTimeoutMs?: number } = {};
+  const positive = (name: string): number | null => {
+    const n = Number(process.env[name]);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  };
+  const sleepAfter = positive('EMERALD_SLEEP_AFTER_MS');
+  if (sleepAfter !== null) sleepKnob.afterMs = sleepAfter;
+  const keepAwake = positive('EMERALD_SLEEP_KEEP_AWAKE');
+  if (keepAwake !== null) sleepKnob.keepAwake = keepAwake;
+  const floorMb = positive('EMERALD_SLEEP_FREE_FLOOR_MB');
+  if (floorMb !== null) sleepKnob.floorBytes = floorMb * 1024 * 1024;
+  const sleepCheck = positive('EMERALD_SLEEP_CHECK_MS');
+  if (sleepCheck !== null) sleepKnob.checkMs = sleepCheck;
+  const wakeTimeout = positive('EMERALD_WAKE_TIMEOUT_MS');
+  if (wakeTimeout !== null) sleepKnob.wakeTimeoutMs = wakeTimeout;
+  if (Object.keys(sleepKnob).length > 0) log.info('sleep knobs set', sleepKnob);
   // The load sampler (M9 fix 300): the tick and a stub file for the
   // verify script, and the sweep method for the bench; off with
   // EMERALD_LOAD_TICK_MS=0.
@@ -275,6 +294,7 @@ async function main(): Promise<void> {
     ...(Number.isInteger(doneAfter) && doneAfter >= 0 ? { shellDoneAfterMs: doneAfter } : {}),
     ...staleKnob,
     ...loadKnob,
+    sleep: sleepKnob,
   });
   manager.restore();
   const layouts = new LayoutStore(statePath(), log);
@@ -363,6 +383,18 @@ async function main(): Promise<void> {
     onStop: () => shutdown('daemon.stop', true),
     ...(spawnEnv === null ? {} : { spawnEnv: () => spawnEnv.read() }),
     ...(Number.isInteger(levelOverride) && levelOverride > 0 ? { featureLevel: levelOverride } : {}),
+  });
+  // The sleep gate's view (M9 fix 1254): a session on a front pane of any
+  // window, or attached by a connection with no layout of its own (a remote
+  // host's window), and one an emmer wait or prompt holds, never sleeps by
+  // itself.
+  manager.setSleepView({
+    shown: () => {
+      const out = sessionsOnFronts(layouts.get());
+      for (const id of server.shownOutsideLayout()) out.add(id);
+      return out;
+    },
+    held: () => server.heldSessions(),
   });
 
   const feedSettings = feedHostSettings();
@@ -470,6 +502,12 @@ async function main(): Promise<void> {
   // Last, once a daemon.stop has a shutdown to call: the clients held
   // since the claim are served, and every one after them.
   server.attach(claimed);
+  // Which ConPTY the panes run on: bundled below build 22000 or when
+  // EMERALD_CONPTY_DLL forces it, the system's otherwise (M9 fix 1245).
+  if (process.platform === 'win32') {
+    const conpty = conptyChoice();
+    log.info(`conpty: ${conpty.dll ? 'bundled' : 'system'}`, { build: conpty.build, forced: conpty.forced });
+  }
   log.info(`emmerd ${pkg.version} listening`, { pipe: pipePath, pid: process.pid, home: emeraldHome(), hookPort: hooks.port });
 }
 

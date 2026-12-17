@@ -16,7 +16,8 @@ export interface TitleCounts {
 }
 
 export function titleCounts(sessions: Iterable<SessionInfo>, layout: Layout | null, runningShells?: ReadonlySet<string>): TitleCounts {
-  const alive = [...sessions].filter((s) => s.state !== 'exited');
+  // An asleep row holds no process either (M9 fix 1256).
+  const alive = [...sessions].filter((s) => s.state !== 'exited' && s.state !== 'asleep');
   const panes = layout === null ? 0 : listPanes(currentTab(layout)).filter((p) => p.sessionId !== null).length;
   return { sessions: alive.length, panes, roll: folderRollup({ sessions: alive }, runningShells) };
 }

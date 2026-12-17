@@ -246,6 +246,22 @@ test('readHookLog and readStoredSessions read the files, and a missing or bad fi
   assert.match(out[2]!, /was live when it last wrote sessions.json/);
 });
 
+test('explain reads a stored sleeper as asleep with the daemon down, and prints the sleep, the wake and a failure (M9 fix 1256)', () => {
+  const base = { id: SID, kind: 'claude' as const, name: 'fix-login', claudeSessionId: 'c-1', lastPrompt: null, lastReply: null, exitCode: null, lastScreen: null };
+  const sleeper = subjectFromStored({ ...base, exitedAt: null, sleep: { at: at(120), from: 'done', by: 'count', wokeAt: null, failed: null } });
+  assert.equal(sleeper.state, 'asleep');
+  assert.equal(sleeper.label, 'asleep');
+  assert.equal(sleeper.detail, 'emmerd is not running; the session was asleep and comes back asleep when emmerd starts.');
+  const lines = renderExplain(sleeper, [], 0, 'L', NOW);
+  assert.ok(lines.some((l) => /^asleep since \d\d:\d\d:\d\d, to free memory, more than the warm sessions were alive$/.test(l)), lines.join('\n'));
+  const woke = renderExplain(subjectFromStored({ ...base, exitedAt: null, sleep: { at: at(120), from: 'idle', by: 'hand', wokeAt: at(60), failed: null } }), [], 0, 'L', NOW);
+  assert.ok(woke.some((l) => /^asleep since .*, put to sleep by hand$/.test(l)));
+  assert.ok(woke.some((l) => /^woke at \d\d:\d\d:\d\d after 1m asleep$/.test(l)), woke.join('\n'));
+  const failed = renderExplain(subjectFromStored({ ...base, exitCode: null, exitedAt: at(30), sleep: { at: at(120), from: 'idle', by: 'memory', wokeAt: null, failed: 'its transcript is gone' } }), [], 0, 'L', NOW);
+  assert.ok(failed.includes('the wake failed: its transcript is gone'));
+  assert.ok(failed.some((l) => l.endsWith('to free memory, free memory under the floor')));
+});
+
 test('renderExplain says what a needs-input session waits on (M55)', () => {
   const out = renderExplain(subjectFromSession(session({ state: 'needs-input', needsInputReason: 'permission', liveTool: 'Editing session.ts' })), [], 0, 'L', NOW);
   assert.ok(out.includes('waiting on: Allow? Editing session.ts'), `the waiting line, got ${JSON.stringify(out)}`);

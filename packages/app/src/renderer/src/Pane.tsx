@@ -12,7 +12,7 @@ import { SHELL_LABELS } from '@emerald/shared';
 import type { SessionInfo, ShellId, SplitDirection, TeamMember } from '@emerald/shared';
 import type { AttentionState } from './attention-model.ts';
 import '@xterm/xterm/css/xterm.css';
-import { closeSessionHere, copyAndNote, hidePaneHere, openBeside, renameSession, resumeSession, setSessionScheme, splitHere, splitWith, startShellHere, typeInto } from './actions.ts';
+import { closeSessionHere, copyAndNote, hidePaneHere, openBeside, renameSession, resumeSession, setSessionScheme, splitHere, splitWith, startShellHere, typeInto, wakeIfAsleep } from './actions.ts';
 import { hadRecentInput } from './attention.ts';
 import { attentionState, waitOverlay } from './attention-model.ts';
 import { takeFresh } from './fresh-panes.ts';
@@ -32,7 +32,7 @@ import { TurnStateAnchor } from './TurnCard.tsx';
 import { FindBar } from './FindBar.tsx';
 import { ChatView } from './ChatView.tsx';
 import { faceOf } from './chat-model.ts';
-import { terminalMayHandle } from './keys.ts';
+import { currentPrefixText, terminalMayHandle } from './keys.ts';
 import { CTRL_V, enterSequence, isCopyKey, isModifierKey, panePastes, plainKeyFor } from './keys-model.ts';
 import { Menu } from './Menu.tsx';
 import type { MenuHeading, MenuItem, MenuSwatches } from './Menu.tsx';
@@ -68,14 +68,15 @@ import { ackable, compactPercent, contextPercentText, contextText, describeState
 import { editTab, getState, useDaemonFor, useStore } from './store.ts';
 import { browserViewSupported, fileViewSupported, otherShells } from './daemon-model.ts';
 import { createStatCache } from './path-link-cache.ts';
-import { continuedLinkHolds, joinContinuedRows, joinWrappedRows, linkPressKept, pathLinkAction, pathLinkParts, pathLinkTitle, pathLinksIn, resolvePathLink, seamIn, urlLinkTitle } from './path-links.ts';
+import { continuedLinkHolds, forwardedUrl, joinContinuedRows, joinWrappedRows, linkPressKept, loopbackForward, pathLinkAction, pathLinkParts, pathLinkTitle, pathLinksIn, resolvePathLink, seamIn, urlLinkTitle } from './path-links.ts';
 import type { JoinedLine, PathLink } from './path-links.ts';
 import type { FileStat } from '../../preload/api.ts';
 import { TokensArrow, TokensText } from './TokensText.tsx';
 import { RollingFigure } from './RollingFigure.tsx';
-import { HushButton } from './HushButton.tsx';
+import { HushButton, MutedMark } from './HushButton.tsx';
 import { feed } from './terminal-feed.ts';
 import { osc52Text } from './osc52-model.ts';
+import { holdReplies } from './terminal-replies.ts';
 import type { Fit } from './mirror-model.ts';
 import { PaneNote } from './CheatSheet.tsx';
 import { PANES, fileViewAt } from './tabs-model.ts';
@@ -103,6 +104,10 @@ const clockTime = (at: number): string => new Date(at).toLocaleTimeString([], { 
 // How long the exited notice (M9 fix 313) stays up after the last blocked
 // key or paste, each one restarting the same four seconds.
 const EXITED_NOTICE_MS = 4000;
+
+// The states with no process of the pane's own behind them (M9 fix 1255):
+// the pane reattaches when the session moves from one to any other.
+const deadState = (st: string): boolean => st === 'exited' || st === 'asleep' || st === 'waking';
 
 // One leaf of the split tree: a terminal on a session, or a picker when the
 // pane is empty. Clicking anywhere in it makes it the focused pane; a right
@@ -380,7 +385,7 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
   const sessionStyle = session === undefined ? undefined : colorStyle(session);
   const rootStyle = textVars === null ? sessionStyle : ({ ...sessionStyle, ...textVars } as CSSProperties);
   const team = session === undefined ? null : teamCounts(session);
-  useSqueeze(titleRef, 11, '.pane-state, .pane-context', [layout?.revision ?? 0, zoomedPaneId, session?.name, label?.text, team?.out, team?.returned, team?.shells, session?.cwd, session === undefined ? null : contextText(session), session === undefined ? null : tokensText(session), session?.costUsd ?? null, figure?.row ?? null, session === undefined ? null : tasksText(session), clock?.words ?? null, renaming], renaming);
+  useSqueeze(titleRef, 11, '.pane-state, .pane-context', [layout?.revision ?? 0, zoomedPaneId, session?.name, label?.text, team?.out, team?.returned, team?.shells, session?.cwd, session === undefined ? null : contextText(session), session === undefined ? null : tokensText(session), session?.costUsd ?? null, figure?.row ?? null, session === undefined ? null : tasksText(session), clock?.words ?? null, renaming, session?.muted], renaming);
   // The session's colour on the pane as well as its title (M9 fix 43): the
   // focus ring is the pane's ::after, so it reads the variable from here.
   // An empty pane and a session with no colour keep the amber.
@@ -472,6 +477,8 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
               {session?.name ?? sessionId}
             </span>
           )}
+          {/* M9 fix 1258: a muted session says so after its name, as its row does; it goes with the name in a squeeze. */}
+          {session?.muted === true && <MutedMark className="pane-muted" />}
           {/* A plain shell shows no state (hasState); an unknown session says so. The mark before the name is the one motion (M46). */}
           {(session === undefined || hasState(session) || lost) && (
             // The word opens the turn card (M73 task 4), which carries the state's sentence and the terminal title its tooltip did.
@@ -551,7 +558,7 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
             if (item.shell !== undefined) return [];
             const row: MenuItem = {
               label: item.label,
-              hint: menuHint(item),
+              hint: menuHint(item, currentPrefixText()),
               disabled: item.disabled,
               title: item.title,
               separator: item.separator,
@@ -1026,7 +1033,10 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
   const [kept, setKept] = useState(false);
   const daemonPid = daemon?.pid ?? null;
   useEffect(() => {
-    if (sessionState !== 'exited' || daemonPid === null) {
+    // M9 fix 1255: a sleeper's frame is kept too, and the dim holds
+    // through the wake, so waking leaves the value as it was.
+    if (sessionState === 'waking') return;
+    if ((sessionState !== 'exited' && sessionState !== 'asleep') || daemonPid === null) {
       setKept(false);
       return;
     }
@@ -1062,6 +1072,9 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
   const blockedRef = useRef<() => boolean>(() => false);
   blockedRef.current = () => {
     if (lost) return true;
+    // M9 fix 1255: asleep or waking, nothing typed is held or replayed;
+    // the exited notice is exited's alone.
+    if (sessionState === 'asleep' || sessionState === 'waking') return true;
     if (sessionState !== 'exited') return false;
     setNotice(true);
     if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
@@ -1143,9 +1156,12 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
   // A resumed session has a new PTY behind the same id. The daemon does not
   // move attachments over, so when the session leaves `exited` this pane
   // starts over: clear the dead process's screen and attach to the new one.
+  // M9 fix 1255: asleep and waking are dead to this pane too, so it keeps
+  // the kept frame dimmed through the wake and goes live, the new ring
+  // replayed, at the SessionStart.
   const wasExited = useRef(false);
   useEffect(() => {
-    if (wasExited.current && sessionState !== undefined && sessionState !== 'exited') {
+    if (wasExited.current && sessionState !== undefined && !deadState(sessionState)) {
       console.log(`[emerald] session ${sessionId.slice(0, 8)} resumed, re-attaching`);
       reattachRef.current?.();
       // M9 fix 313: the notice is never up from the exit itself, so a
@@ -1153,8 +1169,19 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
       if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
       setNotice(false);
     }
-    wasExited.current = sessionState === 'exited';
+    wasExited.current = sessionState !== undefined && deadState(sessionState);
   }, [sessionState, sessionId]);
+
+  // M9 fix 1255: a sleeper put in front wakes (a tab switch, a window to
+  // the front, a drop, a split, a reload); the state is read through a ref
+  // so a hand sleep of a session already on screen holds until the next
+  // touch. The third key wakes the one in front once its session arrives.
+  const stateRef = useRef(sessionState);
+  stateRef.current = sessionState;
+  const sessionKnown = session !== undefined;
+  useEffect(() => {
+    if (inFront && stateRef.current === 'asleep') void wakeIfAsleep(sessionId);
+  }, [inFront, sessionId, sessionKnown]);
 
   // A new text size changes the cell size, so the PTY gets fewer or more
   // columns for the same box.
@@ -1202,6 +1229,8 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
   const shadeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!focused) return;
+    // M9 fix 1255: a click into a sleeper's pane wakes it.
+    if (stateRef.current === 'asleep') void wakeIfAsleep(sessionId);
     if (shaded && autoShade) {
       liftByPerson(paneId, session);
       return;
@@ -1753,17 +1782,41 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
   // alone, the whole URI from any of its rows; without a handler xterm asked
   // with confirm() and opened a window on any click. The bodies are the
   // WebLinksAddon's below.
+  // M9 fix 1257: on a remote pane a loopback link is the host's own port, so
+  // main forwards it over a second ssh first and the page opens on the
+  // forward's 127.0.0.1 address; every other link opens as it always has.
+  const remoteForward = (uri: string): { host: string; target: 'localhost' | '127.0.0.1' | '[::1]'; port: number } | null => {
+    const remote = getState().sessions.get(sessionId)?.host;
+    if (remote === undefined) return null;
+    const fwd = loopbackForward(uri);
+    return fwd === null ? null : { host: remote, ...fwd };
+  };
+  const openUrl = (uri: string): void => {
+    const fail = (err: unknown) => console.warn('[emerald] open link failed', err);
+    const open = (url: string): void => {
+      if (browserViewSupported(getState().daemon)) void openBeside({ kind: 'browser', url }, paneIdRef.current).catch(fail);
+      else void window.emerald.files.openExternal(url).catch(fail);
+    };
+    const fwd = remoteForward(uri);
+    if (fwd === null) {
+      open(uri);
+      return;
+    }
+    window.emerald.hostForward(fwd.host, fwd.target, fwd.port).then(({ localPort }) => open(forwardedUrl(uri, localPort)), failedToast('forward', 'forward link'));
+  };
+  const linkTitle = (uri: string): string => {
+    const fwd = remoteForward(uri);
+    return urlLinkTitle(uri, browserViewSupported(getState().daemon), fwd === null ? undefined : { host: fwd.host, port: fwd.port });
+  };
   const urlLink = {
     allowNonHttpProtocols: false,
     activate: (ev: MouseEvent, uri: string) => {
       if (!ev.ctrlKey) return;
-      const fail = (err: unknown) => console.warn('[emerald] open link failed', err);
-      if (browserViewSupported(getState().daemon)) void openBeside({ kind: 'browser', url: uri }, paneIdRef.current).catch(fail);
-      else void window.emerald.files.openExternal(uri).catch(fail);
+      openUrl(uri);
     },
     hover: (_ev: MouseEvent, uri: string) => {
       host.dataset['link'] = uri;
-      host.title = urlLinkTitle(uri, browserViewSupported(getState().daemon));
+      host.title = linkTitle(uri);
     },
     leave: () => {
       delete host.dataset['link'];
@@ -1977,14 +2030,12 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
     new WebLinksAddon(
       (ev, uri) => {
         if (!ev.ctrlKey) return;
-        const fail = (err: unknown) => console.warn('[emerald] open link failed', err);
-        if (browserViewSupported(getState().daemon)) void openBeside({ kind: 'browser', url: uri }, paneIdRef.current).catch(fail);
-        else void window.emerald.files.openExternal(uri).catch(fail);
+        openUrl(uri);
       },
       {
         hover: (_ev, uri) => {
           host.dataset['link'] = uri;
-          host.title = urlLinkTitle(uri, browserViewSupported(getState().daemon));
+          host.title = linkTitle(uri);
         },
         leave: () => {
           delete host.dataset['link'];
@@ -2189,6 +2240,9 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
     if (text !== null && feedHandle.copies()) copyAndNote(text, paneIdRef.current);
     return true;
   });
+  // M9 fix 1245: a terminal query is answered once, live, by the first pane
+  // on the session; a replay's queries were answered when they came.
+  holdReplies(term, () => feedHandle.copies());
   const refit = () => feedHandle.report(propose());
   // A new PTY behind the same id: the feed clears every terminal on the
   // session and attaches once for them all.

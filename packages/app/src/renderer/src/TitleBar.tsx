@@ -91,7 +91,8 @@ export function TitleBar() {
   // (M73 task 3); the roster's span is the one no-drag spot on the row.
   const counts = layout === null ? null : titleCounts(sessions.values(), layout, runningShells);
   const summary = counts === null ? null : titleSummary(counts);
-  const alive = [...sessions.values()].filter((s) => s.state !== 'exited');
+  // An asleep row holds no process either (M9 fix 1256).
+  const alive = [...sessions.values()].filter((s) => s.state !== 'exited' && s.state !== 'asleep');
   // The gem's rare glint (M9 fix 571) stands in for the rows' marks while
   // the sidebar is collapsed and something works.
   const glint = titleGlint(skin, sidebarCollapsed, sessions.values());

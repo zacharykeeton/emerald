@@ -17,6 +17,7 @@ import { EmptyPane } from './EmptyPane.tsx';
 import { ClockIcon, ContextIcon } from './icons.tsx';
 import { ContextView, ContextViewTitle } from './ContextView.tsx';
 import { Menu } from './Menu.tsx';
+import { currentPrefixText } from './keys.ts';
 import { menuHint, viewPaneMenu } from './pane-menu-model.ts';
 import type { PaneMenuRun } from './pane-menu-model.ts';
 import { registerPaneMenu } from './pane-menus.ts';
@@ -386,7 +387,7 @@ export function ViewPane({ paneId, view, focused, onlyPane, shown }: Props) {
           data={{ 'pane-id': paneId }}
           items={menuItems.map((item) => ({
             label: item.label,
-            hint: menuHint(item),
+            hint: menuHint(item, currentPrefixText()),
             disabled: item.disabled,
             title: item.title,
             separator: item.separator,

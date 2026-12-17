@@ -66,6 +66,28 @@ export const Limits = {
   // started with args has no prompt wrapper) gets nothing after this long,
   // since a line typed blind lands somewhere nobody can see.
   resumeTypeTimeoutMs: 10_000,
+  // M9 fix 1254: an idle Claude sleeps only after this long untouched, so a
+  // session in use is never ended; no verify script's session lives this
+  // long, which keeps every harness session awake unless the run sets its
+  // own age.
+  sleepAfterMs: 4 * 60 * 60 * 1000,
+  // M9 fix 1254: the most recently touched Claude sessions that never sleep
+  // by count; past this many alive, the one touched longest ago sleeps.
+  sleepKeepAwake: 6,
+  // M9 fix 1254: free memory (os.freemem) under this lifts the count's
+  // exemption, never the age.
+  sleepFreeFloorBytes: 2 * 1024 * 1024 * 1024,
+  // M9 fix 1254: the sleep gate's tick; one session at most per tick, so
+  // memory is read again before the next.
+  sleepCheckMs: 60 * 1000,
+  // M9 fix 1255: a waking Claude that has not posted its SessionStart in
+  // this long has failed its wake; nine times the slowest of the 32 resumes
+  // read off this PC's emmerd logs (6.8 s).
+  wakeTimeoutMs: 60 * 1000,
+  // How long a wake waits for the slept process to end before it fails
+  // with "its old process did not end" (M9 fix 1255), since two Claudes on
+  // one transcript is the one thing a wake must never make.
+  sleepEndMs: 5000,
   // How many commits a session keeps (M49); the oldest go first. The
   // Commits tab shows 80 commits, so this covers a long day with room.
   commitsKept: 200,

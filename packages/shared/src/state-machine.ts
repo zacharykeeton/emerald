@@ -1,5 +1,5 @@
 import { isSessionId } from './session.ts';
-import type { ContextBreakdown, ContextWindow, NeedsInputReason, SessionCache, SessionCommit, SessionInfo, SessionKind, SessionSpan, SessionState, SessionTask, SessionTaskStatus, SessionTokens, SessionTouched, ShellCommand, TeamMember, WaitingTask } from './session.ts';
+import type { ContextBreakdown, ContextWindow, NeedsInputReason, SessionCache, SessionCommit, SessionInfo, SessionKind, SessionSleep, SessionSpan, SessionState, SessionTask, SessionTaskStatus, SessionTokens, SessionTouched, ShellCommand, TeamMember, WaitingTask } from './session.ts';
 import { Limits } from './limits.ts';
 import { ackable, folderName, runningKind, staleSince, titleGlyph, titleText } from './session-label.ts';
 import { askInput, askWords, toolPhrase } from './tool-phrase.ts';
@@ -89,6 +89,10 @@ export interface HookPayload {
   // Stop: the background tasks (subagents and shells) still running when
   // the turn ended. Claude Code wakes the agent again when one finishes.
   background_tasks?: unknown;
+  // Stop and SubagentStop: one entry per timer the session has pending
+  // (CronCreate, ScheduleWakeup, /loop), empty when none is set (M9 fix
+  // 1254); a sleep would end them, so the sleep gate reads the count.
+  session_crons?: unknown;
   // StatusLine is not a Claude Code hook: it is the JSON Claude Code hands
   // its status line command after every turn, posted to the sink by the
   // wrapper the hooks installer sets, with hook_event_name added.
@@ -154,6 +158,11 @@ export type SessionEvent =
   | { type: 'tasks'; tasks: SessionTask[]; at: number }
   // The daemon's periodic timer; flags a working session with no news.
   | { type: 'stale-check'; at: number; staleAfterMs: number }
+  // M9 fix 1254: the daemon ended an idle Claude's process to free memory
+  // (or the person asked, by 'hand'); the record and its screen stay.
+  | { type: 'sleep'; by: SessionSleep['by']; at: number }
+  // M9 fix 1255: the wake of an asleep session failed, with its reason.
+  | { type: 'wake-failed'; reason: string; at: number }
   // A FinalTerm mark off the shell's PTY bytes (OSC 133, M9 fix 196): C
   // at the Enter that starts a command, D with the exit code at the
   // prompt after it (null when the prompt followed no command), A before
@@ -162,8 +171,8 @@ export type SessionEvent =
   | { type: 'shell-mark'; mark: 'A' | 'C' | 'D'; code: number | null; at: number; doneAfterMs: number }
   // The daemon read Claude Code's folder trust dialog on the screen of a starting session, or read it gone (M9 fix 808).
   | { type: 'trust'; shown: boolean; at: number }
-  // The daemon read Claude Code's switch confirmation on the screen of a Claude at rest, or read it gone (M9 fix 976).
-  | { type: 'switch'; shown: boolean; at: number };
+  // The daemon read Claude Code's switch confirmation on the screen of a Claude at rest or working, or read it gone (M9 fix 976); back says the dialog was raised mid-turn, so its going puts the row back to working (M9 fix 1247).
+  | { type: 'switch'; shown: boolean; at: number; back?: 'working' };
 
 // applied-agent (M61): a known subagent's own Bash call, which the daemon
 // reads for where the agent works and what it committed and which touches
@@ -401,6 +410,10 @@ export function reduce(session: SessionInfo, event: SessionEvent): SessionInfo {
     case 'ack':
       // A plain shell's failed command (M9 fix 196) is looked at the same
       // way; a Claude's errored waits for the next prompt.
+      // A row slept from done is a result nobody looked at (M9 fix 1254):
+      // the look ends its pulse and the wake then lands at idle, and the
+      // row stays asleep or waking.
+      if ((session.state === 'asleep' || session.state === 'waking') && session.sleep?.from === 'done') return { ...session, sleep: { ...session.sleep, from: 'idle' } };
       return ackable(session) ? transition(session, 'idle', event.at) : session;
     case 'shell-mark':
       return reduceShellMark(session, event);
@@ -416,6 +429,21 @@ export function reduce(session: SessionInfo, event: SessionEvent): SessionInfo {
       const since = staleSince(session);
       return event.at - since >= event.staleAfterMs ? { ...session, stale: true, staleThresholdMs: event.staleAfterMs } : session;
     }
+    case 'sleep': {
+      // M9 fix 1254: only a row at rest sleeps. The conversation's span
+      // stays open: the wake's SessionStart carries the same id and
+      // openSpan continues it, so a sleep does not split the graph's block.
+      if (session.state !== 'done' && session.state !== 'idle') return session;
+      const sleep: SessionSleep = { at: event.at, from: session.state, by: event.by, wokeAt: null, failed: null };
+      return { ...transition(session, 'asleep', event.at, null), pid: null, stale: false, team: [], waitingOn: [], sleep };
+    }
+    case 'wake-failed': {
+      // M9 fix 1255: a wake that never came up leaves the row exited with
+      // its reason, for a Resume by hand.
+      if (session.state !== 'asleep' && session.state !== 'waking') return session;
+      const sleep: SessionSleep = session.sleep ? { ...session.sleep, failed: event.reason } : { at: event.at, from: 'idle', by: 'count', wokeAt: null, failed: event.reason };
+      return { ...transition(closeSpan(session, event.at), 'exited', event.at), pid: null, exitCode: null, sleep };
+    }
     case 'trust':
       // Only a starting row takes the dialog, and only the dialog's own
       // ask goes back to starting, so a read that lands after the
@@ -426,9 +454,14 @@ export function reduce(session: SessionInfo, event: SessionEvent): SessionInfo {
       // Only a row at rest takes the dialog, and only the dialog's own ask
       // goes back, to waiting when its list still runs, else idle: an
       // answer is a look, so a done row does not go back to done (M9 fix
-      // 976).
-      if (event.shown) return session.state === 'idle' || session.state === 'done' || session.state === 'waiting' ? transition(session, 'needs-input', event.at, 'switch') : session;
-      return session.state === 'needs-input' && session.needsInputReason === 'switch' ? transition(session, session.waitingOn.length > 0 ? 'waiting' : 'idle', event.at, null) : session;
+      // 976). A working row takes it too (M9 fix 1247), the dialog raised
+      // mid-turn, and its going puts the row back to working, since the
+      // turn streamed on behind it; transition keeps liveReply, liveTool
+      // and liveVerb through both moves, needs-input counting as mid-turn.
+      if (event.shown) return session.state === 'idle' || session.state === 'done' || session.state === 'waiting' || session.state === 'working' ? transition(session, 'needs-input', event.at, 'switch') : session;
+      if (session.state !== 'needs-input' || session.needsInputReason !== 'switch') return session;
+      if (event.back === 'working') return transition(session, 'working', event.at, null);
+      return transition(session, session.waitingOn.length > 0 ? 'waiting' : 'idle', event.at, null);
     default:
       return session;
   }
@@ -506,6 +539,13 @@ function reduceHook(session: SessionInfo, payload: HookPayload, at: number): Ses
   // unbinding, the transcript), the state and its clock do not, and the
   // team, the pause list and the ask stay as the exit left them (M9 fix
   // 506), so a late Agent or Stop counts no agents on a gone row.
+  // M9 fix 1254: every hook on an asleep row is dropped whole, the ended
+  // process's late SessionEnd and StatusLine above all. A waking row takes
+  // only the new process's SessionStart: a touch right after a sleep can
+  // meet the old process's SessionEnd, which leave would put at idle
+  // before the new process is up.
+  if (session.state === 'asleep') return session;
+  if (session.state === 'waking' && payload.hook_event_name !== 'SessionStart') return session;
   if (session.state === 'exited') {
     const applied = reduceLiveHook(session, payload, at);
     return { ...applied, state: 'exited', stateSince: session.stateSince, pid: null, team: session.team, waitingOn: session.waitingOn, needsInputReason: session.needsInputReason };
@@ -535,6 +575,10 @@ function reduceLiveHook(session: SessionInfo, payload: HookPayload, at: number):
   // Any accepted event proves the session is alive, whatever it says.
   let next: SessionInfo = { ...session, lastEventAt: at, stale: false, staleThresholdMs: null };
   const name = payload.hook_event_name;
+  // M9 fix 1254: a Stop and a SubagentStop say how many timers Claude has
+  // pending; nothing else writes the count, so a stale one can only keep a
+  // session awake.
+  if ((name === 'Stop' || name === 'SubagentStop') && Array.isArray(payload.session_crons)) next = { ...next, timers: payload.session_crons.length };
   // Every hook says where the transcript is; the first one binds it and a
   // --resume's SessionStart says the same file again (M47). A new file is
   // a new conversation, whose claude.ai session (M58) is read afresh.
@@ -603,6 +647,12 @@ function reduceLiveHook(session: SessionInfo, payload: HookPayload, at: number):
     // or a new one after the last is closed.
     if (isSessionId(payload.session_id)) next = openSpan(next, session, payload.session_id, at);
     // A new conversation (a clear, a resume, a fork) sent nothing out yet.
+    // M9 fix 1255: a woken session lands where it slept, so one that
+    // finished unlooked-at comes back done, and the wake is stamped.
+    if (session.state === 'waking') {
+      const woke = transition(clearTeam(next), session.sleep?.from ?? 'idle', at, null);
+      return session.sleep ? { ...woke, sleep: { ...session.sleep, wokeAt: at } } : woke;
+    }
     return transition(clearTeam(next), 'idle', at, null);
   }
   if (name !== undefined && TEAM_EVENTS.has(name)) return reduceTeam(next, payload, at);
@@ -641,6 +691,8 @@ function reduceLiveHook(session: SessionInfo, payload: HookPayload, at: number):
     // The parent's own call answers nothing an agent asked: the prompt
     // stays on show until the agent's own event lands (M9 fix 109).
     if (name !== 'UserPromptSubmit' && awaitsAgent(next)) return next;
+    // The turn goes on behind the switch dialog, and none of its tool hooks answers it (M9 fix 1247).
+    if (name !== 'UserPromptSubmit' && next.state === 'needs-input' && next.needsInputReason === 'switch') return next;
     // A compaction of a row at rest (M9 fix 812, automatic; M9 fix 994, a
     // typed /compact, which Claude Code 2.1.306 runs with no prompt hook
     // and no Stop): the PreCompact found it idle, waiting or done, and its

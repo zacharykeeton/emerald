@@ -129,13 +129,13 @@ const { block, blocksRun, partial } = blockRunner([
   { name: 'question', fixes: ['777', '801', '802', '803', '845', '879', '1057'], needs: ['stub'] },
   { name: 'ask-once', fixes: ['801', '880'], needs: ['stub'] },
   { name: 'ask-tabs', fixes: ['922', '959'], needs: ['stub'] },
-  { name: 'switch', fixes: ['976', '1004'], needs: ['stub'] },
+  { name: 'switch', fixes: ['976', '1004', '1247'], needs: ['stub'] },
   { name: 'btw', fixes: ['1005', '1058', '1134'], needs: ['stub'] },
   { name: 'box', fixes: ['779', '780', '809', '810', '811', '846', '957', '1193'], needs: [] },
   { name: 'send', fixes: ['781', '782', '783', '784', '921', '980', '1002', '1003', '1059', '1060'], needs: [] },
   { name: 'chips', fixes: ['785', '786'], needs: [] },
   { name: 'model-names', fixes: ['1150'], needs: [] },
-  { name: 'pane-model', fixes: ['1222', '1223', '1237'], needs: [] },
+  { name: 'pane-model', fixes: ['1222', '1223', '1237', '1246', '1247'], needs: [] },
   { name: 'review-base', fixes: ['790'], needs: [] },
   { name: 'mod-ask', fixes: ['774', '775'], needs: [] },
   { name: 'notes', fixes: ['805'], needs: [] },
@@ -3638,6 +3638,57 @@ try {
     await typeRaw(stubId, '\r');
     await waitRecord(stubId, (r) => r.command?.state !== 'running', 'fix 1004: the third Read-Host ended at the prompt', 10000);
     step('fix 1004: the digitless switch card says it sends the arrows and Enter, and the sidebar card offers Yes and No and answers by the pointer');
+    // (d) M9 fix 1247: the same dialog raised mid-turn, as Claude Code
+    // 2.1.346 draws it over an empty prompt box (shared's
+    // trust-dialog.test.ts REAL_2_1_346, from its first rule down), puts the
+    // working row at needs input, holds through a tool hook of the turn
+    // going on behind it, and goes back to working when it is answered. The
+    // glyphs are built from their code points so the typed line is ASCII.
+    await post({ hook_event_name: 'UserPromptSubmit', prompt: 'work through a switch' });
+    await waitRecord(stubId, (r) => r.state === 'working', 'fix 1247: the stub working', 5000);
+    {
+      const R = `([string]${c('2500')} * 60)`;
+      const lines = [
+        R,
+        "'  Switch model?'",
+        "'  Your next response will be slower and use more tokens'",
+        "''",
+        "'  This conversation is cached for the current model. Switching to Opus'",
+        "'  5.5 means the full history gets re-read.'",
+        "''",
+        `('  ' + ${c('276F')} + ' 1. Yes, switch to Opus 5.5')`,
+        "'    2. No, go back'",
+        "''",
+        `('  enter to confirm ' + ${c('00B7')} + ' esc to cancel')`,
+        "''",
+        R,
+        `([string]${c('276F')})`,
+        R,
+        `('  ' + ${c('23F8')} + ' manual mode on                                   ' + ${c('25D0')} + ' medium ' + ${c('00B7')} + ' /effort')`,
+      ];
+      await typeRaw(stubId, `cls; foreach ($r1247 in @(${lines.join(', ')})) { Write-Host $r1247 }; $k = [Console]::ReadKey($true); cls; Write-Host -NoNewline ('got1247 ' + $k.KeyChar); Read-Host | Out-Null\r`);
+    }
+    await waitRecord(stubId, (r) => r.state === 'needs-input' && r.needsInputReason === 'switch', 'fix 1247: the record at needs-input/switch mid-turn', 5000);
+    await s.waitFor(`!!${q(cardSel + ' .chat-ask-option[data-key="2"]')}`, 'fix 1247: the mid-turn ask card with its two options', 10000);
+    const d = await readCard();
+    console.log(`[verify] fix 1247: the mid-turn dialog's card reads ${JSON.stringify(d)}`);
+    expect(d.heading === 'Switch model?', `fix 1247: the mid-turn card's heading is the dialog's title, got ${JSON.stringify(d.heading)}`);
+    expect(JSON.stringify(d.keys) === JSON.stringify(['1', '2', 'esc']), `fix 1247: the mid-turn card's keys, got ${JSON.stringify(d.keys)}`);
+    expect(d.badge === 'needs input: confirm a switch', `fix 1247: the row's badge, got ${JSON.stringify(d.badge)}`);
+    expect(d.disabled, `fix 1247: the box disabled under the card, got ${JSON.stringify(d)}`);
+    await post({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } });
+    await sleep(1000);
+    {
+      const r = await record(stubId);
+      expect(r?.state === 'needs-input' && r?.needsInputReason === 'switch', `fix 1247: a tool hook of the turn leaves the row at needs-input/switch, got ${brief(r)}`);
+    }
+    await s.evalJs(`${q(cardSel + ' .chat-ask-option[data-key="2"]')}.click()`);
+    await waitCursorRow(stubId, (row) => row.trim().endsWith('got1247 2'), 'fix 1247: the stub got the No key');
+    await waitRecord(stubId, (r) => r.state === 'working', 'fix 1247: the record back at working once the dialog went', 5000);
+    await s.waitFor(`!${q(cardSel)}`, 'fix 1247: the mid-turn card gone', 5000);
+    await typeRaw(stubId, '\r');
+    await waitRecord(stubId, (r) => r.command?.state !== 'running', 'fix 1247: the Read-Host ended at the prompt', 10000);
+    step("fix 1247: a Switch model? raised mid-turn puts the row at needs input with its card, holds through a tool hook, and goes back to working when it goes");
     await post({ hook_event_name: 'Stop', stop_hook_active: false });
     // A Stop after the resume above leaves the row at idle, as at the start.
     await waitRecord(stubId, (r) => r.state === 'done' || r.state === 'idle', 'fix 976: the stub at rest at the block\'s end', 5000);
@@ -4785,6 +4836,17 @@ try {
     }
     await postNames({ hook_event_name: 'StatusLine', model: { id: 'claude-fable-5-3', display_name: 'Fable 5.3' } });
     await waitChipWord('Fable 5.3');
+    {
+      // M9 fix 1237: the pick's send resolves after its hold (up to
+      // PICK_SETTLE_MS past the Enter), and the learning starts there, so
+      // the menu is opened only once the name is learned. Read before it,
+      // the rows beat the learning on a quiet box and failed every run at
+      // the batch 1245 close-out, on the base commit too.
+      const keptBy = Date.now() + 3000;
+      while (Date.now() < keptBy && (await s.evalJs(`localStorage.getItem('emerald.modelNames')`)) !== '{"fable":"Fable 5.3"}') await sleep(100);
+      const kept = await s.evalJs(`localStorage.getItem('emerald.modelNames')`);
+      expect(kept === '{"fable":"Fable 5.3"}', `the learned name kept per profile, got ${JSON.stringify(kept)}`);
+    }
     await open();
     {
       const rs = await rows();
@@ -4792,12 +4854,6 @@ try {
       expect(JSON.stringify(rs.map((r) => r.label)) === JSON.stringify(want), `the fable row renamed Fable 5.3, got ${JSON.stringify(rs.map((r) => r.label))}`);
       expect(JSON.stringify(ticks(rs)) === '["Fable 5.3"]', `Fable 5.3 ticked alone, got ${JSON.stringify(ticks(rs))}`);
       expect(rs.every((r) => r.line !== 'Current model'), `no Current model row, got ${JSON.stringify(rs)}`);
-      // M9 fix 1237: the pick's send resolves after its hold (up to
-      // PICK_SETTLE_MS past the Enter), and the learning starts there.
-      const keptBy = Date.now() + 3000;
-      while (Date.now() < keptBy && (await s.evalJs(`localStorage.getItem('emerald.modelNames')`)) !== '{"fable":"Fable 5.3"}') await sleep(100);
-      const kept = await s.evalJs(`localStorage.getItem('emerald.modelNames')`);
-      expect(kept === '{"fable":"Fable 5.3"}', `the learned name kept per profile, got ${JSON.stringify(kept)}`);
     }
     await close();
     await postNames({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' } });
@@ -5016,8 +5072,9 @@ try {
     step("fix 1223: a pick over a draft in Claude Code's input refuses with the pane's note and types nothing");
 
     // 8. M9 fix 1237: Claude Code's "Switch model?" drawn mid-turn above an
-    // empty prompt box (2.1.340's shape, chat-model.test.ts's
-    // MID_TURN_SWITCH). The stub draws it and waits on one key, so a pick
+    // empty prompt box (2.1.340's rows, chat-model.test.ts's
+    // MID_TURN_SWITCH, with 2.1.346's lower-case footer, M9 fix 1246). The
+    // stub draws it and waits on one key, so a pick
     // that typed would show `got1237 /`. The glyphs are built from their
     // code points so the typed line is ASCII.
     await post({ hook_event_name: 'UserPromptSubmit', prompt: 'work through a switch' });
@@ -5035,7 +5092,7 @@ try {
         "('  ' + [char]0x276F + ' 1. Yes, switch to Haiku 5.5')",
         "'    2. No, go back'",
         "''",
-        "('  Enter to confirm ' + [char]0x00B7 + ' Esc to cancel')",
+        "('  enter to confirm ' + [char]0x00B7 + ' esc to cancel')",
         "''",
         R,
         '([string][char]0x276F)',
@@ -5051,13 +5108,19 @@ try {
       expect(await dialogUp(), `fix 1237: the stub draws the switch dialog, got ${JSON.stringify(await lastRows())}`);
     }
     const refusal1237 = "Claude Code is asking 'Switch model?'; answer it first";
+    // M9 fix 1247: the daemon now reads the dialog mid-turn and puts the
+    // row at needs-input/switch, so the title's menu opens with every row
+    // disabled (fix 1223's step 6) and the pick never reaches sendPick; the
+    // chip's pick below still does, and its read of the dialog refuses it.
+    await waitRecord(id, (r) => r.state === 'needs-input' && r.needsInputReason === 'switch', 'fix 1247: the 1237 stub at needs-input/switch', 5000);
     await open();
-    await pickRow('Haiku 5.5');
-    try {
-      await s.waitFor(`${q(note)}?.textContent === ${JSON.stringify(refusal1237)}`, "fix 1237: the pane's note on the title's pick", 4000);
-    } catch (err) {
-      throw new Error(`${err.message}: got ${JSON.stringify(await s.evalJs(`${q(note)}?.textContent ?? null`))}, rows ${JSON.stringify(await lastRows())}`);
+    {
+      const r = await read();
+      const items = r.rows.filter((x) => !x.heading);
+      const why = 'Answer what it is waiting on first';
+      expect(items.length > 0 && items.every((x) => x.disabled && x.title === why), `fix 1247: every title row disabled with ${why} while the switch dialog is up mid-turn, got ${JSON.stringify(items)}`);
     }
+    await close();
     await toChat(pmPane);
     await s.evalJs(`${q(paneSel(pmPane) + ' .chat-chip[data-chip="model"]')}.click()`);
     await s.waitFor(`!!document.querySelector('.menu.chat-model-menu')`, 'fix 1237: the chat model menu', 3000);
@@ -5072,12 +5135,13 @@ try {
     expect(await dialogUp(), `fix 1237: the dialog still up, got ${JSON.stringify(await lastRows())}`);
     await typeRaw(id, '2');
     await waitCursorRow(id, (row) => row.trim().endsWith('got1237 2'), 'fix 1237: the stub got the No key');
+    await waitRecord(id, (r) => r.state === 'working', 'fix 1247: the 1237 stub back at working once the dialog went', 5000);
     await typeRaw(id, '\r');
     await post({ hook_event_name: 'Stop', stop_hook_active: false });
     await waitRecord(id, (r) => ['idle', 'done'].includes(r.state), 'the 1237 stub idle after its Stop', 5000);
     await s.evalJs(`${q(paneSel(pmPane) + ' .pane-face-toggle')}.click()`);
     await s.waitFor(`(${q(paneSel(pmPane))}.dataset.face ?? null) === null`, 'the 1237 stub back on the terminal face', 5000);
-    step("fix 1237: a pick from the title and from the chip while Claude Code's Switch model? dialog is up mid-turn refuses with the dialog's title and types nothing into it");
+    step("fix 1237: while Claude Code's Switch model? dialog is up mid-turn the title's menu is disabled (the row at needs input, fix 1247) and the chip's pick refuses with the dialog's title, and nothing is typed into it");
 
     if (before !== null) await bindPane(pmPane, before);
   });

@@ -3,6 +3,7 @@ import type { WebContents } from 'electron';
 import { BROWSER_PARTITION, FIRST_WINDOW_ID, frontWindow, HOSTS_LEVEL, hostNameOf, isLocalPageUrl, LOCAL_PAGE_SCHEME, mailtoHandedOver, mergeRemoteHosts, paneShowingIn, sshConfigHosts, windowHolding, windowsOf } from '@emerald/shared';
 import type { HostRecord, RemoteHost, SessionInfo } from '@emerald/shared';
 import { HostClient } from './host-client.ts';
+import { HostForwards, isForwardTarget } from './host-forward.ts';
 import { cancelSetup, pruneOldKits, restartsUnasked, setupHost, setupRunning, spawnRunner } from './host-setup.ts';
 import type { ConnectRefusal } from './host-setup.ts';
 import { assembleKit, kitRoot, kitSources, stageEntries, stageId } from './remote-kit.ts';
@@ -484,6 +485,9 @@ ipcMain.on('emerald:send', (_event, msg: ClientMessage, host?: string | null) =>
 // request is routed by its session id and an unhosted list carries them.
 type HostChanged = Omit<Extract<RendererPush, { type: 'host.changed' }>, 'type'>;
 const hostClients = new Map<string, HostClient>();
+// M9 fix 1257: the ports a remote pane's loopback links forward here, each
+// over a second ssh, ended with the host's connection and at quit.
+const forwards = new HostForwards({ runner, log });
 const hostMaking = new Map<string, Promise<HostClient>>();
 const hostSessions = new Map<string, Map<string, SessionInfo>>();
 const hostLast = new Map<string, HostChanged>();
@@ -603,6 +607,8 @@ function hostClientFor(name: string): Promise<HostClient> {
     c.on('connecting', () => pushHostState(c));
     c.on('lost', () => pushHostState(c));
     c.on('refused', () => pushHostState(c));
+    // M9 fix 1257: a forward ends with the host's connection; a Restart drops quietly and keeps it, since the forward is sshd's, not the daemon's.
+    c.on('disconnected', () => forwards.endHost(name, 'the connection dropped'));
     c.on('connected', (_daemon: DaemonInfo, sessions: SessionInfo[]) => {
       // The host's list, kept and pushed stamped; a reattach's sessions
       // reach the renderer this way, as the store asks nothing on up.
@@ -766,6 +772,8 @@ async function setUpHost(c: HostClient): Promise<void> {
 async function hostForget(name: string): Promise<void> {
   const c = hostClients.get(name);
   const record = c?.record ?? (await remoteHosts()).find((h) => h.name === name);
+  // M9 fix 1257: before the stop, so the log names why; a removed added host's forwards go too.
+  forwards.endHost(name, 'the host was forgotten');
   c?.stop();
   c?.removeAllListeners();
   hostClients.delete(name);
@@ -834,6 +842,13 @@ ipcMain.handle('emerald:host-forget', (_e, name: string) => hostForget(name));
 ipcMain.handle('emerald:host-add', (_e, destination: string) => hostAdd(destination));
 ipcMain.handle('emerald:host-cancel-setup', (_e, name: string) => cancelSetup(name));
 ipcMain.handle('emerald:host-restart', (_e, name: string) => hostRestart(name));
+// M9 fix 1257: a remote pane's loopback link, forwarded to a local port; the refusals are the toast's reason word for word.
+ipcMain.handle('emerald:host-forward', async (_e, name: string, target: string, port: number) => {
+  if (!isForwardTarget(target) || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`bad forward ${target}:${port}`);
+  const c = hostClients.get(name);
+  if (c === undefined || c.state !== 'up') throw new Error(`${name} is not connected`);
+  return { localPort: await forwards.open(c.record, target, port) };
+});
 
 // version: the app's own, from its package.json (M9 fix 234, the app
 // menu's What's new hint), which the docs commit of every batch bumps.
@@ -2374,6 +2389,8 @@ wireKeepAwake(client, { blocker: powerSaveBlocker, ipc: ipcMain, app }, log);
 let windowsClosed = false;
 
 app.on('window-all-closed', () => {
+  // M9 fix 1257: a forward's ssh -N reads no stdin, so nothing else ends it.
+  forwards.endAll('the app quit');
   windowsClosed = true;
   client.stop();
   // What is still alive in the main process at the quit, so a build that
@@ -2386,6 +2403,8 @@ app.on('window-all-closed', () => {
 // client.stop() is a no-op after the updater's stopDaemon (pipe-client.ts
 // already set `stopped`; stop() only ends the socket again).
 function onWillQuit(): void {
+  // M9 fix 1257: the quit paths with no window-all-closed (the updater's, the File menu's Exit) end the forwards too.
+  forwards.endAll('the app quit');
   if (windowsClosed) return;
   client.stop();
   log(`will-quit; active resources: ${process.getActiveResourcesInfo().join(', ') || 'none'}`);

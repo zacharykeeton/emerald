@@ -46,7 +46,25 @@ export type SessionState =
   // agent is woken again when one finishes, so nothing has finished yet.
   | 'waiting'
   | 'errored'
+  // M9 fix 1254: the process ended by the daemon to free memory, the record
+  // and the last screen kept; any touch wakes it with claude --resume.
+  | 'asleep'
+  // M9 fix 1255: the resumed process of an asleep session started and not
+  // yet reported in (its SessionStart).
+  | 'waking'
   | 'exited';
+
+// M9 fix 1254: how and when a session went to sleep, and how its wake went.
+// by is 'count' when more than the warm sessions were alive, 'memory' when
+// free memory was under the floor, 'hand' for the row menu's Sleep and
+// emmer sleep.
+export interface SessionSleep {
+  at: number;
+  from: 'done' | 'idle';
+  by: 'count' | 'memory' | 'hand';
+  wokeAt: number | null;
+  failed: string | null;
+}
 
 // agent-permission (M9 fix 109): a subagent's tool call is waiting on
 // a permission, raised by its own PermissionRequest and released by its
@@ -829,6 +847,14 @@ export interface SessionInfo {
   // the exit and cleared by the next SessionStart and by a resume. Not
   // persisted. Optional so a record from before the field reads as none.
   endReason?: string | null;
+  // M9 fix 1254: set when the session goes to sleep, wokeAt when the woken
+  // Claude's SessionStart lands, failed when the wake failed and the row is
+  // exited; kept until the next sleep replaces it or a resume clears it.
+  // Absent on a record from an older daemon.
+  sleep?: SessionSleep | null;
+  // M9 fix 1254: how many timers Claude had pending at its last Stop
+  // (session_crons); absent before the first Stop that carried the list.
+  timers?: number;
   createdAt: number;
   // When the session was removed from the list (M57). The daemon keeps a
   // removed session's record so the activity timeline still names it and

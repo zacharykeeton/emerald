@@ -24,6 +24,8 @@ import {
   hitsCountText,
   hitsNoteText,
   hitPieces,
+  hitKeys,
+  stepMark,
 } from './history-model.ts';
 import type { HistorySession } from '../../preload/api.ts';
 
@@ -375,4 +377,36 @@ test('hitPieces: the line cut at its marks, each mark a piece of its own', () =>
   ]);
   assert.deepEqual(hitPieces('quorum', [[0, 6]]), [{ text: 'quorum', mark: true }]);
   assert.deepEqual(hitPieces('plain', []), [{ text: 'plain', mark: false }]);
+});
+
+// M9 fix 1251: the arrow keys' walk over the hits.
+const hitFixture = [
+  { id: 'a', hits: [{}, {}] },
+  { id: 'b', hits: [{}] },
+] as unknown as Parameters<typeof hitKeys>[0];
+
+test('hitKeys: every drawn hit in order, conversation by conversation', () => {
+  assert.deepEqual(hitKeys(hitFixture), [
+    { id: 'a', index: 0 },
+    { id: 'a', index: 1 },
+    { id: 'b', index: 0 },
+  ]);
+  assert.deepEqual(hitKeys([]), []);
+});
+
+test('stepMark: Down from none is the first, no wrap, Up from the first is the box', () => {
+  const keys = hitKeys(hitFixture);
+  let m = stepMark(keys, null, 1);
+  assert.deepEqual(m, { id: 'a', index: 0 });
+  m = stepMark(keys, m, 1);
+  m = stepMark(keys, m, 1);
+  assert.deepEqual(m, { id: 'b', index: 0 });
+  assert.deepEqual(stepMark(keys, m, 1), { id: 'b', index: 0 });
+  assert.deepEqual(stepMark(keys, { id: 'a', index: 1 }, -1), { id: 'a', index: 0 });
+  assert.equal(stepMark(keys, { id: 'a', index: 0 }, -1), null);
+  assert.equal(stepMark(keys, null, -1), null);
+  assert.deepEqual(stepMark(keys, { id: 'gone', index: 4 }, 1), { id: 'a', index: 0 });
+  assert.equal(stepMark(keys, { id: 'gone', index: 4 }, -1), null);
+  assert.equal(stepMark([], null, 1), null);
+  assert.equal(stepMark([], { id: 'a', index: 0 }, 1), null);
 });

@@ -35,7 +35,7 @@ export function crashedTitle(crash: DaemonCrash): string {
   return `emmerd pid ${crash.pid} exited with code 0x${crash.code}`;
 }
 
-const KNOWN_STATES:ReadonlySet<string> = new Set<SessionState>(['starting', 'idle', 'working', 'waiting', 'needs-input', 'done', 'errored', 'exited']);
+const KNOWN_STATES:ReadonlySet<string> = new Set<SessionState>(['starting', 'idle', 'working', 'waiting', 'needs-input', 'done', 'errored', 'asleep', 'waking', 'exited']);
 
 // Fields added after the daemon was built arrive missing, not null; the
 // renderer's checks are against null, so fill them in once, on receipt. A

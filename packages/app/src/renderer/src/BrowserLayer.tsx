@@ -12,6 +12,7 @@ import { getUiState, useUi } from './ui.ts';
 import { paneDropLight } from './drop-zone-model.ts';
 import { Menu } from './Menu.tsx';
 import { guestMenuRows } from './guest-menu-model.ts';
+import { giveBackTo, nextHolder } from './ask-strip-model.ts';
 import type { GuestMenu } from '../../preload/api.ts';
 
 type NavigateEvent = Event & { url: string; isMainFrame?: boolean };
@@ -124,6 +125,7 @@ export function BrowserLayer() {
   };
   const placeRef = useRef(place);
   placeRef.current = place;
+  const placeNow = useRef(() => placeRef.current()).current;
 
   useLayoutEffect(() => {
     placeRef.current();
@@ -191,7 +193,7 @@ export function BrowserLayer() {
         const paneId = paneOf.get(frameId)!;
         // M9 fix 1162: the zone and the words a drop here would take.
         const drop = paneDropLight(sessionDrag, paneId, false);
-        return <Frame key={frameId} frameId={frameId} paneId={paneId} url={urlOf.get(paneId) ?? ''} root={rootOf.get(paneId)} profile={profileOf.get(paneId)} zoom={zoomOf.get(paneId)} viewport={viewportOf.get(paneId)} dropZone={drop?.zone ?? null} dropWord={drop?.word ?? null} />;
+        return <Frame key={frameId} frameId={frameId} paneId={paneId} url={urlOf.get(paneId) ?? ''} root={rootOf.get(paneId)} profile={profileOf.get(paneId)} zoom={zoomOf.get(paneId)} viewport={viewportOf.get(paneId)} dropZone={drop?.zone ?? null} dropWord={drop?.word ?? null} placeNow={placeNow} />;
       })}
       {guestMenu !== null && (
         <Menu
@@ -237,6 +239,8 @@ interface FrameProps {
   dropZone: string | null;
   // M9 fix 1162: what a drop on the lit part does, drawn over the page.
   dropWord: string | null;
+  // M9 fix 1250: the layer's place, run again when the ask's strip comes and goes, since only it re-reads the scroll box.
+  placeNow: () => void;
 }
 
 // One page. The webview is made once, imperatively, on mount, so a
@@ -244,8 +248,11 @@ interface FrameProps {
 // never reloads it, as a React-managed src would. The main process holds
 // the element to its partition and strips node and a preload from it
 // (browser-guard.ts); a page's new window goes to the system browser.
-function Frame({ frameId, paneId, url, root, profile, zoom, viewport, dropZone, dropWord }: FrameProps) {
+function Frame({ frameId, paneId, url, root, profile, zoom, viewport, dropZone, dropWord, placeNow }: FrameProps) {
   const ask = useBrowserAsk(paneId);
+  useLayoutEffect(() => {
+    placeNow();
+  }, [ask !== null, placeNow]);
   const hostRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<WebviewLike | null>(null);
   const profileRef = useRef(profile);
@@ -456,7 +463,7 @@ function Frame({ frameId, paneId, url, root, profile, zoom, viewport, dropZone, 
   }, [frameId]);
 
   return (
-    <div className="browser-frame" data-browser-pane={paneId} data-frame-id={frameId} data-held={viewport === undefined ? undefined : ''}>
+    <div className="browser-frame" data-browser-pane={paneId} data-frame-id={frameId} data-held={viewport === undefined ? undefined : ''} data-asking={ask === null ? undefined : ''}>
       {/* M9 fix 1206: the scroll box is drawn on every frame, held or not,
           never conditionally, since the webview inside the host must never
           be re-parented after its mount. */}
@@ -466,7 +473,7 @@ function Frame({ frameId, paneId, url, root, profile, zoom, viewport, dropZone, 
         <div className="browser-host" ref={hostRef} />
       </div>
       {error !== null && <div className="browser-error">{error}</div>}
-      {ask !== null && <AskStrip paneId={paneId} ask={ask} />}
+      {ask !== null && <AskStrip paneId={paneId} ask={ask} page={pageRef} />}
       {dropZone !== null && <div className="drop-overlay" data-drop-zone={dropZone} data-drop-word={dropWord ?? undefined} />}
     </div>
   );
@@ -484,20 +491,41 @@ function Frame({ frameId, paneId, url, root, profile, zoom, viewport, dropZone, 
 // frame, and that lands after the click's handlers, so a put-back in the
 // handler alone is undone. The element that held it at the press gets it
 // back then and twice after, each time only while nothing else holds it.
-function AskStrip({ paneId, ask }: { paneId: string; ask: ShownAsk }) {
-  const held = useRef<Element | null>(null);
+// M9 fix 1249: on the installed exe the page had lost the keyboard to the body before the press reached here, so the strip keeps the last element that held it while it was up (read at the mount, on each focusin, and on each press or key in this page, since a webview's focusin is not promised), and gives that back while nothing else holds it.
+function AskStrip({ paneId, ask, page }: { paneId: string; ask: ShownAsk; page: { current: WebviewLike | null } }) {
+  const kept = useRef<Element | null>(null);
+  const notAHolder = (el: Element) => el === document.body || el.closest('.browser-ask') !== null;
+  useEffect(() => {
+    kept.current = nextHolder<Element>(null, document.activeElement, notAHolder);
+    const onIn = (ev: FocusEvent) => {
+      kept.current = nextHolder<Element>(kept.current, ev.target instanceof Element ? ev.target : null, notAHolder);
+    };
+    document.addEventListener('focusin', onIn, true);
+    const off = window.emerald.keys.onGuestInput(({ webContentsId }) => {
+      let mine = false;
+      try {
+        mine = page.current !== null && page.current.getWebContentsId() === webContentsId;
+      } catch {
+        mine = false;
+      }
+      if (mine) kept.current = page.current as unknown as Element;
+    });
+    return () => {
+      document.removeEventListener('focusin', onIn, true);
+      off();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const press = (ev: { preventDefault(): void }) => {
     ev.preventDefault();
-    held.current = document.activeElement;
+    kept.current = nextHolder<Element>(kept.current, document.activeElement, notAHolder);
   };
   const pick = (answer: 'yes' | 'no') => {
-    const before = held.current;
-    held.current = null;
+    const before = kept.current;
     answerAsk(paneId, answer);
-    if (!(before instanceof HTMLElement)) return;
     const putBack = () => {
-      const now = document.activeElement;
-      if (before.isConnected && now !== before && (now === null || now === document.body)) before.focus({ preventScroll: true });
+      const to = giveBackTo<Element>(before, document.activeElement, document.body);
+      if (to instanceof HTMLElement) to.focus({ preventScroll: true });
     };
     putBack();
     setTimeout(putBack, 0);
