@@ -18,9 +18,10 @@ import { tokensUp } from './session.ts';
 // M9 fix 464: Opus 4.8's row, which this box has run, read off the
 // pricing table on 2026-09-28 ($5 fresh, $25 output, the same as Opus 5,
 // so its cache rates are Opus 5's).
-// M9 fix 1149: every row's numbers are written by scripts/sync-models.mjs
-// from the installed Claude Code's own catalog (its pricing_tiers), and
-// docs-commit-check.py refuses a stale table. Haiku 5.5 bills a prompt
+// M9 fix 1149, and fix 1265 since Claude Code's catalog went hosted and
+// carries no prices: every row's numbers are kept by hand from the platform
+// pricing page, and docs-commit-check.py, through scripts/sync-models.mjs,
+// refuses a table with no row for a model the catalog lists as main. Haiku 5.5 bills a prompt
 // over 100,000 tokens at five times its base rates, which this table does
 // not carry, so the card under-prices such a request and says so through
 // the stale note.

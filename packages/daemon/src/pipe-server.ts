@@ -18,6 +18,7 @@ import { FoldersStore } from './folders-store.ts';
 import { FormerStore } from './former-store.ts';
 import { HostsStore } from './hosts-store.ts';
 import type { ConflictWatch } from './conflicts.ts';
+import type { KeepAwakeHolder } from './keep-awake-holder.ts';
 import { SessionError, SessionManager, type LoadTick, type SpawnRequest } from './session-manager.ts';
 import { HELLO_WAIT_MS } from './spawn-path.ts';
 import { emeraldHomeOf } from '@emerald/shared/pipe-name';
@@ -62,6 +63,9 @@ export interface PipeServerOptions {
   // The conflict forecast (M9 fix 320); a server without one (tests)
   // answers the empty report and pushes nothing.
   conflicts?: ConflictWatch;
+  // Keep awake with no window open (M9 fix 1262); a server without one
+  // (tests) takes awake.set and holds nothing.
+  keepAwake?: Pick<KeepAwakeHolder, 'set' | 'detach'>;
   // What daemon.stop does once the screens are kept (M9 fix 159): the
   // daemon's shutdown, scheduled after the reply has gone out. A server
   // without one (tests) keeps the screens and stays up.
@@ -551,6 +555,7 @@ export class PipeServer {
     socket.once('close', () => {
       this.windowClosed(client);
       this.clients.delete(client);
+      this.opts.keepAwake?.detach(client);
       if (client.isApp) this.onAppClose();
     });
   }
@@ -1420,6 +1425,14 @@ class ClientConnection {
       case 'usage.freed':
         this.hooks.onUsage({ kind: 'freed', window: expectString(req, 'window') });
         return {};
+      case 'awake.set': {
+        const { mode, holder } = req as { mode?: unknown; holder?: { exe?: unknown; args?: unknown } | null };
+        if (mode !== 'off' && mode !== 'working' && mode !== 'always') throw new SessionError('bad-request', 'mode must be off, working or always');
+        const args = holder?.args;
+        if (typeof holder?.exe !== 'string' || !Array.isArray(args) || !args.every((a): a is string => typeof a === 'string')) throw new SessionError('bad-request', 'holder must be { exe, args }, a string and strings');
+        this.opts.keepAwake?.set(this, mode, { exe: holder.exe, args });
+        return {};
+      }
       case 'update.report': {
         const state = (req as { state?: unknown }).state;
         if (!isUpdateState(state)) throw new SessionError('bad-request', 'state must be an updater state');

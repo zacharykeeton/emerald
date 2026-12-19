@@ -543,7 +543,7 @@ function ConversationHits({ hits, mark, search, scan, now }: { hits: HitsState; 
       <div className="history-hits-heading">
         In the conversations <span className="history-hits-count">{hitsCountText(hits.sessions.length, hits.capped)}</span>
       </div>
-      {note !== null && <div className="history-hits-note">{note}</div>}
+      <div className="history-hits-note">{note}</div>
       {hits.sessions.map((s) => {
         const title = scan?.sessions.find((x) => x.id === s.id)?.title ?? s.title ?? s.id.slice(0, 8);
         const facts = [s.cwd === null ? null : folderName(s.cwd), `${formatDuration(s.lastAt, now)} ago`].filter((x): x is string => x !== null).join(' · ');

@@ -57,6 +57,14 @@ export function gapState(marker: InstallMarker | null, version: string, now: num
   return 'gap';
 }
 
+// Whether this launch is the one the update click asked for (M9 fix 1259):
+// the marker names the running build, so its daemon's start follows the
+// click's stop and resumes the sessions that stop ended. The launch that
+// reads it removes the marker, so a later launch resumes nothing.
+export function resumesStopped(marker: InstallMarker | null, version: string): boolean {
+  return marker !== null && marker.version === version;
+}
+
 // The seconds the notification says are left, off the click's time and
 // the minute an install takes; never under 10, since a launch inside
 // the gap means the install is still going whatever the clock says.

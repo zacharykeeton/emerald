@@ -35,7 +35,7 @@ import { RailStats } from './StatsView.tsx';
 import { RailContext } from './RailContext.tsx';
 import { BranchIcon } from './Sidebar.tsx';
 import { ActivitySection, useRailScope, useRailUnit } from './ActivitySection.tsx';
-import { openLocalPage, openViewBeside, startShellBeside, typeInto } from './actions.ts';
+import { openLocalPage, openViewBeside, startShellBeside, WAKE_FAILED_PATH_NOTE, typeAwake } from './actions.ts';
 import { contextSupported, fileViewSupported, localPageSupported, statsSupported, viewStateSupported, viewsSupported } from './daemon-model.ts';
 import { useContextHistory } from './context-history-store.ts';
 import { contextUse } from './skill-history-model.ts';
@@ -1750,7 +1750,9 @@ function EntryMenu({ menu, root, onClose, onFindInFolder, onOpenInPane, onOpenIn
     const layout = getState().layout;
     const pane = layout === null ? null : findPane(currentTab(layout), currentTab(layout).focusedPaneId);
     if (pane?.sessionId == null) return;
-    typeInto(pane.sessionId, typed.includes(' ') ? `"${typed}"` : typed);
+    void typeAwake(pane.sessionId, typed.includes(' ') ? `"${typed}"` : typed).then((ok) => {
+      if (!ok) flashCornerNote(WAKE_FAILED_PATH_NOTE);
+    });
   };
   const done = (fn: () => void) => () => {
     onClose();

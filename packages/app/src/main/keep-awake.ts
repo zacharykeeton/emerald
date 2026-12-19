@@ -5,31 +5,34 @@
 // a remote host's sessions travel on other clients and never count. The
 // display still turns off as it would ('prevent-app-suspension').
 //
+// With the last window closed the daemon's helper holds instead (M9 fix
+// 1262): main tells the daemon the setting and how to start the app's exe as
+// that helper, and its own hold goes at will-quit.
+//
 // Nothing here imports electron, so node --test loads it; index.ts hands
 // in powerSaveBlocker, ipcMain and app.
+import path from 'node:path';
+import { KEEP_AWAKE_LEVEL, KEEP_AWAKE_LINGER_MS, KEEP_AWAKE_SET_WORDS, keepAwakeLingerMs as sharedLingerMs, sessionWorks } from '@emerald/shared';
 import type { SessionInfo } from '@emerald/shared';
 import type { KeepAwakeMode, KeepAwakeState } from '../preload/api.ts';
+import { KEEP_AWAKE_HOLDER_FLAG } from './holder-flag.ts';
 
-export const KEEP_AWAKE_LINGER_MS = 60_000;
+// What works, the linger and the words are shared with the daemon's half (M9 fix 1262).
+export { KEEP_AWAKE_LINGER_MS, sessionWorks };
 
-// The linger, ms: EMERALD_KEEP_AWAKE_LINGER_MS when it is a positive
-// number, so a verify step waits seconds rather than a minute.
 export function keepAwakeLingerMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env['EMERALD_KEEP_AWAKE_LINGER_MS'];
-  const ms = raw === undefined ? NaN : Number(raw);
-  return Number.isFinite(ms) && ms > 0 ? ms : KEEP_AWAKE_LINGER_MS;
+  return sharedLingerMs(env);
 }
 
-// A session works when Claude is working or waiting on its background
-// tasks, or a plain shell runs a command. A row with Claude bound is read
-// by its Claude state alone, since its shell's command is `claude` for the
-// whole of Claude's life. A session waiting on the person can wait
-// through a sleep, so needs-input does not hold.
-export function sessionWorks(s: SessionInfo): boolean {
-  if (typeof s.removedAt === 'number') return false;
-  if (s.state === 'exited') return false;
-  if (s.state === 'working' || s.state === 'waiting') return true;
-  return s.kind === 'shell' && s.claudeSessionId === null && s.command?.state === 'running';
+// What starts the app's exe as the daemon's windowless holder: a packaged
+// exe finds its own entry, a dev or harness electron is handed boot.js.
+export interface HolderCommand {
+  exe: string;
+  args: string[];
+}
+
+export function holderCommand(execPath: string, packaged: boolean, dir: string): HolderCommand {
+  return { exe: execPath, args: packaged ? [KEEP_AWAKE_HOLDER_FLAG] : [path.join(dir, 'boot.js'), KEEP_AWAKE_HOLDER_FLAG] };
 }
 
 // The slice of Electron's powerSaveBlocker used here.
@@ -43,6 +46,7 @@ export interface KeepAwakeBlocker {
 export interface KeepAwakeClient {
   request(type: 'subscribe', body: { topics: Array<'sessions'> }): Promise<unknown>;
   request(type: 'session.list', body: Record<string, never>): Promise<{ sessions: SessionInfo[] }>;
+  request(type: 'awake.set', body: { mode: KeepAwakeMode; holder: HolderCommand }): Promise<unknown>;
   on(event: 'connected' | 'disconnected', listener: () => void): unknown;
   on(event: 'message', listener: (msg: { type: string; session?: SessionInfo; sessionId?: string }) => void): unknown;
 }
@@ -54,12 +58,6 @@ export interface KeepAwake {
 
 const MODES: readonly KeepAwakeMode[] = ['off', 'working', 'always'];
 
-const SET_WORDS: Record<KeepAwakeMode, string> = {
-  off: 'off',
-  working: 'while a session works',
-  always: 'always while Emerald is open',
-};
-
 export function wireKeepAwake(
   client: KeepAwakeClient,
   electron: {
@@ -68,6 +66,7 @@ export function wireKeepAwake(
     app: { on(event: 'will-quit', fn: () => void): unknown };
   },
   log: (msg: string) => void,
+  daemon: { level: () => number; holder: HolderCommand },
   lingerMs: number = keepAwakeLingerMs(),
 ): KeepAwake {
   const { blocker } = electron;
@@ -133,12 +132,22 @@ export function wireKeepAwake(
     linger.unref?.();
   };
 
+  // At a change and at each connect, so a daemon started under an open
+  // window knows it too.
+  const tellDaemon = () => {
+    if (mode === null || daemon.level() < KEEP_AWAKE_LEVEL) return;
+    client.request('awake.set', { mode, holder: daemon.holder }).catch((err: unknown) => {
+      log(`keep awake: awake.set failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  };
+
   const setMode = (next: KeepAwakeMode) => {
     // Two windows sending the same mode write one line and start nothing twice.
     if (next === mode) return;
     mode = next;
-    log(`keep awake: set to ${SET_WORDS[next]}`);
+    log(`keep awake: set to ${KEEP_AWAKE_SET_WORDS[next]}`);
     apply('mode');
+    tellDaemon();
   };
 
   const state = (): KeepAwakeState => ({
@@ -156,6 +165,7 @@ export function wireKeepAwake(
         works.clear();
         for (const s of sessions) works.set(s.id, sessionWorks(s));
         apply('count');
+        tellDaemon();
       })
       .catch((err: unknown) => {
         log(`keep awake: session read failed: ${err instanceof Error ? err.message : String(err)}`);

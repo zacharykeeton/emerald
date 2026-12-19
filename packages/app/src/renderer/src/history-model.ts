@@ -486,12 +486,13 @@ export function hitsCountText(n: number, capped: boolean): string {
   return `${n} ${n === 1 ? 'session' : 'sessions'}`;
 }
 
-// The note under the heading while a pass runs, or when it found nothing;
-// null otherwise.
-export function hitsNoteText(state: { state: 'running' | 'done'; done: number; total: number; sessions: readonly unknown[] }): string | null {
+// The note under the heading: the progress while a pass runs, then the
+// words when nothing holds them, or the keys that walk the hits once the
+// pass is done with one (M9 fix 1268).
+export function hitsNoteText(state: { state: 'running' | 'done'; done: number; total: number; sessions: readonly unknown[] }): string {
   if (state.state === 'running') return `Searching the conversations, ${state.done} of ${state.total}`;
   if (state.sessions.length === 0) return 'No prompt or reply holds these words';
-  return null;
+  return 'Down walks the hits, Enter opens the marked one';
 }
 
 // A hit's line cut into pieces, each mark its own piece, for <mark>.

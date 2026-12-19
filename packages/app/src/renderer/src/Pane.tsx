@@ -2256,7 +2256,11 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
     touchPane(paneIdRef.current);
     window.emerald.send({ type: 'pty.input', sessionId, data });
   });
-  const binary = term.onBinary((data) => window.emerald.send({ type: 'pty.input', sessionId, data }));
+  // M9 fix 1263: xterm's legacy mouse reports, held from a sleeper or an exited session as onData's keys are.
+  const binary = term.onBinary((data) => {
+    if (blockedRef.current()) return;
+    window.emerald.send({ type: 'pty.input', sessionId, data });
+  });
 
   // Fit on the next frame so several layout changes collapse into one resize.
   let frame = 0;

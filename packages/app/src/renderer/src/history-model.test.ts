@@ -360,13 +360,14 @@ test('turnAt: the last turn begun at or before the hit, else the first; -1 with 
   assert.equal(turnAt(turns, null), 0);
 });
 
-test('hitsCountText and hitsNoteText: the heading count and the note while running or when nothing holds the words', () => {
+test('hitsCountText and hitsNoteText: the heading count, and the note while running, when nothing holds the words, and the keys once a hit is drawn', () => {
   assert.equal(hitsCountText(1, false), '1 session');
   assert.equal(hitsCountText(4, false), '4 sessions');
   assert.equal(hitsCountText(50, true), 'the 50 newest sessions with a hit');
   assert.equal(hitsNoteText({ state: 'running', done: 3, total: 9, sessions: [] }), 'Searching the conversations, 3 of 9');
   assert.equal(hitsNoteText({ state: 'done', done: 9, total: 9, sessions: [] }), 'No prompt or reply holds these words');
-  assert.equal(hitsNoteText({ state: 'done', done: 9, total: 9, sessions: [{}] }), null);
+  assert.equal(hitsNoteText({ state: 'done', done: 9, total: 9, sessions: [{}] }), 'Down walks the hits, Enter opens the marked one');
+  assert.equal(hitsNoteText({ state: 'running', done: 3, total: 9, sessions: [{}] }), 'Searching the conversations, 3 of 9');
 });
 
 test('hitPieces: the line cut at its marks, each mark a piece of its own', () => {

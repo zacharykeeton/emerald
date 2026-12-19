@@ -15,7 +15,19 @@ export default defineConfig({
     // app and the daemon), which src/main/git-worker.ts only imports; the
     // unit tests load src/main under Node, where an electron-vite
     // ?nodeWorker import would not resolve.
-    build: { rollupOptions: { input: { index: 'src/main/index.ts', 'git-worker': 'src/main/git-worker.ts' } } },
+    // boot (M9 fix 1262) is what package.json's main names: it loads the
+    // window (index.js) or, under its flag, the keep-awake holder, each an
+    // entry of its own so neither runs a line of the other.
+    build: {
+      rollupOptions: {
+        input: {
+          index: 'src/main/index.ts',
+          'git-worker': 'src/main/git-worker.ts',
+          boot: 'src/main/boot.ts',
+          'keep-awake-holder': 'src/main/keep-awake-holder.ts',
+        },
+      },
+    },
   },
   preload: {
     plugins: [externalizeDepsPlugin({ exclude: ['@emerald/shared'] })],

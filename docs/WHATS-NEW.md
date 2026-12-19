@@ -2,6 +2,28 @@
 
 The notes the app opens after an install, newest batch first. Each section is one batch of fixes, written for someone who was not there: an opening line on the batch and whether the daemon needs a restart, then Highlights, the few changes worth trying first and how to try them, and Details, a paragraph for every other change you can see. Click a heading to fold or unfold its section; the older batches open folded. The longer record of every batch, with the measurements and the gotchas, is kept in the working repository and not published; this file is the short version, and the app's What's New tab shows it (Ctrl+Shift+P, then `what`, brings it back once it has been closed).
 
+## Fixes 1259 to 1272, 2026-12-18
+
+Fourteen fixes: your sessions come back by themselves after an update, the computer stays awake for a working session once the window is closed, a file dropped on a sleeping session wakes it first, and the cause of a daemon crash found and ended. There is nothing to do for the first one: the update that brought you here already did it, so look down the sidebar. Then start something long, close the window and leave it. The daemon goes to level 89; the update stops the old one, so nothing asks for a restart.
+
+### Highlights
+
+**Sessions resume by themselves after Restart to update.** Every session that was running when you clicked the badge is resumed by the new build, with no Resume to press. One that had exited before stays exited, one that was asleep stays asleep, and one that was in the middle of a turn comes back with its conversation and is sent nothing, so a turn the update cut short is yours to pick up. The badge's tooltip says so. Restart emmerd, on the banner that shows when the daemon is older than the app, does the same; after a crash or a reboot the rows still wait for your Resume. At this first update alone, a session that a crash had ended and that you never started again may come back with the rest.
+
+**The computer stays awake with the window closed.** Keep awake, on the app menu, used to let go when the last window closed. Now a session still working after you close Emerald keeps the computer from its idle sleep until a minute after it stops, and opening a window takes the hold back. With no window open, Always holds only while something works. The screen still turns off on its own, and a remote host is not held.
+
+### Details
+
+**A file dropped on a sleeping session.** Dropping a file on the pane of a session that is asleep, Insert path into pane in the Files rail, and Send in Design Mode now wake the session first and type once it is up; before, the text went nowhere. When the wake fails nothing is typed, the corner says `The wake failed; the path was not typed`, and Design Mode copies your notes and keeps them.
+
+**A switch question in the middle of a turn.** Keep awake holds on while Claude Code asks `Switch model?` or `Change effort level?` during a turn, since the turn goes on behind the question.
+
+**The daemon's crash around a closing shell.** A session told to end twice before its shell had gone could take the whole daemon down, and every session with it. The second request now does nothing.
+
+**The search inside the conversations.** Once a search in the Sessions tab has hits, the line under In the conversations reads `Down walks the hits, Enter opens the marked one`.
+
+**Enter in PowerShell.** If your PowerShell profile binds Enter to a script block with a description of its own, Enter works again in an Emerald shell, where that block was never run.
+
 ## Fixes 1245 to 1258, 2026-12-17
 
 Fourteen fixes: idle Claude sessions put to sleep when the machine is busy and woken by any touch, a dev server on a remote host opened here by a Ctrl+click, a Windows 10 host's panes drawing Claude's suggestion dim, arrow keys and a quick repeat for the search inside the conversations, and a few small ones. Read the first highlight before anything else, since sleeping is on from this install; then Ctrl+click a `localhost` link in a remote pane, and press Down after a search in the Sessions tab. The daemon goes to level 88; the update stops the old one, so nothing asks for a restart, and your sessions come back through Resume.

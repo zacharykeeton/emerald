@@ -689,6 +689,8 @@ try {
   await s.evalJs(`document.querySelector('.history-search input').focus()`);
   await s.key('Enter', 'Enter', 13);
   await s.waitFor(`!!document.querySelector('.history-hits[data-state="done"]')`, 'the search for the done', 15000);
+  const note1268 = await s.evalJs(`document.querySelector('.history-hits-note')?.textContent ?? null`);
+  expect(note1268 === 'Down walks the hits, Enter opens the marked one', `M9 fix 1268: the note under the heading names the keys once the pass is done with a hit, got ${JSON.stringify(note1268)}`);
   const hits1251 = await s.evalJs(
     `[...document.querySelectorAll('.history-hit-session')].map((x) => ({ id: x.dataset.id, path: x.title, hits: x.querySelectorAll('.history-hit').length }))`,
   );
@@ -711,7 +713,7 @@ try {
   await s.evalJs(`document.querySelector('.tab-file[data-active] .tab-close').click()`);
   await s.waitFor(`!document.querySelector('.tab-file')`, 'the tab closed');
   await setSearch(s, '');
-  step("M9 fix 1251: Down from the box marks the first hit, Up from the first goes back to the box, Down walks across conversations, Enter opens the marked hit's conversation at its turn");
+  step("M9 fix 1251: Down from the box marks the first hit, Up from the first goes back to the box, Down walks across conversations, Enter opens the marked hit's conversation at its turn (and, since fix 1268, the note under the heading says so)");
 
   // M9 fix 1252: main keeps each transcript's prompts and replies, so a
   // repeat search reads no file that has not changed. The fix 1243 step's

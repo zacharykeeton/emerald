@@ -1,6 +1,6 @@
 import { bracketedPaste, currentTab, formatDesignBlock, listPanes, tabHolding } from '@emerald/shared';
 import type { DesignNote, PaneNode } from '@emerald/shared';
-import { typeInto } from './actions.ts';
+import { typeAwake } from './actions.ts';
 import { designTarget } from './design-model.ts';
 import { getState } from './store.ts';
 import { flashCornerNote, getUiState, setDesignPane } from './ui.ts';
@@ -59,16 +59,22 @@ export function toggleDesignMode(paneId?: string): void {
 // Pastes the notes into the target as one bracketed paste with no Enter,
 // so the person reads it and adds to it before sending. With no target
 // the block goes to the clipboard instead, and the answer is false so
-// the tray keeps its notes.
-export function sendDesign(paneId: string, notes: DesignNote[], numbered: boolean): boolean {
+// the tray keeps its notes. A target asleep or waking is woken first
+// (M9 fix 1263); a wake that fails copies the block as no target does.
+export async function sendDesign(paneId: string, notes: DesignNote[], numbered: boolean): Promise<boolean> {
   const block = formatDesignBlock(notes, numbered);
   const target = designTargetOf(paneId);
+  const what = notes.length === 1 ? 'note' : 'notes';
   if (target === null) {
     void window.emerald.clipboard.write(block);
-    flashCornerNote(`No Claude session to send to in this tab; copied the ${notes.length === 1 ? 'note' : 'notes'} instead`);
+    flashCornerNote(`No Claude session to send to in this tab; copied the ${what} instead`);
     return false;
   }
-  typeInto(target, bracketedPaste(block));
+  if (!(await typeAwake(target, bracketedPaste(block)))) {
+    void window.emerald.clipboard.write(block);
+    flashCornerNote(`The wake failed; copied the ${what} instead`);
+    return false;
+  }
   // M9 fix 1136: the chat view showing the target, if one is up, chips the paste off Claude Code's marker.
   window.dispatchEvent(new CustomEvent('emerald:chat-paste', { detail: { sessionId: target } }));
   return true;

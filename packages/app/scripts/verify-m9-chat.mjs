@@ -286,6 +286,21 @@ const startStub = async (post, id, prompt) => {
   await post({ hook_event_name: 'Stop', stop_hook_active: false });
   return waitRecord(id, (r) => r.transcriptPath !== null && ['idle', 'done'].includes(r.state), `the stub bound with its transcript after ${JSON.stringify(prompt)}`, 10000);
 };
+// M9 fix 1266: a stub that prints `got <line>` for each of `count` lines
+// typed into it, for the blocks that read a pick's text. A block reaches here
+// within seconds of the spawn, with the shell still starting. A pick typed
+// then, before the shell has taken the foreach line, is lost to the loop and
+// only its Enter reaches a read, which prints a bare `got`; the prompt being
+// up is not enough. So the line first prints `reading<mark>` and this waits
+// for it. The wait matches a whole row, and the line puts the word together
+// from two parts, so the echo of the typed line never reads as it.
+const readLoop = async (id, count, mark) => {
+  await typeRaw(id, `Write-Host ('read' + 'ing${mark}'); foreach ($i in 1..${count}) { $l = Read-Host; Write-Host ('got ' + $l) }\r`);
+  const until = Date.now() + 30000;
+  const reading = async () => (await screen(id)).rows.some((r) => r.trimEnd() === `reading${mark}`);
+  while (Date.now() < until && !(await reading())) await sleep(100);
+  expect(await reading(), `fix 1266: the stub reading lines (reading${mark}), got ${JSON.stringify((await screen(id)).rows.filter((r) => r.trim() !== '').slice(-6))}`);
+};
 
 // M9 fix 714: a chat opens on Normal, its tool calls folded, so a read
 // of tool rows or thinking picks Verbose first. M9 fix 785: the view chip
@@ -4817,22 +4832,24 @@ try {
     const ticks = (rs) => rs.filter((r) => r.checked === 'true').map((r) => r.label);
     await postNames({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' } });
     await waitChipWord('Opus 5.5');
-    // Three reads: the first can take a stray empty line before the pick.
-    await typeRaw(namesId, `foreach ($i in 1..3) { $l = Read-Host; Write-Host ('got ' + $l) }\r`);
-    await sleep(500);
+    await readLoop(namesId, 3, '1150');
     await open();
     await s.evalJs(`[...document.querySelectorAll(${JSON.stringify(menu + ' .menu-item')})].find((b) => b.querySelector('.menu-label')?.textContent.replace(/^✓/, '') === 'Fable 5.2').click()`);
     await s.waitFor(`!${q(menu)}`, 'the menu gone after Fable 5.2', 3000);
     {
       // The pick reaching the session is the sign the send went out (the
-      // learning starts at the send's outcome). Its exact text is the
-      // footer block's read: after the chips block a pick here has read
-      // as an empty line, which this block does not chase.
+      // learning starts at the send's outcome). Its exact text is read again
+      // since fix 1266: the window's keys had always left whole and in
+      // order, and the stub lost them (see readLoop). A bare `got` beside
+      // it is a line nobody typed, so it is said rather than passed over.
       const until = Date.now() + 15000;
-      const typed = async () => (await screen(namesId)).rows.some((r) => r.startsWith('got'));
+      const lines = async () => (await screen(namesId)).rows.map((r) => r.trimEnd()).filter((r) => r !== '');
+      const typed = async () => (await lines()).includes('got /model fable');
       while (Date.now() < until && !(await typed())) await sleep(200);
       const hint = await s.evalJs(`${q(paneSel(namesPane) + ' .chat-hint')}?.textContent ?? null`);
-      expect(await typed(), `the pick reached the session, got ${JSON.stringify((await screen(namesId)).rows.filter((r) => r.trim() !== '').slice(-6))}, the hint ${JSON.stringify(hint)}`);
+      const seen = await lines();
+      expect(seen.includes('got /model fable'), `the pick typed /model fable, got ${JSON.stringify(seen.slice(-6))}, the hint ${JSON.stringify(hint)}`);
+      if (seen.includes('got')) console.log(`[verify] fix 1266: a stray empty line reached the names stub, rows ${JSON.stringify(seen.slice(-6))}`);
     }
     await postNames({ hook_event_name: 'StatusLine', model: { id: 'claude-fable-5-3', display_name: 'Fable 5.3' } });
     await waitChipWord('Fable 5.3');
@@ -4974,8 +4991,7 @@ try {
     step('fix 1223: a click on the words opens the model and effort menu under them, Opus 5.5 and high lit, and a click on the reading still pins the card');
 
     // 3. Picks type /model and /effort into the session.
-    await typeRaw(id, "foreach ($i in 1..4) { $l = Read-Host; Write-Host ('got ' + $l) }\r");
-    await sleep(500);
+    await readLoop(id, 4, '1223');
     await open();
     await pickRow('Sonnet 5.5');
     await waitRow('got /model sonnet', 'fix 1223: the Sonnet pick typed');

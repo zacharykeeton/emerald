@@ -46,6 +46,17 @@ import type { LaunchCommand, SessionLauncher } from './types.ts';
 // Enter. Also known: C is written before the profile's handler runs, so a
 // line ValidateAndAcceptLine refuses leaves the row running until the
 // next prompt.
+//
+// M9 fix 1271: the branch is read off PSReadLine's dispatch entry, not off
+// the Function name. A -ScriptBlock binding given its own -BriefDescription
+// shows that description as its Function, and was called as a
+// PSConsoleReadLine method of that name, which does not exist. A block read
+// wins; else a Function that names a PSConsoleReadLine method is called by
+// it; else Enter is left alone.
+//
+// M9 fix 1272: probed on pwsh 7.7.1 with its own PSReadLine 2.4.5, the
+// -Bound read and the reflection hold as they are; the three Enter tests run
+// there too when EMERALD_TEST_PWSH names a pwsh.exe.
 export const PROMPT_WRAPPER = [
   '$global:__emeraldPrompt = $function:prompt;',
   '$global:__emeraldHistory = -1;',
@@ -73,12 +84,11 @@ export const PROMPT_WRAPPER = [
   '};',
   'if (-not (Get-Module PSReadLine)) { Import-Module PSReadLine -ErrorAction SilentlyContinue };',
   'if (Get-Module PSReadLine) {',
-  '$global:__emeraldEnter = $null; $zb = $true;',
+  '$global:__emeraldEnter = $null; $zb = $true; $zt = [Microsoft.PowerShell.PSConsoleReadLine];',
   "$zk = Get-PSReadLineKeyHandler -Bound | Where-Object { $_.Key -eq 'Enter' } | Select-Object -First 1;",
-  "if ($zk -and $zk.Function -eq 'CustomAction') {",
+  "if ($zk -and $zk.Function -ne 'AcceptLine') {",
   '$zb = $false;',
   'try {',
-  '$zt = [Microsoft.PowerShell.PSConsoleReadLine];',
   "$zs = $zt.GetField('_singleton', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null);",
   "$zd = $zt.GetField('_dispatchTable', [Reflection.BindingFlags]'NonPublic,Instance').GetValue($zs);",
   'foreach ($ze in $zd.GetEnumerator()) {',
@@ -87,8 +97,9 @@ export const PROMPT_WRAPPER = [
   'if ($zf) { $zx = $zf.GetValue($ze.Value); if ($zx -is [scriptblock]) { $global:__emeraldEnter = $zx; $zb = $true } }',
   '}',
   '}',
-  '} catch { }',
-  "} elseif ($zk -and $zk.Function -ne 'AcceptLine') { $global:__emeraldEnter = $zk.Function };",
+  '} catch { };',
+  'if (-not $zb -and @($zt.GetMethods() | Where-Object { $_.IsStatic -and $_.Name -eq $zk.Function }).Count -gt 0) { $global:__emeraldEnter = $zk.Function; $zb = $true }',
+  '};',
   'if ($zb) {',
   'Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {',
   'param($key, $arg);',

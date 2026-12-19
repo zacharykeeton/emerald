@@ -349,6 +349,40 @@ test('nothing is answered after the exit (fix 1245)', async () => {
 
 const windowsOnly = { skip: process.platform !== 'win32' };
 
+// M9 fix 1270: node-pty closes the pseudoconsole at every kill() until the
+// process has gone, and the second close frees it twice.
+test('a second kill before the exit, and a resize after the kill, never reach node-pty (fix 1270)', windowsOnly, () => {
+  const fake = new FakePty();
+  fake.kill = () => { fake.killed++; };
+  const s = new PtySession(fake, { cols: 80, rows: 24 });
+  s.resize(90, 30);
+  s.kill();
+  s.kill();
+  s.resize(100, 40);
+  assert.equal(fake.killed, 1);
+  assert.deepEqual(fake.resizes, [[90, 30]]);
+  fake.emitExit(0);
+  assert.equal(s.exited, true);
+  s.kill();
+  assert.equal(fake.killed, 1);
+});
+
+test('a kill node-pty threw on can be tried again (fix 1270)', windowsOnly, () => {
+  const fake = new FakePty();
+  fake.kill = () => {
+    fake.killed++;
+    if (fake.killed === 1) throw new Error('no');
+  };
+  const s = new PtySession(fake);
+  const warnings: unknown[] = [];
+  s.on('warning', (err) => warnings.push(err));
+  s.kill();
+  s.kill();
+  s.kill();
+  assert.equal(warnings.length, 1);
+  assert.equal(fake.killed, 2);
+});
+
 // A node script in a temp folder, for the bundled ConPTY tests below.
 function scriptFile(prefix: string, body: string): string {
   const dir = fs.realpathSync.native(mkTemp('emerald-1245-'));
@@ -511,15 +545,21 @@ test('a stamped env var is visible inside the spawned shell', windowsOnly, async
 // whatever the checkout's path: at 120 columns in process.cwd(), a worktree
 // with a 22 to 35 character branch name wrapped the marker and the read
 // failed.
-async function shellWithProfile(profile: string): Promise<{ s: PtySession; out: () => string; waitFor: (re: RegExp, from: number, ms: number) => Promise<number> }> {
+// History is set to save nothing before anything is typed (fix 1271): the
+// lines these tests type went to the person's own PSReadLine history file on
+// every run.
+async function shellWithProfile(profile: string, shell = 'powershell.exe'): Promise<{ s: PtySession; out: () => string; waitFor: (re: RegExp, from: number, ms: number) => Promise<number> }> {
   const dir = fs.realpathSync.native(mkTemp('emerald-505-'));
   const file = path.join(dir, 'profile.ps1');
   fs.writeFileSync(file, profile);
   const s = PtySession.spawn({
-    file: 'powershell.exe',
-    args: ['-NoProfile', '-NoLogo', '-NoExit', '-Command', `. '${file}'; ` + PROMPT_WRAPPER],
+    file: shell,
+    args: ['-NoProfile', '-NoLogo', '-NoExit', '-Command', `Set-PSReadLineOption -HistorySaveStyle SaveNothing; . '${file}'; ` + PROMPT_WRAPPER],
     cwd: dir,
-    env: stampEnv(process.env, { sessionId: 'test-505' }),
+    env: {
+      ...stampEnv(process.env, { sessionId: 'test-505' }),
+      ...(shell === 'powershell.exe' ? {} : { POWERSHELL_TELEMETRY_OPTOUT: '1', POWERSHELL_UPDATECHECK: 'Off' }),
+    },
     cols: 200,
     rows: 30,
   });
@@ -542,42 +582,72 @@ test.after(removeTemps);
 const MARK_A = /\x1b\]133;A\x07/;
 const MARK_C = /\x1b\]133;C\x07/;
 
-test("a profile's script-block Enter runs after the wrapper's C mark (fix 505)", windowsOnly, async () => {
-  const { s, out, waitFor } = await shellWithProfile(
-    "Set-PSReadLineKeyHandler -Key Enter -ScriptBlock { [Console]::Write('[profile-enter]'); [Microsoft.PowerShell.PSConsoleReadLine]::ValidateAndAcceptLine() }\r\n",
-  );
-  try {
-    await waitFor(MARK_A, 0, 20_000);
-    const from = out().length;
-    s.write("Write-Host ('hi' + '-505')\r");
-    const c = await waitFor(MARK_C, from, 10_000);
-    const p = await waitFor(/\[profile-enter\]/, c, 10_000);
-    await waitFor(/hi-505/, p, 10_000);
-  } finally {
-    s.kill();
-  }
-});
+// M9 fix 1272: the three Enter tests run on Windows PowerShell, and again on
+// pwsh 7 when EMERALD_TEST_PWSH names a pwsh.exe. It is a variable rather
+// than a PATH lookup so no box needs a pwsh for the suite to pass; the gate
+// of a change to the wrapper names a portable one.
+const testPwsh = process.env['EMERALD_TEST_PWSH'] ?? '';
+const pwshOnly = { skip: process.platform !== 'win32' || (fs.existsSync(testPwsh) ? false : 'EMERALD_TEST_PWSH names no pwsh.exe') };
 
-test("a profile's named Enter function is called after the C mark (fix 505)", windowsOnly, async () => {
-  const { s, out, waitFor } = await shellWithProfile('Set-PSReadLineKeyHandler -Key Enter -Function ValidateAndAcceptLine\r\n');
-  try {
-    await waitFor(MARK_A, 0, 20_000);
-    const from = out().length;
-    s.write('Get-Nothing505\r');
-    const c = await waitFor(MARK_C, from, 10_000);
-    // ValidateAndAcceptLine refuses an unknown command: no prompt follows.
-    await sleep(3000);
-    assert.equal(out().slice(c).search(MARK_A), -1, 'the refused line did not run');
-    const again = out().length;
-    s.write('\x1b');
-    await sleep(300);
-    s.write("Write-Host ('ok' + '-505')\r");
-    const ok = await waitFor(/ok-505/, again, 10_000);
-    await waitFor(MARK_A, ok, 10_000);
-  } finally {
-    s.kill();
-  }
-});
+for (const { shell, options, pwsh } of [
+  { shell: 'powershell.exe', options: windowsOnly, pwsh: false },
+  { shell: testPwsh, options: pwshOnly, pwsh: true },
+]) {
+  test(pwsh ? "a profile's script-block Enter runs after the wrapper's C mark on pwsh 7 (fix 505, fix 1272)" : "a profile's script-block Enter runs after the wrapper's C mark (fix 505)", options, async () => {
+    const { s, out, waitFor } = await shellWithProfile(
+      "Set-PSReadLineKeyHandler -Key Enter -ScriptBlock { [Console]::Write('[profile-enter]'); [Microsoft.PowerShell.PSConsoleReadLine]::ValidateAndAcceptLine() }\r\n",
+      shell,
+    );
+    try {
+      await waitFor(MARK_A, 0, 20_000);
+      const from = out().length;
+      s.write("Write-Host ('hi' + '-505')\r");
+      const c = await waitFor(MARK_C, from, 10_000);
+      const p = await waitFor(/\[profile-enter\]/, c, 10_000);
+      await waitFor(/hi-505/, p, 10_000);
+    } finally {
+      s.kill();
+    }
+  });
+
+  test(pwsh ? "a profile's named Enter function is called after the C mark on pwsh 7 (fix 505, fix 1272)" : "a profile's named Enter function is called after the C mark (fix 505)", options, async () => {
+    const { s, out, waitFor } = await shellWithProfile('Set-PSReadLineKeyHandler -Key Enter -Function ValidateAndAcceptLine\r\n', shell);
+    try {
+      await waitFor(MARK_A, 0, 20_000);
+      const from = out().length;
+      s.write('Get-Nothing505\r');
+      const c = await waitFor(MARK_C, from, 10_000);
+      // ValidateAndAcceptLine refuses an unknown command: no prompt follows.
+      await sleep(3000);
+      assert.equal(out().slice(c).search(MARK_A), -1, 'the refused line did not run');
+      const again = out().length;
+      s.write('\x1b');
+      await sleep(300);
+      s.write("Write-Host ('ok' + '-505')\r");
+      const ok = await waitFor(/ok-505/, again, 10_000);
+      await waitFor(MARK_A, ok, 10_000);
+    } finally {
+      s.kill();
+    }
+  });
+
+  test(pwsh ? "a profile's script-block Enter with its own -BriefDescription runs after the wrapper's C mark on pwsh 7 (fix 1271, fix 1272)" : "a profile's script-block Enter with its own -BriefDescription runs after the wrapper's C mark (fix 1271)", options, async () => {
+    const { s, out, waitFor } = await shellWithProfile(
+      "Set-PSReadLineKeyHandler -Key Enter -BriefDescription MyEnter -ScriptBlock { [Console]::Write('[profile-enter]'); [Microsoft.PowerShell.PSConsoleReadLine]::ValidateAndAcceptLine() }\r\n",
+      shell,
+    );
+    try {
+      await waitFor(MARK_A, 0, 20_000);
+      const from = out().length;
+      s.write("Write-Host ('hi' + '-1271')\r");
+      const c = await waitFor(MARK_C, from, 10_000);
+      const p = await waitFor(/\[profile-enter\]/, c, 10_000);
+      await waitFor(/hi-1271/, p, 10_000);
+    } finally {
+      s.kill();
+    }
+  });
+}
 
 test('screen renders what a terminal would show, not the bytes as they came', async () => {
   const pty = new FakePty();

@@ -2625,6 +2625,92 @@ test('saves inside the coalescing window are written once, and keepScreens and c
   }
 });
 
+// M9 fix 1259. The file is written by hand rather than by a stop: this
+// process outlives its kills, whose exits would stamp every record.
+test('resumeStopped brings back the session live at the stop alone, once: the exited one stays exited and the sleeper asleep (M9 fix 1259)', windowsOnly, () => {
+  const args = ['-NoProfile', '-Command', 'Start-Sleep 30'];
+  const first = new SessionManager(silentLogger, { staleCheckIntervalMs: 0 });
+  let infos: SessionInfo[] = [];
+  try {
+    for (let i = 0; i < 3; i++) first.spawn({ kind: 'shell', cwd: process.cwd(), args, cols: 80, rows: 24 });
+    infos = first.list();
+  } finally {
+    first.killAll();
+    first.close();
+  }
+  const [live, exited, asleep] = infos as [SessionInfo, SessionInfo, SessionInfo];
+  const file = path.join(tempDir(), 'sessions.json');
+  new SessionStore(file, silentLogger).save([
+    live,
+    { ...exited, state: 'exited', stateSince: 9000, exitCode: 0 },
+    { ...asleep, state: 'asleep', sleep: { at: 9000, from: 'idle', by: 'hand', wokeAt: null, failed: null } },
+  ]);
+
+  const second = new SessionManager(silentLogger, { staleCheckIntervalMs: 0, store: new SessionStore(file, silentLogger) });
+  try {
+    second.restore();
+    assert.equal(second.get(live.id).info.state, 'exited', 'a restore alone resumes nothing');
+    assert.equal(second.resumeStopped(null), 1);
+    assert.notEqual(second.get(live.id).info.state, 'exited');
+    assert.notEqual(second.get(live.id).pty, null);
+    assert.equal(second.get(exited.id).info.state, 'exited');
+    assert.equal(second.get(exited.id).pty, null);
+    assert.equal(second.get(asleep.id).info.state, 'asleep');
+    assert.equal(second.get(asleep.id).pty, null);
+    assert.equal(second.resumeStopped(null), 0, 'the set is spent');
+  } finally {
+    second.killAll();
+    second.close();
+  }
+});
+
+test('a session whose folder is gone stays exited and the rest still resume (M9 fix 1259)', windowsOnly, () => {
+  const gone = tempDir();
+  const file = path.join(tempDir(), 'sessions.json');
+  const args = ['-NoProfile', '-Command', 'Start-Sleep 30'];
+  const first = new SessionManager(silentLogger, { staleCheckIntervalMs: 0 });
+  let infos: SessionInfo[] = [];
+  try {
+    for (let i = 0; i < 2; i++) first.spawn({ kind: 'shell', cwd: process.cwd(), args, cols: 80, rows: 24 });
+    infos = first.list();
+  } finally {
+    first.killAll();
+    first.close();
+  }
+  const [lost, kept] = infos as [SessionInfo, SessionInfo];
+  const missing = path.join(gone, 'nowhere');
+  new SessionStore(file, silentLogger).save([{ ...lost, spawnCwd: missing, cwd: missing, groupCwd: missing }, kept]);
+  const second = new SessionManager(silentLogger, { staleCheckIntervalMs: 0, store: new SessionStore(file, silentLogger) });
+  try {
+    second.restore();
+    assert.equal(second.resumeStopped(null), 1);
+    assert.equal(second.get(lost.id).info.state, 'exited');
+    assert.notEqual(second.get(kept.id).info.state, 'exited');
+  } finally {
+    second.killAll();
+    second.close();
+  }
+});
+
+test('a stop with no live session still writes, so a session a crash ended gets its exit time (M9 fix 1259)', async () => {
+  const file = path.join(tempDir(), 'sessions.json');
+  const store = new SessionStore(file, silentLogger);
+  const now = Date.now();
+  const id = '00000000-0000-4000-8000-000000001259';
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessions: [{ id, kind: 'claude', name: 'crashed', spawnCwd: process.cwd(), cwd: process.cwd(), claudeSessionId: null, createdAt: now, exitCode: null, exitedAt: null }] }));
+  const manager = new SessionManager(silentLogger, { staleCheckIntervalMs: 0, store });
+  try {
+    manager.restore();
+    const restored = manager.get(id).info;
+    assert.equal(restored.state, 'exited');
+    assert.equal(store.load()[0]!.exitedAt, null, 'the restore writes nothing');
+    await manager.keepScreens();
+    assert.equal(store.load()[0]!.exitedAt, restored.stateSince);
+  } finally {
+    manager.close();
+  }
+});
+
 // M9 fix 624: the shells the manager is handed, from the box's own, so
 // the files are real; Windows PowerShell and cmd are on every box.
 function boxShells(...ids: string[]) {

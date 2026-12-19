@@ -538,6 +538,22 @@ export function typeInto(sessionId: string, data: string): void {
   window.emerald.send({ type: 'pty.input', sessionId, data });
 }
 
+// M9 fix 1263: what a dropped path or the rail's Insert says when the
+// session it was meant for did not wake.
+export const WAKE_FAILED_PATH_NOTE = 'The wake failed; the path was not typed';
+
+// M9 fix 1263: a paste meant to land (a dropped path, the rail's Insert,
+// Design Mode's send) into a session that may be asleep or waking. It
+// wakes the session and waits for the wake as a prompt does, then types.
+// It answers false, typing nothing, when the wake failed; a session in
+// any other state is typed into at once, as typeInto does.
+export async function typeAwake(sessionId: string, data: string): Promise<boolean> {
+  const state = getState().sessions.get(sessionId)?.state;
+  if ((state === 'asleep' || state === 'waking') && (await wokenSession(sessionId)) === null) return false;
+  typeInto(sessionId, data);
+  return true;
+}
+
 // M9 fix 783: the one way the renderer sends a session Ctrl+C, so no two
 // senders put two inside CTRL_C_GAP_MS and end the session by Claude Code's
 // press-again exit. It runs on a chain of its own per session (never

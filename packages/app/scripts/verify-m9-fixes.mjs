@@ -16,6 +16,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MARK_STEPPING } from './mark-step.mjs';
+import { PROTOCOL_VERSION } from '@emerald/shared';
+import { PipeClient } from '@emerald/shared/pipe-client';
 import { processIdentity } from '@emerald/shared/process-identity';
 
 process.env['EMERALD_HOME'] ??= path.join(os.tmpdir(), 'emerald-verify', 'm9-home');
@@ -89,6 +91,9 @@ const BLOCKS = [
   { name: 'fix-1035', fixes: ['fix-1035'], needs: [] },
   { name: 'fix-1130', fixes: ['fix-1130'], needs: [] },
   { name: 'fix-1242', fixes: ['fix-1242'], needs: [] },
+  { name: 'fix-1262', fixes: ['fix-1262'], needs: [] },
+  // Ends every session the run held, so it stays just before fix-815.
+  { name: 'fix-1259', fixes: ['fix-1259'], needs: [] },
   // Restarts the daemon and crashes the new one, ending every session it
   // held: it stays the last block whatever lands after it (M9 fix 815).
   { name: 'fix-815', fixes: ['fix-815'], needs: [] },
@@ -112,10 +117,11 @@ const savedRecord = async (id, pred) => {
 // The watchdog kills the window and the private daemon too, so a stalled
 // run cannot leave an app behind for the next script to trip over.
 let app = null;
-// 75 s quiet for a whole run (the batches of fixes 426 to 449 and the M75
-// floor) against 240 s; a run under --only is the prelude and a few
-// blocks, held to 180 s as verify:skin's is (M9 fix 605).
-const watchdogMs = partial ? 180000 : 240000;
+// A whole run is about 190 s quiet before the blocks of fixes 1259 and 1262
+// and 230 s with them, so it passed every step and met the old 240 s at its
+// end; 420 s leaves room for a loaded box. A run under --only is the prelude
+// and a few blocks, held to 180 s as verify:skin's is (M9 fix 605).
+const watchdogMs = partial ? 180000 : 420000;
 setTimeout(() => {
   console.error(`[verify] WATCHDOG: run exceeded ${watchdogMs / 1000} s${partial ? ' (--only)' : ''}`);
   if (app !== null) killTree(app.child);
@@ -880,7 +886,9 @@ try {
   await s.waitFor(`(() => { const t = document.querySelector('[data-pane-id=${JSON.stringify(lastPane)}] .term-host')?.emeraldTerm; if (!t) return false; const b = t.buffer.active; for (let i = 0; i < b.length; i++) if ((b.getLine(i)?.translateToString(true) ?? '').includes('kept-marker-159') && !(b.getLine(i)?.translateToString(true) ?? '').includes('Write-Host')) return true; return false; })()`, 'the marker printed on the shell', 8000);
   const isKept = () => s.evalJs(`document.querySelector('[data-pane-id=${JSON.stringify(lastPane)}] .term-wrap')?.dataset.kept === ''`);
   expect((await isKept()) === false, 'a live pane is not marked kept');
-  await s.evalJs(`document.querySelector('.daemon-restart').click()`);
+  // A bare restart, which leaves the shell exited for the reads below; the
+  // banner's own click resumes it and is read in the fix-1259 block.
+  await s.evalJs('window.emerald.restartDaemon()');
   await s.waitFor(`!!document.querySelector('.banner')`, 'disconnected while the daemon restarts');
   await s.waitFor(`!document.querySelector('.banner')`, 'connected again', 15000);
   await s.waitFor(`document.querySelector('.daemon-banner')?.dataset.daemonPid !== ${JSON.stringify(String(oldPid))} && !!document.querySelector('.daemon-banner')`, 'the banner is for the new daemon');
@@ -928,7 +936,7 @@ try {
   await s.evalJs(`document.querySelector('.daemon-dismiss').click()`);
   await s.waitFor(`!document.querySelector('.daemon-banner')`, 'Not now hides the banner');
   await s.screenshot('m9-fixes-daemon.png');
-  step(`older daemon: banner named pid ${oldPid}, Restart brought up pid ${newPid}, the shell came back exited and resumed from its row's Resume button`);
+  step(`older daemon: banner named pid ${oldPid}, a restart brought up pid ${newPid}, the shell came back exited and resumed from its row's Resume button`);
 
   // Fixes 13 and 14. The resumed shell sits at home; a cd typed into it is
   // reported by its prompt, and the row moves to the repo's group with the
@@ -4595,6 +4603,10 @@ Double-click to start here`, `row 2's title is the path then the hint, got ${JSO
     // shell's hooks drive the work, as fix 738's block does; the linger is
     // 3 s under EMERALD_KEEP_AWAKE_LINGER_MS at the head.
     const rowSel1242 = `.sidebar-row[data-session-id=${JSON.stringify(dropped.id)}]`;
+    // Under --only the prelude's last key is under ten seconds old, and fix
+    // 30's recent-input ack then takes the focused row from done to idle at
+    // once, so the turn's end is either.
+    const ended1242 = `['done', 'idle'].includes(document.querySelector(${JSON.stringify(rowSel1242)})?.dataset.state)`;
     const state1242 = () => s.evalJs(`window.emerald.keepAwake.state()`);
     const waitState1242 = async (pred, what, ms = 8000) => {
       let st = null;
@@ -4651,7 +4663,7 @@ Double-click to start here`, `row 2's title is the path then the hint, got ${JSO
 
     // 4. The turn ends: the hold lingers, then lets go.
     await postTo({ hook_event_name: 'Stop', last_assistant_message: 'Done.' });
-    await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1242)})?.dataset.state === 'done'`, 'fix 1242: the row at done', 5000);
+    await s.waitFor(ended1242, 'fix 1242: the turn ended', 5000);
     const lingering = await state1242();
     expect(lingering.held === true, `fix 1242: the hold lingers after the turn ends, got ${JSON.stringify(lingering)}`);
     await waitState1242((st) => st.held === false && st.started === false, 'let go after the linger');
@@ -4685,7 +4697,7 @@ Double-click to start here`, `row 2's title is the path then the hint, got ${JSO
     const off1242 = await state1242();
     expect(off1242.held === false && heldCount1242() === 2, `fix 1242: Off holds nothing while a session works, got ${JSON.stringify(off1242)} with ${heldCount1242()} held lines`);
     await postTo({ hook_event_name: 'Stop', last_assistant_message: 'Done.' });
-    await s.waitFor(`document.querySelector(${JSON.stringify(rowSel1242)})?.dataset.state === 'done'`, 'fix 1242: the row at done after Off', 5000);
+    await s.waitFor(ended1242, 'fix 1242: the turn ended after Off', 5000);
     await waitState1242((st) => st.working === 0, 'nothing working after Off');
 
     // 7. Back to the default.
@@ -4698,6 +4710,179 @@ Double-click to start here`, `row 2's title is the path then the hint, got ${JSO
     expect((await s.evalJs(`localStorage.getItem('emerald.keepAwake')`)) === 'working', 'fix 1242: the setting is kept as working');
     expect(heldCount1242() === 2, `fix 1242: no third hold line, got ${heldCount1242()}`);
     step('M9 fix 1242: a session working holds the computer awake once for the app, read off main.log and powerSaveBlocker.isStarted, let go after the linger; Always holds with nothing working, Off lets go and holds nothing, and the setting is kept');
+  });
+  await block('fix-1262', async () => {
+    // M9 fix 1262: with no window attached and a session working the daemon
+    // starts the app's exe as a windowless holder. This run's daemon calls
+    // itself level 1, so the script's own window never sends awake.set: the
+    // block stands in for a window with a pipe connection of its own, whose
+    // close is the window's. The lines are emmerd.log's; the linger is 3 s
+    // under EMERALD_KEEP_AWAKE_LINGER_MS at the head, which the daemon
+    // inherits. "Gone with the daemon" is keep-awake-holder.test.ts's.
+    const rowSel1262 = `.sidebar-row[data-session-id=${JSON.stringify(dropped.id)}]`;
+    // done or idle for a turn's end, as the fix 1242 block says.
+    const rowAt1262 = (...states) => s.waitFor(`${JSON.stringify(states)}.includes(document.querySelector(${JSON.stringify(rowSel1262)})?.dataset.state)`, `fix 1262: the row at ${states.join(' or ')}`, 5000);
+    const turn1262 = async () => {
+      await postTo({ hook_event_name: 'UserPromptSubmit', prompt: 'keep awake with no window' });
+      await rowAt1262('working');
+    };
+    const rest1262 = async () => {
+      await postTo({ hook_event_name: 'Stop', last_assistant_message: 'Done.' });
+      await rowAt1262('done', 'idle');
+    };
+    const daemonLog1262 = path.join(process.env['EMERALD_HOME'], 'logs', 'emmerd.log');
+    const awakeLines = () => fs.readFileSync(daemonLog1262, 'utf8').split('\n').filter((l) => l.includes(' keep awake: ')).map((l) => l.slice(l.indexOf('keep awake: ')));
+    // The first line past `from` that matches, so each step reads its own.
+    const awakeLine = async (from, pattern, what, ms = 5000) => {
+      for (const end = Date.now() + ms; ; await sleep(50)) {
+        const m = awakeLines().slice(from).map((l) => pattern.exec(l)).find((x) => x !== null);
+        if (m !== undefined) return m;
+        if (Date.now() > end) throw new Error(`fix 1262: ${what}; the daemon's lines: ${awakeLines().join(' | ') || '(none)'}`);
+      }
+    };
+    // Every process of this run's holder, its children included, by the
+    // profile folder on the command line.
+    const profile1262 = path.join(process.env['EMERALD_HOME'], 'keep-awake-holder');
+    const holders1262 = () => {
+      const out = spawnSync('powershell.exe', ['-NoProfile', '-Command', `@(Get-CimInstance Win32_Process -Filter "name = 'electron.exe'" | ForEach-Object { @{ pid = $_.ProcessId; cmd = $_.CommandLine; ws = $_.WorkingSetSize; priv = $_.PrivatePageCount } }) | ConvertTo-Json -Compress`], { encoding: 'utf8', windowsHide: true });
+      if (out.status !== 0) throw new Error(`fix 1262: the process list failed: ${out.stderr}`);
+      return [JSON.parse(out.stdout || '[]')].flat().filter((p) => p.cmd?.includes(`--user-data-dir=${profile1262}`));
+    };
+    const holdersGone = async (what) => {
+      let left = holders1262();
+      for (const end = Date.now() + 5000; left.length > 0 && Date.now() < end; left = holders1262()) await sleep(200);
+      expect(left.length === 0, `fix 1262: ${what}, left ${JSON.stringify(left)}`);
+    };
+    const holder1262 = {
+      exe: path.join(repoRoot, 'node_modules', 'electron', 'dist', 'electron.exe'),
+      args: [path.join(repoRoot, 'packages', 'app', 'out', 'main', 'boot.js'), '--emerald-keep-awake-holder'],
+    };
+    const standIns1262 = [];
+    const standInWindow = async () => {
+      const token = JSON.parse(fs.readFileSync(path.join(process.env['EMERALD_HOME'], 'daemon.json'), 'utf8')).pipeToken;
+      const client = await PipeClient.connect(process.env['EMERALD_PIPE']);
+      standIns1262.push(client);
+      await client.request('hello', { client: 'app', protocolVersion: PROTOCOL_VERSION, featureLevel: 89, token });
+      return client;
+    };
+    try {
+      // 1. The app on a level 1 daemon sent nothing.
+      await rest1262();
+      expect(awakeLines().length === 0, `fix 1262: the daemon has no keep awake line yet, got ${awakeLines().join(' | ')}`);
+      // 2. A window says the setting.
+      const first1262 = await standInWindow();
+      await first1262.request('awake.set', { mode: 'working', holder: holder1262 });
+      await awakeLine(0, /^keep awake: a window says while a session works$/, 'the daemon says what the window said');
+      // 3. A session works with that window attached: the window's to hold.
+      await turn1262();
+      await sleep(1000);
+      expect(!awakeLines().some((l) => l.includes('holder')) && holders1262().length === 0, `fix 1262: no holder while a window is attached, got ${awakeLines().join(' | ')}`);
+      // 4. The window closes with the session still working.
+      let from1262 = awakeLines().length;
+      first1262.close();
+      const started1262 = await awakeLine(from1262, /^keep awake: holder started \(pid (\d+)\), 1 working with no window$/, 'a holder starts once the window has closed');
+      const held1262 = await awakeLine(from1262, /^keep awake: holder held \(pid (\d+), isStarted (true|false)\) in (\d+) ms$/, 'the holder says it holds');
+      const up1262 = holders1262();
+      expect(held1262[1] === started1262[1] && held1262[2] === 'true', `fix 1262: the holder started is the one that holds, got ${started1262[0]} and ${held1262[0]}`);
+      expect(up1262.length === 1 && String(up1262[0].pid) === started1262[1] && up1262[0].cmd.includes('--emerald-keep-awake-holder') && !up1262[0].cmd.includes('--type='), `fix 1262: the holder is one process, got ${JSON.stringify(up1262)}`);
+      // The size is judged settled, not in the moment of starting.
+      const mb = (bytes) => Math.round(bytes / 1048576);
+      await sleep(2000);
+      const settled1262 = holders1262();
+      expect(settled1262.length === 1 && settled1262[0].pid === up1262[0].pid, `fix 1262: the same holder is still the only one, got ${JSON.stringify(settled1262)}`);
+      const mb1262 = mb(settled1262[0].ws);
+      step(`fix 1262: held in ${held1262[3]} ms, working set ${mb(up1262[0].ws)} MB at once and ${mb1262} MB settled, private ${mb(settled1262[0].priv)} MB`);
+      expect(mb1262 < 150, `fix 1262: the holder stays under 150 MB, got ${mb1262}`);
+      // 5. The turn ends: the linger, then the holder goes.
+      from1262 = awakeLines().length;
+      await rest1262();
+      const rested1262 = await awakeLine(from1262, /^keep awake: holder stopped \(pid (\d+)\), nothing worked for 3 s$/, 'the holder stops after the linger', 8000);
+      expect(rested1262[1] === started1262[1], `fix 1262: the holder stopped is the one that held, got ${rested1262[0]}`);
+      await holdersGone('the holder is gone after the linger');
+      // 6. Working again, then a window attaches.
+      from1262 = awakeLines().length;
+      await turn1262();
+      const again1262 = await awakeLine(from1262, /^keep awake: holder started \(pid (\d+)\), 1 working with no window$/, 'a second holder starts with the next turn');
+      const second1262 = await standInWindow();
+      await second1262.request('awake.set', { mode: 'working', holder: holder1262 });
+      const taken1262 = await awakeLine(from1262, /^keep awake: holder stopped \(pid (\d+)\), a window attached$/, 'a window attaching stops the holder');
+      expect(taken1262[1] === again1262[1], `fix 1262: the second holder is the one stopped, got ${taken1262[0]}`);
+      await holdersGone('the second holder is gone once a window attached');
+      // 7. Off, so no later block meets a daemon that holds.
+      from1262 = awakeLines().length;
+      await second1262.request('awake.set', { mode: 'off', holder: holder1262 });
+      await awakeLine(from1262, /^keep awake: a window says off$/, 'the daemon is told Off');
+      second1262.close();
+      await sleep(500);
+      expect(!awakeLines().slice(from1262).some((l) => l.includes('holder')) && holders1262().length === 0, `fix 1262: Off with the session still working starts nothing, got ${awakeLines().slice(from1262).join(' | ')}`);
+      await rest1262();
+    } finally {
+      for (const client of standIns1262) client.close();
+    }
+    step('M9 fix 1262: with no window attached and a session working the daemon starts a windowless holder, held with isStarted true, and stops it after the linger and when a window attaches');
+  });
+  await block('fix-1259', async () => {
+    // M9 fix 1259: the banner's Restart emmerd brings the sessions it ends
+    // back by itself and leaves an exited one exited; a bare restart, the
+    // scripts' own, resumes nothing. The resume rides the daemon's command
+    // line, so the level 1 this script runs at does not gate it.
+    const pidNow1259 = () => {
+      try {
+        return daemonPid();
+      } catch {
+        return null;
+      }
+    };
+    const restarted1259 = async (how, what) => {
+      const before = pidNow1259();
+      await s.evalJs(how);
+      for (const end = Date.now() + 20_000; Date.now() < end; await sleep(200)) {
+        const now = pidNow1259();
+        if (now !== null && now !== before) break;
+      }
+      const pid = pidNow1259();
+      expect(pid !== null && pid !== before, `fix 1259: ${what} brought a new daemon, still ${before}`);
+      await s.waitFor(`window.emerald.daemonInfo().then((d) => d?.pid === ${JSON.stringify(pid)} && !document.querySelector('.banner'))`, `the window on the daemon after ${what}`, 20_000);
+      return pid;
+    };
+    const linesOf1259 = (name) => fs.readFileSync(path.join(process.env['EMERALD_HOME'], 'logs', name), 'utf8').split(/\r?\n/).filter((l) => l !== '');
+    const starts1259 = (from) => linesOf1259('main.log').slice(from).filter((l) => l.includes(' starting emmerd: '));
+    const rowState1259 = (id) => `document.querySelector(${JSON.stringify(`.sidebar-row[data-session-id=${JSON.stringify(id)}]`)})?.dataset.state`;
+
+    // The prelude's Not now hid the banner for its pid; a new daemon has its own.
+    const pid1259 = await restarted1259('window.emerald.restartDaemon()', 'a bare restart');
+    const restartSel1259 = `.daemon-banner[data-reason="level"][data-daemon-pid=${JSON.stringify(String(pid1259))}] .daemon-restart`;
+    await s.waitFor(`!!document.querySelector(${JSON.stringify(restartSel1259)})`, 'the level banner for the new daemon', 10_000);
+
+    for (const x of (await zreq(s, 'session.list', {})).sessions) if (x.state !== 'exited') await zreq(s, 'session.kill', { sessionId: x.id });
+    const { session: s1 } = await zreq(s, 'session.spawn', { kind: 'shell', cwd: home, cols: 120, rows: 30 });
+    const { session: s2 } = await zreq(s, 'session.spawn', { kind: 'shell', cwd: home, cols: 120, rows: 30 });
+    await zreq(s, 'session.kill', { sessionId: s2.id });
+    await s.waitFor(`${rowState1259(s2.id)} === 'exited' && ${rowState1259(s1.id)} === 'idle'`, 'S1 idle and S2 exited', 15_000);
+    const onlyS1 = (await zreq(s, 'session.list', {})).sessions.filter((x) => x.state !== 'exited').map((x) => x.id);
+    expect(onlyS1.length === 1 && onlyS1[0] === s1.id, `fix 1259: S1 alone is live, got ${onlyS1.join(', ')}`);
+
+    let mainFrom1259 = linesOf1259('main.log').length;
+    let from1259 = linesOf1259('emmerd.log').length;
+    await restarted1259(`document.querySelector(${JSON.stringify(restartSel1259)}).click()`, "the banner's Restart emmerd");
+    const said1259 = () => linesOf1259('emmerd.log').slice(from1259).filter((l) => l.includes('resumed the sessions live at the last stop'));
+    for (const end = Date.now() + 10_000; said1259().length === 0 && Date.now() < end; await sleep(100));
+    expect(said1259().length === 1 && said1259()[0].endsWith('{"count":1}'), `fix 1259: the new daemon resumed one session, got ${said1259().join(' | ') || '(no line)'}`);
+    const resumed1259 = linesOf1259('emmerd.log').slice(from1259).filter((l) => l.includes(' session resumed {'));
+    expect(resumed1259.length === 1 && resumed1259[0].includes(s1.id), `fix 1259: one session resumed line, S1's, got ${resumed1259.join(' | ')}`);
+    expect(starts1259(mainFrom1259).some((l) => l.includes(' --resume-stopped (try ')), `fix 1259: the starting line carries --resume-stopped, got ${starts1259(mainFrom1259).join(' | ')}`);
+    await s.waitFor(`${rowState1259(s1.id)} === 'idle'`, 'S1 back at idle by itself', 15_000);
+    expect((await s.evalJs(rowState1259(s2.id))) === 'exited', 'fix 1259: S2 stays exited');
+
+    mainFrom1259 = linesOf1259('main.log').length;
+    from1259 = linesOf1259('emmerd.log').length;
+    await restarted1259('window.emerald.restartDaemon()', 'a bare restart after it');
+    await s.waitFor(`${rowState1259(s1.id)} === 'exited'`, 'S1 exited after a bare restart', 10_000);
+    await sleep(1000);
+    expect((await s.evalJs(rowState1259(s1.id))) === 'exited', 'fix 1259: and it stays exited');
+    expect(starts1259(mainFrom1259).length > 0 && !starts1259(mainFrom1259).some((l) => l.includes('--resume-stopped')), `fix 1259: a bare restart carries no --resume-stopped, got ${starts1259(mainFrom1259).join(' | ')}`);
+    expect(said1259().length === 0, `fix 1259: a bare restart resumed nothing, got ${said1259().join(' | ')}`);
+    step("fix 1259: the banner's Restart emmerd resumed the live shell and left the exited one, and a bare restart after it resumed nothing");
   });
   await block('fix-815', async () => {
     // M9 fix 815: a daemon the window started that ends on a crash code

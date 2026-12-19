@@ -171,7 +171,7 @@ test('a feed that answered badly is silent on its own and an error once asked; a
 });
 
 test('the download runs on its own, ready follows, and the one click marks the install, posts its word and stops the daemon before the install (M9 fix 625, M9 fix 282, M9 fix 323)', async () => {
-  const { fake, updater, order } = setup();
+  const { fake, updater, order, log } = setup();
   fake.emit('update-available', { version: '0.1.240' });
   assert.equal(updater.state().phase, 'downloading');
   assert.equal(updater.state().percent, null);
@@ -192,6 +192,10 @@ test('the download runs on its own, ready follows, and the one click marks the i
   // poster (M9 fix 323), never the app's own notifier.
   assert.deepEqual(order, ['marked 0.1.240', 'posted 0.1.240', 'daemon stopped']);
   assert.deepEqual(fake.calls, ['download', 'install true true']);
+  // M9 fix 1260: how long the installer's spawn held the call, said after it.
+  const running = log.indexOf('updater: running the installer silently and relaunching');
+  const spawned = log.findIndex((l) => /^updater: installer spawned, quitAndInstall returned after \d+ ms$/.test(l));
+  assert.ok(running !== -1 && spawned > running, JSON.stringify(log));
   // A second click while installing does nothing more.
   await updater.act();
   assert.deepEqual(fake.calls, ['download', 'install true true']);

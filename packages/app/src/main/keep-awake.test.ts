@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { SessionInfo } from '@emerald/shared';
-import { KEEP_AWAKE_LINGER_MS, keepAwakeLingerMs, sessionWorks, wireKeepAwake } from './keep-awake.ts';
+import { KEEP_AWAKE_LINGER_MS, holderCommand, keepAwakeLingerMs, wireKeepAwake } from './keep-awake.ts';
 import type { KeepAwakeClient } from './keep-awake.ts';
 
 // M9 fix 1242: the keep-awake hold, with a fake blocker, a fake pipe client
@@ -14,12 +15,17 @@ const session = (id: string, over: Partial<SessionInfo> = {}): SessionInfo =>
 class FakeClient extends EventEmitter {
   list: SessionInfo[] = [];
   fail = false;
-  request(type: string, _body: unknown): Promise<unknown> {
+  level = 89;
+  sent: unknown[] = [];
+  request(type: string, body: unknown): Promise<unknown> {
+    if (type === 'awake.set') this.sent.push(body);
     if (this.fail) return Promise.reject(new Error('pipe closed'));
     if (type === 'session.list') return Promise.resolve({ sessions: this.list });
     return Promise.resolve({});
   }
 }
+
+const HOLDER = { exe: 'C:/x/Emerald.exe', args: ['--emerald-keep-awake-holder'] };
 
 function rig(lingerMs = KEEP_AWAKE_LINGER_MS) {
   let next = 1;
@@ -51,6 +57,7 @@ function rig(lingerMs = KEEP_AWAKE_LINGER_MS) {
       app: { on: (_event, fn) => (quit = fn) },
     },
     (msg) => lines.push(msg),
+    { level: () => client.level, holder: HOLDER },
     lingerMs,
   );
   const call = (arg: unknown) => handler!(null, arg);
@@ -66,17 +73,20 @@ function rig(lingerMs = KEEP_AWAKE_LINGER_MS) {
 beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
 afterEach(() => mock.timers.reset());
 
-test('sessionWorks: working and waiting hold; needs-input, idle, done, starting, exited and removed do not; a plain shell holds while its command runs (M9 fix 1242)', () => {
-  assert.equal(sessionWorks(session('a', { state: 'working' })), true);
-  assert.equal(sessionWorks(session('a', { state: 'waiting' })), true);
-  for (const state of ['needs-input', 'idle', 'done', 'starting'] as const) assert.equal(sessionWorks(session('a', { state })), false, state);
-  const running = { state: 'running', exitCode: null, startedAt: 1, endedAt: null } as NonNullable<SessionInfo['command']>;
-  const plain = { kind: 'shell' as const, claudeSessionId: null };
-  assert.equal(sessionWorks(session('a', { ...plain, state: 'exited', command: running })), false);
-  assert.equal(sessionWorks(session('a', { ...plain, state: 'idle', command: running })), true);
-  assert.equal(sessionWorks(session('a', { ...plain, state: 'idle', command: { ...running, state: 'ok' } })), false);
-  assert.equal(sessionWorks(session('a', { kind: 'shell', claudeSessionId: 'c', state: 'idle', command: running })), false);
-  assert.equal(sessionWorks(session('a', { state: 'working', removedAt: 5 })), false);
+test('keep awake: a switch dialog raised mid-turn keeps the hold past the linger, and one left with nothing live lets go (M9 fix 1261)', async () => {
+  const r = rig();
+  r.client.list = [session('a', { state: 'working' })];
+  await r.connect();
+  r.call('working');
+  const dialog = { state: 'needs-input' as const, needsInputReason: 'switch' as const, liveReply: null, liveTool: null };
+  r.push(session('a', { ...dialog, liveVerb: 'Grinding' }));
+  mock.timers.tick(KEEP_AWAKE_LINGER_MS * 2);
+  assert.equal(r.ka.state().held, true);
+  assert.equal(r.blocker.starts, 1);
+  assert.ok(!r.lines.some((l) => l.includes('let go')));
+  r.push(session('a', { ...dialog, liveVerb: null }));
+  mock.timers.tick(KEEP_AWAKE_LINGER_MS);
+  assert.equal(r.lines.at(-1), 'keep awake: let go (blocker 1, isStarted false), nothing worked for 60 s');
 });
 
 test('keep awake: nothing is held before a window says the mode, then one hold under While a session works (M9 fix 1242)', async () => {
@@ -190,6 +200,40 @@ test('keep awake: the linger line prints the seconds as JavaScript does (M9 fix 
   r.push(session('a', { state: 'done' }));
   mock.timers.tick(1500);
   assert.equal(r.lines.at(-1), 'keep awake: let go (blocker 1, isStarted false), nothing worked for 1.5 s');
+});
+
+test('keep awake: the daemon at level 89 is told the mode and the holder at a change and at each connect, an older one nothing (M9 fix 1262)', async () => {
+  const r = rig();
+  await r.connect();
+  assert.deepEqual(r.client.sent, [], 'no window has said a mode');
+  r.call('working');
+  assert.deepEqual(r.client.sent, [{ mode: 'working', holder: HOLDER }]);
+  r.call('working');
+  assert.equal(r.client.sent.length, 1, 'the same mode again sends nothing');
+  r.client.emit('disconnected');
+  await r.connect();
+  assert.deepEqual(r.client.sent, [{ mode: 'working', holder: HOLDER }, { mode: 'working', holder: HOLDER }]);
+
+  const old = rig();
+  old.client.level = 88;
+  await old.connect();
+  old.call('working');
+  await old.connect();
+  assert.deepEqual(old.client.sent, []);
+});
+
+test('keep awake: an awake.set that fails is one line (M9 fix 1262)', async () => {
+  const r = rig();
+  await r.connect();
+  r.client.fail = true;
+  r.call('always');
+  for (let i = 0; i < 3; i++) await Promise.resolve();
+  assert.equal(r.lines.at(-1), 'keep awake: awake.set failed: pipe closed');
+});
+
+test('holderCommand: the packaged exe takes the flag alone, an unpackaged one boot.js before it (M9 fix 1262)', () => {
+  assert.deepEqual(holderCommand('C:/x/Emerald.exe', true, 'C:/r/out/main'), { exe: 'C:/x/Emerald.exe', args: ['--emerald-keep-awake-holder'] });
+  assert.deepEqual(holderCommand('C:/x/electron.exe', false, 'C:/r/out/main'), { exe: 'C:/x/electron.exe', args: [path.join('C:/r/out/main', 'boot.js'), '--emerald-keep-awake-holder'] });
 });
 
 test('keepAwakeLingerMs: EMERALD_KEEP_AWAKE_LINGER_MS when a positive number, else a minute (M9 fix 1242)', () => {

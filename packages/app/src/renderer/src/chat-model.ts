@@ -349,9 +349,9 @@ export async function stepModeTo(
 // model this list does not name gets a ticked row of its own (M9 fix 786,
 // modelItems below), so the list going stale costs a missing pick, never
 // a wrong tick. M9 fix 1149: the names of the four family rows (opus,
-// sonnet, haiku, fable) are written by scripts/sync-models.mjs from the
-// installed Claude Code's catalog, and docs-commit-check.py refuses a
-// stale list.
+// sonnet, haiku, fable) are written by scripts/sync-models.mjs from
+// Claude Code's cached hosted model catalog (fix 1265), and
+// docs-commit-check.py refuses a stale list.
 //
 // M9 fix 1100: no `[1m]` rows, read off Claude Code 2.1.319. Opus 5.5,
 // Sonnet 5.5 and Fable 5.1 each have a native 1M window, and a

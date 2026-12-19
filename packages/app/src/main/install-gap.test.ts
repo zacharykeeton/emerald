@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GAP_MS, gapNotice, gapState, installingNotice, readMarker, secondsToGo, writeMarker } from './install-gap.ts';
+import { GAP_MS, gapNotice, gapState, installingNotice, readMarker, resumesStopped, secondsToGo, writeMarker } from './install-gap.ts';
 
 const t0 = Date.parse('2026-09-18T10:00:00.000Z');
 const marker = { version: '0.1.274', at: new Date(t0).toISOString() };
@@ -15,6 +15,12 @@ test('the three states: another version young is the gap, this version or an old
   assert.equal(gapState(marker, '0.1.258', t0 + GAP_MS), 'fresh');
   assert.equal(gapState(marker, '0.1.274', t0 + 20000), 'fresh');
   assert.equal(gapState({ version: '0.1.274', at: 'not a date' }, '0.1.258', t0), 'fresh');
+});
+
+test('the launch whose marker names its own version resumes the stopped sessions, any other does not (M9 fix 1259)', () => {
+  assert.equal(resumesStopped(marker, '0.1.274'), true);
+  assert.equal(resumesStopped(marker, '0.1.258'), false);
+  assert.equal(resumesStopped(null, '0.1.274'), false);
 });
 
 test('the seconds to go count down from the minute in tens and never reach zero', () => {

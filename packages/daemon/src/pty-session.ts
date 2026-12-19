@@ -294,6 +294,8 @@ export class PtySession extends EventEmitter {
   private readonly onClamp: ((text: string) => void) | undefined;
   private clampTold = false;
   private disposed = false;
+  // Set once node-pty has closed the pseudoconsole, until the exit.
+  private closing = false;
   // One entry per chunk handed to the headless terminal and not yet
   // parsed: whether no window was attached when it arrived. The head is
   // the chunk being parsed, since xterm parses its writes in order and
@@ -417,7 +419,7 @@ export class PtySession extends EventEmitter {
   }
 
   resize(cols: number, rows: number): void {
-    if (this.exited) return;
+    if (this.exited || this.closing) return;
     // ConPTY rejects zero-sized terminals; a collapsed pane must not kill
     // the session, and a huge one must not take the daemon's memory.
     const { cols: c, rows: r } = this.clamp(cols, rows);
@@ -452,10 +454,19 @@ export class PtySession extends EventEmitter {
   kill(): void {
     // node-pty's kill() throws "AttachConsole failed" once the process is gone
     // (found in M0), so never call it on an exited session.
-    if (this.exited) return;
+    if (this.exited || this.closing) return;
+    // node-pty's native kill closes the pseudoconsole every time it is
+    // called until the process has gone, and the second close frees it
+    // twice: the daemon died of heap corruption (0xC0000374) when a session
+    // was killed again before its exit, on Windows' own ConPTY and the
+    // bundled one alike. So one kill, and no resize after it (M9 fix 1270).
+    // Elsewhere a kill is a signal, which may be sent again.
+    this.closing = process.platform === 'win32';
     try {
       this.pty.kill();
     } catch (err) {
+      // A throw comes before the close, so the next kill may try again.
+      this.closing = false;
       this.emit('warning', err);
     }
   }

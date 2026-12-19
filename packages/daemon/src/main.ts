@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Limits, PROTOCOL_VERSION, sessionsOnFronts } from '@emerald/shared';
+import { Limits, PROTOCOL_VERSION, keepAwakeLingerMs, sessionsOnFronts } from '@emerald/shared';
 import { pipePathOf } from '@emerald/shared/pipe-name';
 import type { UsageEdge } from '@emerald/shared';
 import { ActivityLog, ROTATE_AT_BYTES } from './activity.ts';
@@ -14,6 +14,7 @@ import { feedHostSettings, startFeedHost } from './feed-host.ts';
 import type { FeedHost } from './feed-host.ts';
 import { hideConsoleListAgent } from './hidden-console-agent.ts';
 import { HookSink } from './hook-sink.ts';
+import { KeepAwakeHolder } from './keep-awake-holder.ts';
 import { ModPoll } from './mod-poll.ts';
 import { guardSelfKill, readProcessLine } from './kill-guard.ts';
 import { resolveClaudeModDir } from './launchers/claude.ts';
@@ -58,6 +59,9 @@ async function main(): Promise<void> {
     process.stderr.write(argError + '\n');
     process.exit(64);
   }
+  // Passed by the app alone, for the start after an update's stop or the
+  // banner's Restart (M9 fix 1259); read at the end of this function.
+  const resumeStoppedArg = process.argv.slice(2).includes('--resume-stopped');
   // This process's start time, once (M9 fix 494): daemon.json, the hello
   // and the exit reaper all carry it, so a client that later kills this
   // daemon by pid can first check the pid is still this process. Taken
@@ -359,6 +363,8 @@ async function main(): Promise<void> {
   // it, read off daemon.json, so a client that cannot read the user's home
   // cannot drive the daemon.
   const pipeToken = randomBytes(32).toString('hex');
+  // Keep awake once the last window has closed (M9 fix 1262).
+  const awakeHolder = new KeepAwakeHolder({ log, platform: process.platform, home: emeraldHome(), daemonPid: process.pid, lingerMs: keepAwakeLingerMs(process.env) });
   const server = new PipeServer(manager, layouts, {
     pipePath,
     token: pipeToken,
@@ -374,6 +380,7 @@ async function main(): Promise<void> {
     former,
     hosts,
     conflicts,
+    keepAwake: awakeHolder,
     onPresence: presence,
     onUsage: usage,
     hookTestArrived: (testId) => hooks.testArrived(testId),
@@ -396,6 +403,11 @@ async function main(): Promise<void> {
     },
     held: () => server.heldSessions(),
   });
+  for (const s of manager.list()) awakeHolder.sessionChanged(s);
+  manager.on('changed', (info) => awakeHolder.sessionChanged(info));
+  manager.on('removed', (id: string) => awakeHolder.sessionRemoved(id));
+  // The helper ends with this process either way; this writes the line.
+  process.once('exit', () => awakeHolder.stopNow('the daemon is exiting'));
 
   const feedSettings = feedHostSettings();
   if (feedSettings.dir !== null) feed = await startFeedHost({ dir: feedSettings.dir, port: feedSettings.port, log });
@@ -509,6 +521,16 @@ async function main(): Promise<void> {
     log.info(`conpty: ${conpty.dll ? 'bundled' : 'system'}`, { build: conpty.build, forced: conpty.forced });
   }
   log.info(`emmerd ${pkg.version} listening`, { pipe: pipePath, pid: process.pid, home: emeraldHome(), hookPort: hooks.port });
+  // The sessions the last stop ended come back by themselves (M9 fix 1259),
+  // after the listening line so no hello waits behind their spawns, and
+  // with a catch of its own: a throw out of main() here would read as a
+  // failed start and exit.
+  if (resumeStoppedArg && manager !== null) {
+    const sessions = manager;
+    void (spawnEnv === null ? Promise.resolve(null) : spawnEnv.read())
+      .then((layer) => sessions.resumeStopped(layer))
+      .catch((err: unknown) => log.warn('could not resume the sessions live at the last stop', err));
+  }
 }
 
 main().catch((err: unknown) => {

@@ -7,6 +7,8 @@ import path from 'node:path';
 // --ssh-connection <value> sets SSH_CONNECTION (M9 fix 1091): WMI carries none,
 // and Claude Code copies to the clipboard of the terminal it is shown in,
 // through OSC 52, only when it sees one.
+// --resume-stopped (M9 fix 1259) takes no value and sets nothing: main reads
+// it off argv itself, and it is only let through here.
 // Answers null when the arguments are good (or absent), else the line to
 // print before exiting 64.
 export function applyDaemonArgs(argv: string[], env: NodeJS.ProcessEnv): string | null {
@@ -21,6 +23,7 @@ export function applyDaemonArgs(argv: string[], env: NodeJS.ProcessEnv): string 
       i++;
       continue;
     }
+    if (arg === '--resume-stopped') continue;
     return `emmerd: unknown argument ${arg}`;
   }
   return null;

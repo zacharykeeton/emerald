@@ -12,6 +12,9 @@
 // sessions it needs awake on the front tab's panes, and reads a sleep it
 // did not ask for as the gate working, not a failure. States between
 // pushes are read off the home's logs/emmerd.log `session state` lines.
+// The last block (M9 fix 1259) stands in for an update: the window closed,
+// the daemon stopped and the window launched again beside an install marker
+// naming this build, the sessions live at that stop resumed and no other.
 // Uses a private home and pipe unless the environment already names them.
 // Run: npm run verify:sleep -w @emerald/app
 // One block and what it needs: npm run verify:sleep -w @emerald/app -- --only=sleep
@@ -27,17 +30,19 @@ process.env['EMERALD_PIPE'] ??= '\\\\.\\pipe\\emmerd-verify-m9-sleep';
 const { blockRunner, daemonRecord, expect, freshPort, killDaemonIfSame, killTree, launch, repoRoot, sleep, step, stopDaemon, zreq } = await import('./cdp.mjs');
 
 // wake reads the sessions the sleep block put in their states; restart
-// runs last, since it ends the daemon every live stand-in hangs off.
+// runs after them, since it ends the daemon every live stand-in hangs off,
+// and resume last, since it launches the window twice more.
 const BLOCKS = [
   { name: 'sleep', fixes: ['fix-1254'], needs: [] },
   { name: 'wake', fixes: ['fix-1255'], needs: ['sleep'] },
   { name: 'look', fixes: ['fix-1256'], needs: ['sleep'] },
   { name: 'restart', fixes: ['fix-1254', 'fix-1255'], needs: ['sleep'] },
+  { name: 'resume', fixes: ['fix-1259'], needs: [] },
 ];
 const { block, blocksRun, partial } = blockRunner(BLOCKS);
 
 let s = null;
-const watchdogMs = partial ? 240000 : 360000;
+const watchdogMs = partial ? 240000 : 420000;
 setTimeout(() => {
   console.error(`[verify] WATCHDOG: run exceeded ${watchdogMs / 1000} s${partial ? ' (--only)' : ''}`);
   if (s !== null) killTree(s.child);
@@ -63,6 +68,11 @@ fs.mkdirSync(stub, { recursive: true });
 fs.mkdirSync(path.join(userHome, 'AppData', 'Local'), { recursive: true });
 fs.mkdirSync(path.join(userHome, 'AppData', 'Roaming'), { recursive: true });
 fs.mkdirSync(work, { recursive: true });
+// M9 fix 1264: clips of the sleep's looks for the design boards, in
+// verify:tour's shape; nothing asserts on them.
+const clipsDir = path.join(os.tmpdir(), 'emerald-verify', 'sleep-clips');
+fs.rmSync(clipsDir, { recursive: true, force: true });
+fs.mkdirSync(clipsDir, { recursive: true });
 fs.copyFileSync(path.join(here, 'sleep-claude.mjs'), path.join(stub, 'sleep-claude.mjs'));
 fs.writeFileSync(path.join(stub, 'claude.cmd'), '@node "%~dp0\\sleep-claude.mjs" %*\r\n');
 const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
@@ -200,6 +210,34 @@ async function clickRow(sessionId) {
   await s.evalJs(`document.querySelector('.sidebar-row[data-session-id=${JSON.stringify(sessionId)}]').click()`);
 }
 
+// A file dropped at the centre of the element a selector names, as the OS
+// drops one: a hidden file input holds it, then dragenter, dragover and
+// drop at elementFromPoint (verify:chat's dropOn, fix 721's recipe).
+const dropOn = async (file, selector) => {
+  await s.evalJs(
+    `(() => { let i = document.getElementById('verify-drop'); if (i === null) { i = document.createElement('input'); i.type = 'file'; i.id = 'verify-drop'; i.style.display = 'none'; document.body.appendChild(i); } })()`,
+  );
+  const input = await s.send('Runtime.evaluate', { expression: `document.getElementById('verify-drop')` });
+  await s.send('DOM.setFileInputFiles', { files: [file], objectId: input.result.objectId });
+  const at = await s.evalJs(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+  for (const type of ['dragenter', 'dragover', 'drop']) {
+    await s.evalJs(
+      `(() => { const dt = new DataTransfer(); dt.items.add(document.getElementById('verify-drop').files[0]); const el = document.elementFromPoint(${at.x}, ${at.y}) ?? document.body; el.dispatchEvent(new DragEvent(${JSON.stringify(type)}, { dataTransfer: dt, clientX: ${at.x}, clientY: ${at.y}, bubbles: true, cancelable: true, relatedTarget: null })); })()`,
+    );
+  }
+};
+
+// One element's frame at scale 2 into the clips folder, as the tour takes its clips.
+const clip = async (name, selector) => {
+  const file = await s.screenshotOf(path.join(clipsDir, `${name}.png`), selector);
+  if (file === null) {
+    step(`clip ${name}: no ${selector} on screen, skipped`);
+    return;
+  }
+  const png = fs.readFileSync(file);
+  step(`clip ${name}: ${png.readUInt32BE(16)}x${png.readUInt32BE(20)} px at scale 2 -> ${file}`);
+};
+
 // The sessions the sleep block starts, by letter, read by the blocks after it.
 const ids = {};
 
@@ -316,6 +354,11 @@ try {
     mark = logLines().length;
     const [paneD] = await setFront([ids.D]);
     await until(async () => (await stateOf(ids.D)) === 'waking', 5000, 'D waking once in front');
+    // M9 fix 1264: the waking row and pane, while the hung wake holds D there.
+    const rowD = `.sidebar-row[data-session-id=${JSON.stringify(ids.D)}]`;
+    await s.waitFor(`!!document.querySelector(${JSON.stringify(`${rowD} .sidebar-row-state.state-waking`)})`, "D's row reading waking", 3000).catch(() => step("clip waking-row: D's row drew no waking badge inside 3 s, clipped as it is"));
+    await clip('waking-row', rowD);
+    await clip('waking-pane', `[data-pane-id=${JSON.stringify(paneD)}]`);
     await s.evalJs(`document.querySelector('[data-pane-id=${JSON.stringify(paneD)}] .term-host textarea')?.focus()`);
     for (const ch of 'xyz') {
       await s.type(ch);
@@ -343,6 +386,28 @@ try {
     expect((await stateOf(ids.E)) === 'exited', `E exited, got ${await stateOf(ids.E)}`);
     fs.rmSync(path.join(stub, 'fail-resume'), { force: true });
     step('fix 1255: emmer send on a sleeper whose resume is refused exits 1 with the reason, the row exited');
+    // M9 fix 1263: a file dropped on a shown sleeper's pane wakes it and is
+    // typed once it is up. A in front, then slept by hand, which holds on
+    // screen until the next touch; a drop is not one by itself.
+    const [paneA2] = await setFront([ids.A]);
+    await until(async () => ['idle', 'done'].includes(await stateOf(ids.A)), 15000, 'A up in front');
+    await zreq(s, 'session.sleep', { sessionId: ids.A });
+    await until(async () => (await stateOf(ids.A)) === 'asleep', 5000, 'A asleep by hand in front');
+    await s.waitFor(`document.querySelector('[data-pane-id=${JSON.stringify(paneA2)}] .term-wrap')?.hasAttribute('data-kept')`, "A's shown pane on its kept frame", 10000);
+    const claudeA2 = (await info(ids.A)).claudeSessionId;
+    const keysA2 = path.join(stub, `keys-${claudeA2}.log`);
+    const keysBefore = fs.existsSync(keysA2) ? fs.readFileSync(keysA2, 'utf8').length : 0;
+    const dropped = path.join(work, 'dropped-1263.txt');
+    fs.writeFileSync(dropped, 'fix 1263\n');
+    mark = logLines().length;
+    await dropOn(dropped, `[data-pane-id=${JSON.stringify(paneA2)}] .term-host`);
+    await until(() => fs.existsSync(keysA2) && fs.readFileSync(keysA2, 'utf8').slice(keysBefore).includes(dropped), 15000, "the dropped path in A's keys after its wake");
+    const movesA2 = transitionsSince(ids.A, mark);
+    expect(movesA2[0] === 'asleep -> waking' && movesA2.includes('waking -> idle'), `A woke for the drop, got ${movesA2.join(', ')}`);
+    // Its box cleared, so look's hand sleep and restart's gate sleep are not refused at its screen.
+    await send(ids.A, '\x1b');
+    await until(async () => !(await screen(ids.A)).join('').includes('dropped-1263'), 5000, "A's box cleared");
+    step("fix 1263: a file dropped on a shown sleeper's pane woke it and typed the path once it was up");
   });
 
   // M9 fix 1256: the asleep row's crescent, badge and detail, its pane's
@@ -364,6 +429,7 @@ try {
     await s.waitFor(`document.querySelector('[data-pane-id=${JSON.stringify(paneA)}] .term-wrap')?.hasAttribute('data-kept')`, "A's pane behind holding the kept frame dimmed", 10000);
     await s.waitFor(`!!document.querySelector('[data-pane-id=${JSON.stringify(paneA)}] .pane-state[data-state="asleep"]')`, "A's pane title saying asleep", 5000);
     step("fix 1256: A's row draws the crescent and asleep with its age, the detail in its title, and its pane behind keeps the dimmed frame and says asleep");
+    await clip('asleep-row', rowA);
 
     // The row menu: Sleep directly before Kill.
     const menuOf = async (id) => {
@@ -382,9 +448,13 @@ try {
     items = await menuOf(ids.G);
     const sleepG = items.find((i) => i.label === 'Sleep');
     expect(!sleepG.disabled && sleepG.title.startsWith('End ') && sleepG.title.endsWith('(emmer sleep)'), `Sleep enabled on G with its title, got ${JSON.stringify(sleepG)}`);
+    await clip('sleep-menu', '.row-menu');
     await s.evalJs(`[...document.querySelectorAll('.row-menu button')].find((b) => b.textContent === 'Sleep').click()`);
     await until(async () => (await stateOf(ids.G)) === 'asleep', 10000, 'G asleep by the menu');
     expect((await info(ids.G)).sleep?.by === 'hand', 'G slept by hand');
+    const paneG = await paneOf(ids.G);
+    await s.waitFor(`document.querySelector('[data-pane-id=${JSON.stringify(paneG)}] .term-wrap')?.hasAttribute('data-kept')`, "G's shown pane dimmed on its kept frame", 10000);
+    await clip('asleep-pane', `[data-pane-id=${JSON.stringify(paneG)}]`);
     step('fix 1256: the row menu has Sleep directly before Kill, disabled with its reason on a session asking, and on a done one it sleeps it by hand though it is shown');
 
     const explained = emmer('explain', ids.A);
@@ -419,6 +489,105 @@ try {
     const explained = emmer('explain', ids.A);
     expect(explained.status === 0 && /woke at \d\d:\d\d:\d\d after /.test(explained.stdout), `emmer explain A says when it woke, got ${explained.stdout}`);
     step('fix 1255: a click woke A on the new daemon, and emmer explain says when');
+  });
+
+  // M9 fix 1259: the update click's stop and the new build's launch, stood
+  // in for by a window close, emmer daemon stop and a launch beside a marker
+  // naming this build. The session live at the stop resumes and is sent
+  // nothing, the exited one stays exited, the sleeper asleep; the launch
+  // after that, with no marker, resumes nothing.
+  await block('resume', async () => {
+    const mainLog = path.join(home, 'logs', 'main.log');
+    const mainLines = () => fs.readFileSync(mainLog, 'utf8').split(/\r?\n/).filter((l) => l !== '');
+    const marker = path.join(home, 'installing.json');
+    const version = JSON.parse(fs.readFileSync(path.join(repoRoot, 'packages', 'app', 'package.json'), 'utf8')).version;
+    const restartAll = async () => {
+      const child = s.child;
+      const exited = new Promise((r) => (child.exitCode !== null ? r() : child.once('exit', r)));
+      const quitFrom = mainLines().length;
+      // The reply never comes back once the window is gone.
+      s.send('Runtime.evaluate', { expression: 'window.close()' }).catch(() => {});
+      s.close();
+      await Promise.race([exited, sleep(10000)]);
+      if (child.exitCode === null) {
+        // Chromium's own shutdown can outlast this after the app's last
+        // event (fix 671, verify:persist's known miss), which is not what
+        // this block reads. The window alone is ended, never its tree: the
+        // daemon is its child and must take a stop of its own.
+        expect(mainLines().slice(quitFrom).some((l) => l.includes(' quit, exit code ')), 'the window quit on its close');
+        step('note: electron still shutting down 10 s after its quit line; ended by hand');
+        child.kill();
+        await Promise.race([exited, sleep(5000)]);
+      }
+      const stopped = emmer('daemon', 'stop');
+      expect(stopped.status === 0, `emmer daemon stop exits 0, got ${stopped.status}: ${stopped.stdout} ${stopped.stderr}`);
+      await until(() => daemonRecord(home) === null, 10000, 'the stopped daemon taking its daemon.json');
+      // With the script's env: the new daemon's resume runs claude, which
+      // must be the stand-in.
+      s = await launch(freshPort(), { env });
+      await until(() => daemonRecord(home) !== null, 30000, 'the new daemon.json');
+    };
+
+    for (const x of await list()) if (x.state !== 'exited') await zreq(s, 'session.kill', { sessionId: x.id });
+    await until(async () => (await list()).every((x) => x.state === 'exited'), 10000, 'every earlier session exited');
+
+    const [L, X, Z] = [await spawnClaude(), await spawnClaude(), await spawnClaude()];
+    // All three in front until they are ready, so the gate sleeps none.
+    await setFront([L, X, Z]);
+    await until(async () => (await list()).filter((x) => [L, X, Z].includes(x.id) && x.state === 'idle').length === 3, 20000, 'L, X and Z at idle');
+    await zreq(s, 'session.kill', { sessionId: X });
+    await until(async () => (await stateOf(X)) === 'exited', 10000, 'X exited');
+    await setTabs([L], [Z]);
+    if ((await stateOf(Z)) !== 'asleep') await zreq(s, 'session.sleep', { sessionId: Z });
+    await until(async () => (await stateOf(Z)) === 'asleep', 10000, 'Z asleep');
+    await postHook(L, { hook_event_name: 'UserPromptSubmit', prompt: 'still going' });
+    await until(async () => (await stateOf(L)) === 'working', 3000, 'L mid-turn');
+
+    const keysL = path.join(stub, `keys-${(await info(L)).claudeSessionId}.log`);
+    const readKeys = () => (fs.existsSync(keysL) ? fs.readFileSync(keysL, 'utf8') : '');
+    const keysFrom = readKeys().length;
+    let from = logLines().length;
+    let mainFrom = mainLines().length;
+    const at = new Date().toISOString();
+    fs.writeFileSync(marker, JSON.stringify({ version, at }) + '\n');
+    await restartAll();
+
+    await until(() => logLines().slice(from).some((l) => l.includes('resumed the sessions live at the last stop')), 15000, 'the new daemon saying what it resumed');
+    let daemonSince = logLines().slice(from);
+    let mainSince = mainLines().slice(mainFrom);
+    const startsOf = (lines) => lines.filter((l) => l.includes(' starting emmerd: '));
+    expect(!fs.existsSync(marker), 'the launch removed installing.json');
+    expect(mainSince.some((l) => l.endsWith(` installing.json (${version} at ${at}) is spent: removed`)), `main.log says the marker is spent, got ${mainSince.filter((l) => l.includes('installing.json')).join(' | ') || '(no marker line)'}`);
+    expect(mainSince.some((l) => l.endsWith(' resume after the update: emmerd starts with --resume-stopped')), 'main.log says emmerd starts with --resume-stopped');
+    expect(startsOf(mainSince).some((l) => l.includes(' --resume-stopped (try ')), `the starting line carries --resume-stopped, got ${startsOf(mainSince).join(' | ')}`);
+    expect(daemonSince.some((l) => l.endsWith(' resumed the sessions live at the last stop {"count":1}')), `one session resumed, got ${daemonSince.filter((l) => l.includes('resumed the sessions')).join(' | ')}`);
+    const resumed = daemonSince.filter((l) => l.includes(' session resumed {')).map((l) => detailOf(l)?.id);
+    expect(resumed.length === 1 && resumed[0] === L, `session resumed for L ${L} alone, got ${resumed.join(', ')}`);
+    await until(async () => (await stateOf(L)) === 'idle', 15000, 'L idle, its stand-in up');
+    // Long enough for an Enter or a prompt sent by mistake to show.
+    await sleep(2000);
+    expect(!transitionsSince(L, from).some((t) => t.endsWith('-> working')), `L started no turn, got ${transitionsSince(L, from).join(', ')}`);
+    const newKeys = readKeys().slice(keysFrom);
+    expect(!newKeys.includes('\r'), `no Enter reached L, got ${JSON.stringify(newKeys)}`);
+    expect((await stateOf(X)) === 'exited' && (await stateOf(Z)) === 'asleep', `X exited and Z asleep, got ${await stateOf(X)} and ${await stateOf(Z)}`);
+    daemonSince = logLines().slice(from);
+    expect(daemonSince.some((l) => l.includes(' sessions restored asleep')), 'the new daemon restored a sleeper');
+    const touched = daemonSince.filter((l) => /session (resumed|woke|waking) \{/.test(l) && [X, Z].includes(detailOf(l)?.id));
+    expect(touched.length === 0, `nothing resumed or woke X or Z, got ${touched.join(' | ')}`);
+    step('fix 1259: after a stop with the marker naming this build, the live and mid-turn L resumed and was sent nothing, the exited X stayed exited, the asleep Z stayed asleep');
+
+    from = logLines().length;
+    mainFrom = mainLines().length;
+    await restartAll();
+    await until(async () => (await list()).some((x) => x.id === L), 10000, 'the sessions listed by the next daemon');
+    await sleep(2000);
+    daemonSince = logLines().slice(from);
+    mainSince = mainLines().slice(mainFrom);
+    expect(startsOf(mainSince).length > 0 && !startsOf(mainSince).some((l) => l.includes('--resume-stopped')), `the next start has no --resume-stopped, got ${startsOf(mainSince).join(' | ')}`);
+    expect(!mainSince.some((l) => l.includes('resume after the update')), 'no resume after the update at the next launch');
+    expect(!daemonSince.some((l) => l.includes('resumed the sessions live at the last stop') || l.includes(' session resumed {')), `the next daemon resumed nothing, got ${daemonSince.filter((l) => l.includes('resumed')).join(' | ')}`);
+    expect((await stateOf(L)) === 'exited' && (await stateOf(X)) === 'exited' && (await stateOf(Z)) === 'asleep', `L and X exited and Z asleep, got ${await stateOf(L)}, ${await stateOf(X)}, ${await stateOf(Z)}`);
+    step('fix 1259: the next launch resumed nothing');
   });
 
   step(blocksRun());

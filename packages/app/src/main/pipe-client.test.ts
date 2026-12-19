@@ -140,6 +140,85 @@ test('a daemon that dies at start is started again on a backoff, each try logged
   }
 });
 
+// M9 fix 1259: the start after an update's stop, or after the banner's
+// Restart, hands the new daemon --resume-stopped on every try, and no other
+// start does. The fake daemon writes its arguments, one line a start.
+function argsDaemon(dir: string): { fake: string; ran: () => string[] } {
+  const file = path.join(dir, 'args.txt');
+  const fake = path.join(dir, 'args-daemon.mjs');
+  fs.writeFileSync(file, '');
+  fs.writeFileSync(fake, `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(file)}, '[' + process.argv.slice(2).join(' ') + ']\\n'); process.exit(1);\n`);
+  return { fake, ran: () => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) };
+}
+const startLines = (log: string[]) => log.filter((m) => m.startsWith('starting emmerd: '));
+
+test('resumeStoppedAtNextStart puts --resume-stopped on every try of the autostart, and a plain start has none (M9 fix 1259)', async () => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'emerald-resume-'));
+  const plainDir = path.join(dir, 'plain');
+  fs.mkdirSync(plainDir);
+  const asked = argsDaemon(dir);
+  const plain = argsDaemon(plainDir);
+  const askedLog: string[] = [];
+  const plainLog: string[] = [];
+  const a = new PipeClient({ pipePath: `${PIPE}-resume`, daemonMain: asked.fake, runner: 'node', log: (m) => askedLog.push(m) });
+  const p = new PipeClient({ pipePath: `${PIPE}-noresume`, daemonMain: plain.fake, runner: 'node', log: (m) => plainLog.push(m) });
+  try {
+    a.resumeStoppedAtNextStart();
+    a.start();
+    p.start();
+    await until('two tries of each', () => asked.ran().length >= 2 && plain.ran().length >= 2, 15_000);
+    a.stop();
+    p.stop();
+    assert.deepEqual(asked.ran().slice(0, 2), ['[--resume-stopped]', '[--resume-stopped]']);
+    assert.deepEqual(plain.ran().slice(0, 2), ['[]', '[]']);
+    startLines(askedLog).forEach((l, i) => assert.ok(l.endsWith(` ${asked.fake} --resume-stopped (try ${i + 1})`), l));
+    startLines(plainLog).forEach((l, i) => assert.ok(l.endsWith(` ${plain.fake} (try ${i + 1})`), l));
+  } finally {
+    a.stop();
+    p.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a hello clears the resume, so the start after it has none, and restartDaemon(true) sets it again (M9 fix 1259)', async () => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'emerald-resume-'));
+  const { fake, ran } = argsDaemon(dir);
+  const pipe = `${PIPE}-resumeclear`;
+  const hello = { daemonPid: 1, daemonStartedAt: 1, daemonVersion: 'fake', featureLevel: 57 };
+  const sockets: net.Socket[] = [];
+  const drop = async (server: net.Server) => {
+    for (const s of sockets.splice(0)) s.destroy();
+    await closeServer(server);
+  };
+  const log: string[] = [];
+  let server: net.Server | null = await stubDaemon(pipe, hello, () => ({ kept: 0 }), sockets);
+  // No process has pid 1 here, so the kill after the grace finds nobody.
+  const c = new PipeClient({ pipePath: pipe, daemonMain: fake, runner: 'node', log: (m) => log.push(m), stopGraceMs: 300 });
+  try {
+    c.resumeStoppedAtNextStart();
+    c.start();
+    await until('connected', () => c.daemonInfo !== null, 3000);
+    await drop(server);
+    server = null;
+    await until('a start after the stub went', () => ran().length >= 1, 10_000);
+    assert.equal(ran()[0], '[]', JSON.stringify(log));
+
+    server = await stubDaemon(pipe, hello, () => ({ kept: 0 }), sockets);
+    await until('connected again', () => c.daemonInfo !== null, 10_000);
+    const before = ran().length;
+    c.restartDaemon(true);
+    await until('the stop taken', () => log.includes('emmerd kept 0 screens and is stopping'), 3000);
+    await drop(server);
+    server = null;
+    await until('a start after the restart', () => ran().length > before, 10_000);
+    assert.equal(ran()[before], '[--resume-stopped]', JSON.stringify(log));
+  } finally {
+    c.stop();
+    if (server !== null) await drop(server);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // M9 fix 815: only an NTSTATUS is a crash; a kill, a JS crash and a failed
 // start all exit 1, a stop 0, a lost start race 2, and Stop-Process's
 // TerminateProcess(h, -1) reads 0xFFFFFFFF.

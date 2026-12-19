@@ -228,7 +228,7 @@ const api: EmeraldApi = {
     ipcRenderer.on('emerald:hooks-changed', listener);
     return () => ipcRenderer.off('emerald:hooks-changed', listener);
   },
-  restartDaemon: () => ipcRenderer.invoke('emerald:daemon-restart'),
+  restartDaemon: (opts) => ipcRenderer.invoke('emerald:daemon-restart', opts?.resume === true),
   daemonInfo: () => ipcRenderer.invoke('emerald:daemon-info'),
   daemonInfoNow: () => ipcRenderer.sendSync('emerald:daemon-info-sync'),
   windowId: () => ipcRenderer.invoke('emerald:window-id'),

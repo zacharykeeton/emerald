@@ -102,6 +102,11 @@ export class PipeClient extends EventEmitter {
   private readonly opts: PipeClientOptions;
   private conn: PipeConnection | null = null;
   private stopped = false;
+  // Whether the next daemon started here resumes the sessions its
+  // predecessor's stop ended (M9 fix 1259): every try of that one start
+  // carries --resume-stopped, and the hello that follows clears it, so a
+  // later crash's restart never resumes anything.
+  private resumeStopped = false;
   private daemon: DaemonInfo | null = null;
   private connectedOnce: Promise<void>;
   private resolveConnectedOnce: () => void = () => {};
@@ -133,6 +138,11 @@ export class PipeClient extends EventEmitter {
     void this.connectLoop();
   }
 
+  // The launch after an update (M9 fix 1259), called before start().
+  resumeStoppedAtNextStart(): void {
+    this.resumeStopped = true;
+  }
+
   stop(): void {
     this.stopped = true;
     this.conn?.close();
@@ -154,9 +164,14 @@ export class PipeClient extends EventEmitter {
   // is a number Windows reuses within minutes, and in the three seconds
   // of the grace the new daemon's own spawns can draw the old number, so
   // the pid's start time is read against the one the daemon reported.
-  restartDaemon(): void {
+  //
+  // With resume (M9 fix 1259, the banner's Restart) the new daemon brings
+  // the sessions this stop ends back by itself; without it they stay
+  // exited until Resume.
+  restartDaemon(resume: boolean = false): void {
     const daemon = this.daemon;
     if (daemon === null) throw new Error('not connected to emmerd');
+    if (resume) this.resumeStopped = true;
     const { pid, startedAt } = daemon;
     const kill = () => {
       void this.killIfSame(pid, startedAt, `restarting emmerd: killing pid ${pid} and its tree`);
@@ -356,6 +371,7 @@ export class PipeClient extends EventEmitter {
       // The level this build answers at (M9 fix 582), so the daemon waits for this window's answer to every open.
       const hello = await Promise.race([this.request('hello', { client: 'app', protocolVersion: PROTOCOL_VERSION, featureLevel: DAEMON_FEATURE_LEVEL, ...(token !== undefined ? { token } : {}) }), helloDeadline]);
       this.daemon = { pid: hello.daemonPid, version: hello.daemonVersion, featureLevel: hello.featureLevel ?? null, startedAt: hello.daemonStartedAt ?? null, otherHome: null, shells: hello.shells ?? [], claude: hello.claude ?? null };
+      this.resumeStopped = false;
       // The prefix stays as it was: install-check.mjs reads it.
       this.opts.log(`connected to emmerd ${hello.daemonVersion} pid ${hello.daemonPid} feature level ${hello.featureLevel ?? 'unknown'}`);
       const mine = this.opts.home;
@@ -394,8 +410,9 @@ export class PipeClient extends EventEmitter {
       return;
     }
     const { exe, env } = nodeCommand(this.opts.runner ?? 'node');
-    this.opts.log(`starting emmerd: ${exe} ${this.opts.daemonMain} (try ${attempt})`);
-    const child = spawn(exe, [this.opts.daemonMain], {
+    const args = [this.opts.daemonMain, ...(this.resumeStopped ? ['--resume-stopped'] : [])];
+    this.opts.log(`starting emmerd: ${exe} ${args.join(' ')} (try ${attempt})`);
+    const child = spawn(exe, args, {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,

@@ -6,6 +6,7 @@ import type { LoadSample, SessionInfo, SessionKind, SessionPhase, ShellId, Shell
 import type { UpdateState } from './update.ts';
 import type { ConflictReport } from './conflicts.ts';
 import type { BrowserAnswer, BrowserFilter, BrowserVerb } from './browser-drive.ts';
+import type { KeepAwakeMode } from './keep-awake.ts';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -151,7 +152,8 @@ export const PROTOCOL_VERSION = 1;
 //  88: M9 fix 1245, a Windows build under 22000 runs its panes on node-pty's bundled ConPTY (conpty.dll and OpenConsole.exe), and the daemon answers a pane's terminal queries while no window is attached
 //  88: M9 fix 1247, a switch dialog raised mid-turn puts a working Claude at needs-input/switch, back to working when it goes
 //  88: M9 fixes 1254 to 1256, the asleep and waking states, session.sleep on the record, session.hold, session.wake and session.sleep requests (an app older than 88 reads either state as idle, cannot wake a sleeper, and its keys into one are dropped)
-export const DAEMON_FEATURE_LEVEL = 88;
+//  89: M9 fix 1262, awake.set, the app's keep-awake setting and the command that starts its windowless holder, by which the daemon holds the computer awake while a session works and no app is attached
+export const DAEMON_FEATURE_LEVEL = 89;
 
 // The level at which the daemon keeps the remote hosts record and pushes
 // hosts.changed (M9 fix 1080).
@@ -379,6 +381,12 @@ export interface Requests {
   // only to a daemon at level 50 or later.
   'usage.capped':   { req: { window: string; resetsAt: number };                          res: {} };
   'usage.freed':    { req: { window: string };                                             res: {} };
+  // Keep awake (M9 fix 1262): the app's setting and the command that starts
+  // its exe as a windowless holder. A connection that has sent it is a window
+  // that holds the computer for itself; once the last of them has closed the
+  // daemon starts the holder while a session works. The app sends it only to
+  // a daemon at level 89 or later, and never to a remote host's.
+  'awake.set':      { req: { mode: KeepAwakeMode; holder: { exe: string; args: string[] } }; res: {} };
   // Stop the daemon the way a signal would, keeping every live session's
   // screen first (M9 fix 159): the app's restart and emmer daemon stop
   // ask this before falling back to a kill, since a killed process keeps

@@ -130,7 +130,7 @@ export function appMenuItems(
       action: 'keep-awake',
       label: 'Keep awake: ' + KEEP_AWAKE_LABELS[keepAwake.mode],
       hint: '',
-      title: 'Keeps the computer from going to sleep on its idle timer; the screen may still turn off. Held by this app while it is open; a remote host is not held.',
+      title: 'Keeps the computer from going to sleep on its idle timer; the screen may still turn off. A session still working holds it after the window closes; a remote host is not held.',
       submenu: (['off', 'working', 'always'] as const).map((pick) => ({
         pick,
         label: KEEP_AWAKE_LABELS[pick],

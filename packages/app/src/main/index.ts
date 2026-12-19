@@ -39,7 +39,7 @@ import { wireWindowDrag } from './window-drag.ts';
 import { fileDragOut } from './file-drag-out.ts';
 import { encodeRequestError } from './request-error.ts';
 import { createUseRecord } from './use-record.ts';
-import { wireKeepAwake } from './keep-awake.ts';
+import { holderCommand, wireKeepAwake } from './keep-awake.ts';
 import { applySkin, applyTheme, chromeOf, currentSkin, initSkin, TITLE_BAR_HEIGHT } from './skin.ts';
 import { applyThemePick, attachNativeTheme, currentTheme, fileNativeTheme, initTheme, themeUpdated } from './theme.ts';
 import type { ThemeState } from './theme.ts';
@@ -74,7 +74,8 @@ import { autoUpdater } from 'electron-updater';
 import { createUpdater, releasePageUrl, updateFeedSpec } from './updater.ts';
 import { installLastResort } from './last-resort.ts';
 import { postGapPoster, postInstallPoster } from './install-poster.ts';
-import { gapNotice, gapState, readMarker, writeMarker } from './install-gap.ts';
+import { gapNotice, gapState, readMarker, resumesStopped, writeMarker } from './install-gap.ts';
+import type { InstallMarker } from './install-gap.ts';
 import { wireUpdateRelay } from './update-relay.ts';
 import { openExtraOf, reloadHolding, wireFileOpenRelay } from './file-open-relay.ts';
 import type { OpenRequest } from './file-open-relay.ts';
@@ -382,7 +383,7 @@ client.on('connected', () => {
     })
     .catch((err: unknown) => log(`layout read for the windows failed: ${err instanceof Error ? err.message : String(err)}`));
 });
-ipcMain.handle('emerald:daemon-restart', () => client.restartDaemon());
+ipcMain.handle('emerald:daemon-restart', (_e, resume: unknown) => client.restartDaemon(resume === true));
 ipcMain.handle('emerald:daemon-info', () => client.daemonInfo);
 // A reloaded renderer seeds its store with the hello main already holds (M9 fix 1013).
 ipcMain.on('emerald:daemon-info-sync', (e) => { e.returnValue = client.daemonInfo ?? null; });
@@ -956,24 +957,37 @@ const browserDriver = wireBrowserDriver(client, {
 // this process, so the caller quits at once rather than holding six
 // seconds on a show event the installer never lets it see.
 const installMarker = path.join(emeraldHomeOf(process.env), 'installing.json');
+function spendInstallMarker(marker: InstallMarker): void {
+  // M9 fix 1142: a marker whose installer is gone says so, the prefix
+  // kept for install-check's and verify:install's reads.
+  const gone = typeof marker.installer === 'string' && !fs.existsSync(marker.installer) ? `, its installer is gone (${marker.installer})` : '';
+  log(`installing.json (${marker.version} at ${marker.at}) is spent: removed${gone}`);
+  try {
+    fs.rmSync(installMarker, { force: true });
+  } catch (err) {
+    log(`could not remove ${installMarker}: ${String(err)}`);
+  }
+}
 function launchInGap(): boolean {
+  const marker = readMarker(installMarker);
+  if (marker === null) return false;
+  // M9 fix 1259: the first launch after the update click. The daemon it
+  // starts follows the click's stop, so it resumes the sessions that stop
+  // ended. Before the guard below, so verify:sleep can stand in for an
+  // install on an unpacked build; nothing but the click and that script
+  // writes a marker.
+  if (resumesStopped(marker, appVersion())) {
+    spendInstallMarker(marker);
+    log('resume after the update: emmerd starts with --resume-stopped');
+    client.resumeStoppedAtNextStart();
+    return false;
+  }
   // The marker is the NSIS install's (M9 fix 1025): a Mac build never
   // installs itself.
   if (!app.isPackaged || process.platform !== 'win32') return false;
-  const marker = readMarker(installMarker);
   const now = Date.now();
-  const state = gapState(marker, appVersion(), now);
-  if (state === 'none') return false;
-  if (state === 'fresh' || marker === null) {
-    // M9 fix 1142: a marker whose installer is gone says so, the prefix
-    // kept for install-check's and verify:install's reads.
-    const gone = marker !== null && typeof marker.installer === 'string' && !fs.existsSync(marker.installer) ? `, its installer is gone (${marker.installer})` : '';
-    log(`installing.json${marker === null ? '' : ` (${marker.version} at ${marker.at})`} is spent: removed${gone}`);
-    try {
-      fs.rmSync(installMarker, { force: true });
-    } catch (err) {
-      log(`could not remove ${installMarker}: ${String(err)}`);
-    }
+  if (gapState(marker, appVersion(), now) !== 'gap') {
+    spendInstallMarker(marker);
     return false;
   }
   const notice = gapNotice(marker, now);
@@ -2295,7 +2309,10 @@ app.whenReady().then(() => {
   // those write no will-quit line (M9 fix 657).
   app.on('will-quit', onWillQuit);
   // M9 fix 866: a window closing while the app quits keeps its record.
+  // The line (M9 fix 1260) dates the quit at an update: the gap from the
+  // updater's `installer spawned` to it is main's loop held after the spawn.
   app.on('before-quit', () => {
+    log('before-quit');
     quitting = true;
   });
   // M9 fix 671: whether Electron got past the app's last event. A slow
@@ -2379,7 +2396,11 @@ function watchPresence(): void {
 // when the log lost the line.
 client.on('connected', () => postUsageEdges(cappedNow(lastUsage)));
 // M9 fix 1242: the one keep-awake hold for the app (keep-awake.ts).
-wireKeepAwake(client, { blocker: powerSaveBlocker, ipc: ipcMain, app }, log);
+// This PC's daemon is told the setting and how to start the holder (M9 fix 1262); a host's never is.
+wireKeepAwake(client, { blocker: powerSaveBlocker, ipc: ipcMain, app }, log, {
+  level: () => client.daemonInfo?.featureLevel ?? 0,
+  holder: holderCommand(process.execPath, app.isPackaged, __dirname),
+});
 
 // M9 fix 657: app.quit() (the updater's restart through quitAndInstall,
 // the File menu's Exit) closes the windows and goes to will-quit with no

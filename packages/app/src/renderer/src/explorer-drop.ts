@@ -1,13 +1,13 @@
 import { findPane, markKind, tabHolding } from '@emerald/shared';
 import type { LayoutTab } from '@emerald/shared';
-import { dropFileOn, dropFolderOn, openFileFromOutside, typeInto } from './actions.ts';
+import { WAKE_FAILED_PATH_NOTE, dropFileOn, dropFolderOn, openFileFromOutside, typeAwake } from './actions.ts';
 import { isImageName, pastedPath } from './chat-model.ts';
 import { fileViewSupported } from './daemon-model.ts';
 import type { DropKeys, RailDrop } from './files-drop-model.ts';
 import { zoneAt } from './drop-zone-model.ts';
 import { getState } from './store.ts';
 import { recordUse } from './use-record.ts';
-import { beginExplorerDrag, endSessionDrag, getUiState, setSessionDragFile, setSessionDropTarget } from './ui.ts';
+import { beginExplorerDrag, endSessionDrag, flashCornerNote, getUiState, setSessionDragFile, setSessionDropTarget } from './ui.ts';
 import type { DropTarget } from './ui.ts';
 
 // A folder or a file dragged in from Explorer and dropped on a pane. The
@@ -234,7 +234,8 @@ async function dropOutside(file: File): Promise<void> {
 // The drop stats the path rather than trusting the hover's guess. A file
 // is typed the way Insert path types one: quoted when it has a space,
 // no Enter, so the person can finish the command. An image on a Claude
-// session is pasted rather than typed (M9 fix 747).
+// session is pasted rather than typed (M9 fix 747). A sleeper is woken
+// first and the path typed once it is up (M9 fix 1263).
 async function dropFile(file: File, target: DropTarget): Promise<void> {
   const path = window.emerald.files.pathFor(file);
   if (path === '') return;
@@ -253,11 +254,14 @@ async function dropFile(file: File, target: DropTarget): Promise<void> {
   recordUse('drop-path');
   const session = getState().sessions.get(sessionId);
   if (session !== undefined && markKind(session) === 'claude' && isImageName(path)) {
-    typeInto(sessionId, pastedPath(path));
+    if (!(await typeAwake(sessionId, pastedPath(path)))) {
+      flashCornerNote(WAKE_FAILED_PATH_NOTE);
+      return;
+    }
     window.dispatchEvent(new CustomEvent('emerald:chat-image', { detail: { paneId: target.paneId, path } }));
     return;
   }
-  typeInto(sessionId, path.includes(' ') ? `"${path}"` : path);
+  if (!(await typeAwake(sessionId, path.includes(' ') ? `"${path}"` : path))) flashCornerNote(WAKE_FAILED_PATH_NOTE);
 }
 
 // The pane under the point and the half of it the mouse is in, as in

@@ -254,6 +254,42 @@ test('the app edges and the presence requests reach onPresence (M9 fix 245)', as
   assert.deepEqual(edges, ['back', 'away', 'back', 'away']);
 });
 
+// M9 fix 1262: awake.set reaches the keep-awake holder with the connection
+// that sent it, a malformed one is refused, and the connection's close is
+// its detach; a server without a holder answers it all the same.
+test('awake.set hands the connection, the mode and the holder on, and its close detaches it (M9 fix 1262)', async () => {
+  const sets: Array<{ window: object; mode: string; holder: unknown }> = [];
+  const detached: object[] = [];
+  const pipe = `${PIPE}-awake`;
+  const keepAwake = {
+    set: (window: object, mode: string, holder: unknown) => void sets.push({ window, mode, holder }),
+    detach: (window: object) => void detached.push(window),
+  };
+  const own = new PipeServer(manager, layouts, { pipePath: pipe, daemonVersion: 'test', log: silentLogger, keepAwake });
+  await own.listen();
+  const holder = { exe: 'C:\\x\\Emerald.exe', args: ['--emerald-keep-awake-holder'] };
+  try {
+    const app = await PipeClient.connect(pipe);
+    await app.request('hello', { client: 'app', protocolVersion: PROTOCOL_VERSION });
+    assert.deepEqual(await app.request('awake.set', { mode: 'working', holder }), {});
+    assert.equal(sets.length, 1);
+    assert.equal(sets[0]!.mode, 'working');
+    assert.deepEqual(sets[0]!.holder, holder);
+    await assert.rejects(app.request('awake.set', { mode: 'sometimes' as never, holder }), { code: 'bad-request', message: 'mode must be off, working or always' });
+    for (const bad of [undefined, null, {}, { exe: 5, args: [] }, { exe: 'x' }, { exe: 'x', args: [5] }]) await assert.rejects(app.request('awake.set', { mode: 'off', holder: bad as never }), { code: 'bad-request' });
+    assert.equal(sets.length, 1);
+    app.close();
+    for (const end = Date.now() + 5000; detached.length === 0 && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(detached.length, 1);
+    assert.equal(detached[0], sets[0]!.window);
+  } finally {
+    await own.close();
+  }
+  const plain = await PipeClient.connect(PIPE);
+  assert.deepEqual(await plain.request('awake.set', { mode: 'off', holder }), {});
+  plain.close();
+});
+
 // M9 fix 271: the update relay. update.state is null with 0 apps before
 // any window reported; a reported state comes back as sent; update.act
 // reaches every connection on the app topic as update.requested and

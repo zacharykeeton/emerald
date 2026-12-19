@@ -284,6 +284,10 @@ export class SessionManager extends EventEmitter {
   private sleepView: SleepView | null = null;
   private sleeping = false;
   private checking = false;
+  // The restored sessions nobody saw exit (M9 fix 1259): live at the last
+  // stop, or ended by a crash. The file cannot tell those two apart, so
+  // only a start asked to (--resume-stopped) resumes them.
+  private stoppedLive: string[] = [];
 
   constructor(log: Logger, opts: SessionManagerOptions = {}) {
     super();
@@ -426,6 +430,7 @@ export class SessionManager extends EventEmitter {
       }
       const info = restoredInfo(p, now);
       this.sessions.set(p.id, { info, pty: null, kept: p.lastScreen, touchedAt: now });
+      if (info.state === 'exited' && p.exitedAt === null) this.stoppedLive.push(p.id);
       if (info.state === 'asleep') asleep++;
       else count++;
     }
@@ -582,6 +587,32 @@ export class SessionManager extends EventEmitter {
     if (rec.info.state === 'asleep') throw new SessionError('bad-request', `session ${sessionId} is asleep; a touch wakes it`);
     if (rec.info.state !== 'exited') throw new SessionError('bad-request', `session ${sessionId} is still running`);
     return this.relaunch(rec, cols, rows, registry, initialState(rec.info.kind) === 'starting' ? 'starting' : 'idle');
+  }
+
+  // Resumes the sessions live at the last stop (M9 fix 1259), for a daemon
+  // started with --resume-stopped: after an update's install and after the
+  // banner's Restart. One already exited then stays exited, a sleeper stays
+  // asleep, and nothing is sent to any of them. The set is spent by the
+  // first call. The pane refits each on its attach, so the size only has
+  // to be sane. Returns how many came back.
+  resumeStopped(registry: Record<string, string> | null): number {
+    const ids = this.stoppedLive;
+    this.stoppedLive = [];
+    let count = 0;
+    for (const id of ids) {
+      const rec = this.sessions.get(id);
+      // Removed, or resumed by hand, since the restore.
+      if (rec === undefined || rec.info.state !== 'exited') continue;
+      try {
+        this.resume(id, rec.size?.cols ?? 120, rec.size?.rows ?? 30, registry);
+        count++;
+      } catch (err) {
+        // A folder gone since, say: the row stays exited and the rest go on.
+        this.log.warn('could not resume a session live at the last stop', { id, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    this.log.info('resumed the sessions live at the last stop', { count });
+    return count;
   }
 
   // Brings an asleep session back with claude --resume under the same id
@@ -1578,8 +1609,11 @@ export class SessionManager extends EventEmitter {
   // resumed. The emulator answers on its own schedule, so a frame that
   // takes longer than the timeout is given up rather than holding the
   // stop; one save at the end, for the lot, written before it returns
-  // along with any change still waiting on the timer. Returns how many
-  // were kept.
+  // along with any change still waiting on the timer. It is written even
+  // with no frame kept (M9 fix 1259), so every record a crash ended gets
+  // its exit time here and only the sessions live at this stop are left
+  // without one, which is how the next daemon knows them. Returns how
+  // many were kept.
   async keepScreens(timeoutMs: number = Limits.keepScreenTimeoutMs): Promise<number> {
     // A waking record keeps the sleep's frame (M9 fix 1254), so a stop
     // mid-wake shows what the person last saw, not the new process's first.
@@ -1591,8 +1625,7 @@ export class SessionManager extends EventEmitter {
       live[i]!.kept = { rows: frame.rows, cursor: frame.cursor };
       kept++;
     });
-    if (kept > 0) this.saveNow();
-    else this.flush();
+    this.saveNow();
     if (live.length > 0) this.log.info('screens kept', { kept, live: live.length });
     return kept;
   }

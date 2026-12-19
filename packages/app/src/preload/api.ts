@@ -1170,10 +1170,12 @@ export interface EmeraldApi {
   // install (M9 fix 606). Returns the unsubscribe.
   onHooksChanged(handler: (status: HooksStatus) => void): () => void;
   // Asks the daemon to stop (`daemon.stop`, M9 fix 159), which keeps every
-  // session's screen, so the main process starts the shipped one and the
-  // sessions come back through Resume; a daemon still alive after the
-  // grace has its tree killed. Rejects when not connected.
-  restartDaemon(): Promise<void>;
+  // session's screen, so the main process starts the shipped one; a daemon
+  // still alive after the grace has its tree killed. With resume (M9 fix
+  // 1259, the banner's call) the sessions the stop ended resume by
+  // themselves; a bare call, the verify scripts' restart, leaves them
+  // exited until Resume. Rejects when not connected.
+  restartDaemon(opts?: { resume?: boolean }): Promise<void>;
   // What hello said about the daemon on the current connection, null while
   // disconnected. The connected push carries the same, but a renderer that
   // loads after the connection is up never saw it.

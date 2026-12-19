@@ -151,7 +151,7 @@ export function BrowserView({ paneId, url, onUrl, toolbar }: Props) {
         setGrab((g) => g + 1);
         return;
       }
-      sendDesign(paneId, [{ id: '', pick: r.pick, shot: r.shot, comment: '' }], false);
+      void sendDesign(paneId, [{ id: '', pick: r.pick, shot: r.shot, comment: '' }], false);
       setDesignPane(null);
     });
     return () => {
@@ -165,10 +165,19 @@ export function BrowserView({ paneId, url, onUrl, toolbar }: Props) {
   useEffect(() => {
     if (!designOn) setGrab(0);
   }, [designOn]);
+  // M9 fix 1263: the send may wait on a wake, so a second click meanwhile sends nothing.
+  const sending = useRef(false);
   const sendNotes = () => {
     const shown: DesignNote[] = [...notes];
-    if (shown.length === 0) return;
-    if (sendDesign(paneId, shown, true)) setDesignNotes(paneId, (n) => removeSent(n, shown.map((x) => x.id)));
+    if (shown.length === 0 || sending.current) return;
+    sending.current = true;
+    void sendDesign(paneId, shown, true)
+      .then((sent) => {
+        if (sent) setDesignNotes(paneId, (n) => removeSent(n, shown.map((x) => x.id)));
+      })
+      .finally(() => {
+        sending.current = false;
+      });
   };
   const target = (designOn || trayOpen) && layout !== null ? designTargetOf(paneId) : null;
   const targetName = target === null ? null : (sessions.get(target)?.name ?? target);

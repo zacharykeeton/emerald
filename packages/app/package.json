@@ -1,12 +1,12 @@
 {
   "name": "@emerald/app",
-  "version": "0.1.1245",
+  "version": "0.1.1259",
   "private": true,
   "description": "emerald desktop app: pixels and keystrokes only, the daemon owns the state",
   "license": "MIT",
   "author": "Zachary Keeton",
   "type": "commonjs",
-  "main": "./out/main/index.js",
+  "main": "./out/main/boot.js",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",

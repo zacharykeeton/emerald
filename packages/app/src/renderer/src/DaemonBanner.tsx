@@ -6,7 +6,8 @@ import { dismissCrash, useStore } from './store.ts';
 // Shown while the window is connected to a daemon older than itself, which
 // happens after every upgrade because the daemon survives on purpose.
 // Restart kills it through the main process; the pipe client then starts
-// the shipped one and the banner goes when the new hello arrives. Not a
+// the shipped one, which resumes the sessions the stop ended (M9 fix 1259),
+// and the banner goes when the new hello arrives. Not a
 // .banner: the verify scripts wait for .banner to clear after a daemon
 // restart, and this one has its own life.
 //
@@ -69,7 +70,7 @@ function LocalDaemonBanner() {
   const restart = async () => {
     setRestartingPid(daemon.pid);
     try {
-      await window.emerald.restartDaemon();
+      await window.emerald.restartDaemon({ resume: true });
     } catch (err) {
       console.warn('[emerald] daemon restart failed', err);
       setRestartingPid(null);

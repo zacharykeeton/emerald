@@ -268,12 +268,13 @@ try {
   // M9 fix 741: first's mod opened its prompt channel at its start, so a
   // send --enter goes in through the mod with no Enter pause and lands as
   // one prompt; a --safe-mode session, whose mod never loads, is typed.
+  // M9 fix 1267: the line alone proves the route. send.ts pauses only off
+  // the mod path, and send.test.ts times the mod path in process; a bound
+  // here timed the CLI's cold spawn too, 3.6 s at its worst.
   expect(fs.readFileSync(path.join(home, 'logs', 'emmerd.log'), 'utf8').includes(`mod channel up for ${first.id.slice(0, 8)}`), "first's mod opened its prompt channel");
   const text741 = 'Reply with the single word mod-741 and nothing else.';
-  let sentAt = Date.now();
   r = emerald('send', 'first', text741, '--enter');
-  const elapsed741 = Date.now() - sentAt;
-  expect(r.code === 0 && /through the emerald mod$/m.test(r.out) && elapsed741 < 1500, `send --enter went in through the mod with no Enter pause (${elapsed741} ms: ${r.out.trim()})`);
+  expect(r.code === 0 && /through the emerald mod$/m.test(r.out), `send --enter went in through the mod (${r.out.trim()})`);
   r = emerald('wait', 'first', '--for', 'done', '--timeout', '90000');
   expect(r.code === 0, `first answered the submitted prompt (${r.out.trim()})`);
   j = emeraldJson('ls', '--json');
@@ -286,10 +287,8 @@ try {
   await new Promise((r) => setTimeout(r, 25000));
   expect(!fs.readFileSync(path.join(home, 'logs', 'emmerd.log'), 'utf8').includes(`mod channel down for ${first.id.slice(0, 8)}`), 'the poll held past its 20 s and was asked again, no down');
   const text1125 = 'Reply with the single word poll-1125 and nothing else.';
-  sentAt = Date.now();
   r = emerald('send', 'first', text1125, '--enter');
-  const elapsed1125 = Date.now() - sentAt;
-  expect(r.code === 0 && /through the emerald mod$/m.test(r.out) && elapsed1125 < 1500, `send --enter after a held poll went in through the mod (${elapsed1125} ms: ${r.out.trim()})`);
+  expect(r.code === 0 && /through the emerald mod$/m.test(r.out), `send --enter after a held poll went in through the mod (${r.out.trim()})`);
   r = emerald('wait', 'first', '--for', 'done', '--timeout', '90000');
   expect(r.code === 0, `first answered the prompt routed after the held poll (${r.out.trim()})`);
   j = emeraldJson('ls', '--json');
@@ -309,7 +308,7 @@ try {
   expect(j.code === 0 && safe?.kind === 'claude', 'new: a --safe-mode Claude session');
   r = emerald('wait', 'safe', '--for', 'tui-idle', '--quiet-ms', '3000', '--timeout', '30000');
   expect(r.code === 0, `safe drew its prompt (${r.out.trim()})`);
-  sentAt = Date.now();
+  let sentAt = Date.now();
   r = emerald('send', 'safe', 'Reply with the single word safe.', '--enter');
   expect(r.code === 0 && /^sent "Reply with the single word safe\." \+ Enter to [0-9a-f]{8} safe$/m.test(r.out) && Date.now() - sentAt >= 1500, `a --safe-mode session, whose mod never loads, takes the typed path with its pause (${r.out.trim()})`);
   expect(!fs.readFileSync(path.join(home, 'logs', 'emmerd.log'), 'utf8').includes(`mod channel up for ${safe.id.slice(0, 8)}`), 'and opened no channel');

@@ -191,10 +191,14 @@ test('send --enter to a working Claude makes no submit, types the text and Enter
   assert.equal(out, "queued into a turn running 7m; it goes in at the turn's next tool call, or when that turn ends\n");
 });
 
-test('send --enter to an idle Claude or a working shell prints sent as before', async () => {
+test('send --enter to an idle Claude goes through the mod with no pause, and to a working shell prints sent as before', async () => {
+  const t0 = Date.now();
   listed = { kind: 'claude', state: 'idle' };
   let out = await quietly(() => send.run(['alpha', 'hello', '--enter']));
   assert.equal(out, 'sent "hello" + Enter to a1b2c3d4 alpha through the emerald mod\n');
+  assert.deepEqual(submits, ['hello']);
+  assert.deepEqual(inputs, []);
+  assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
   listed = { kind: 'shell', state: 'working', stateSince: Date.now() - 30_000 };
   out = await quietly(() => send.run(['alpha', 'dir', '--enter']));
   assert.equal(out, 'sent "dir" + Enter to a1b2c3d4 alpha\n');

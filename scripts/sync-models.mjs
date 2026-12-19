@@ -1,22 +1,25 @@
-// The model menu's names and the price table, checked or rewritten
-// against the installed Claude Code's own model catalog (M9 fix 1149).
+// The model menu's names checked or rewritten against Claude Code's cached
+// hosted model catalog, and the price table checked for a row per main
+// model (M9 fixes 1149 and 1265).
 //
 //   node scripts/sync-models.mjs            the differences, exit 0
 //   node scripts/sync-models.mjs --check    the differences, exit 1 when any
-//   node scripts/sync-models.mjs --write    rewrite both files in place
-//   ... --bundle <file>                     read that bundle instead
+//   node scripts/sync-models.mjs --write    rewrite the menu's names in place
+//   ... --catalog <file>                    read that catalog instead
 //
-// The bundle is the highest version-named file under
-// ~/.local/share/claude/versions. Exit 3 with one `note models not
-// checked:` line when there is none or it holds no catalog this reads;
-// docs-commit-check.py runs --check and treats exit 3 as a note, never a
-// FAIL, so a box with no Claude Code passes the docs commit.
+// The catalog is the newest *-cc.json under <config>/cache/model-catalog,
+// <config> being CLAUDE_CONFIG_DIR or ~/.claude. It carries no prices, so
+// MODEL_RATES values are kept by hand and a missing row is added by hand.
+// Exit 3 with one `note models not checked:` line when there is no catalog
+// or it is not one this reads; docs-commit-check.py runs --check and treats
+// exit 3 as a note, never a FAIL, so a box with no Claude Code passes the
+// docs commit.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CATALOG_ANCHOR, compare, newestVersion, readCatalog, rewrite } from './sync-models-lib.mjs';
+import { catalogLabel, compare, newestCatalogFile, readHostedCatalog, rewrite } from './sync-models-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CHAT = path.join(root, 'packages', 'app', 'src', 'renderer', 'src', 'chat-model.ts');
@@ -24,72 +27,66 @@ const RATES = path.join(root, 'packages', 'shared', 'src', 'rates.ts');
 
 const args = process.argv.slice(2);
 const mode = args.includes('--write') ? 'write' : args.includes('--check') ? 'check' : 'show';
-const bi = args.indexOf('--bundle');
+const ci = args.indexOf('--catalog');
 
 function notChecked(line) {
   console.log(`note models not checked: ${line}`);
   process.exit(3);
 }
 
-let bundle;
-let version;
-if (bi >= 0 && args[bi + 1]) {
-  bundle = path.resolve(args[bi + 1]);
-  version = path.basename(bundle);
+const dir = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'cache', 'model-catalog');
+let file;
+let where;
+if (ci >= 0 && args[ci + 1]) {
+  file = path.resolve(args[ci + 1]);
+  where = `at ${file}`;
 } else {
-  const dir = path.join(os.homedir(), '.local', 'share', 'claude', 'versions');
-  let names = [];
+  let entries = [];
   try {
-    names = fs.readdirSync(dir);
+    entries = fs.readdirSync(dir).map((name) => ({ name, mtimeMs: fs.statSync(path.join(dir, name)).mtimeMs }));
   } catch {
-    names = [];
+    entries = [];
   }
-  version = newestVersion(names);
-  if (version === null) notChecked(`no Claude Code bundle under ${dir}`);
-  bundle = path.join(dir, version);
+  const newest = newestCatalogFile(entries);
+  if (newest === null) notChecked(`no Claude Code model catalog under ${dir}`);
+  file = path.join(dir, newest);
+  where = `under ${dir}`;
 }
 
-// The bundle is a few hundred MB; find the anchor in the buffer and decode
-// only a window after it as latin1 (the catalog is ASCII; a few MB holds it).
-let buf;
+let text;
 try {
-  buf = fs.readFileSync(bundle);
+  text = fs.readFileSync(file, 'utf8');
 } catch (e) {
-  notChecked(`no Claude Code bundle at ${bundle} (${e.code ?? e.name})`);
+  notChecked(`no Claude Code model catalog ${where} (${e.code ?? e.name})`);
 }
-const at = buf.indexOf(Buffer.from(CATALOG_ANCHOR, 'latin1'));
-if (at < 0) notChecked(`Claude Code ${version} holds no model catalog the script can read (no catalog anchor)`);
-const text = buf.subarray(at, Math.min(buf.length, at + 4 * 1024 * 1024)).toString('latin1');
-const read = readCatalog(text);
-if (!read.ok) notChecked(`Claude Code ${version} holds no model catalog the script can read (${read.reason})`);
+const read = readHostedCatalog(text);
+if (!read.ok) notChecked(`the Claude Code model catalog ${where} cannot be read (${read.reason})`);
+const label = catalogLabel(read.fetchedAt);
 
 const chatText = fs.readFileSync(CHAT, 'utf8');
 const ratesText = fs.readFileSync(RATES, 'utf8');
 
 if (mode === 'write') {
-  const out = rewrite(read.catalog, chatText, ratesText);
-  if (out === null) notChecked('MODEL_CHOICES or MODEL_RATES not found');
-  let wrote = false;
+  const out = rewrite(read.catalog, chatText);
+  if (out === null) notChecked('MODEL_CHOICES not found in chat-model.ts');
   if (out.chat !== chatText) {
     fs.writeFileSync(CHAT, out.chat, 'utf8');
     console.log(`wrote ${path.relative(root, CHAT)} (${out.renamed} names)`);
-    wrote = true;
+  } else {
+    console.log(`nothing to write, ${label}`);
   }
-  if (out.rates !== ratesText) {
-    fs.writeFileSync(RATES, out.rates, 'utf8');
-    console.log(`wrote ${path.relative(root, RATES)} (${out.added} rows added, ${out.changed} changed)`);
-    wrote = true;
-  }
-  if (!wrote) console.log(`nothing to write, Claude Code ${version}`);
   process.exit(0);
 }
 
-const { stale, notes } = compare(read.catalog, version, chatText, ratesText);
-if (stale.length === 0) console.log(`ok   models: MODEL_CHOICES and MODEL_RATES match Claude Code ${version}`);
+const { stale, notes } = compare(read.catalog, label, chatText, ratesText);
+if (stale.length === 0) console.log(`ok   models: MODEL_CHOICES matches ${label}, and MODEL_RATES has a row for each of its main models`);
 for (const s of stale) console.log(`stale: ${s}`);
 for (const n of notes) console.log(`note: ${n}`);
 if (stale.length > 0) {
-  console.log('run node scripts/sync-models.mjs --write');
+  if (stale.some((s) => s.startsWith('MODEL_CHOICES '))) console.log('run node scripts/sync-models.mjs --write');
+  if (stale.some((s) => s.startsWith('MODEL_RATES has no row for '))) {
+    console.log('add the missing row to MODEL_RATES in packages/shared/src/rates.ts by hand, from the platform pricing page');
+  }
   if (mode === 'check') process.exit(1);
 }
 process.exit(0);

@@ -34,3 +34,4 @@ export * from './trust-dialog.ts';
 export * from './zoom.ts';
 export * from './remote.ts';
 export * from './ssh-config.ts';
+export * from './keep-awake.ts';

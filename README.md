@@ -33,7 +33,7 @@ Sessions started before the hooks were installed report nothing; start them agai
 
 ## Updates
 
-Emerald checks the releases every few hours. When a new one is out it downloads on its own, and once it is ready a badge at the right of the title row reads **Restart to update**. Click it to close the window, install the new version and start it again, about a minute in all; every pane comes back through Resume. Nothing installs until you click. If the download fails, the badge reads `Retry <version>`; click it to try again.
+Emerald checks the releases every few hours. When a new one is out it downloads on its own, and once it is ready a badge at the right of the title row reads **Restart to update**. Click it to close the window, install the new version and start it again, about a minute in all; every session that was running resumes by itself. Nothing installs until you click. If the download fails, the badge reads `Retry <version>`; click it to try again.
 
 ## Uninstall
 

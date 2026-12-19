@@ -391,7 +391,12 @@ export function createUpdater(deps: UpdaterDeps): Updater {
           log(`updater: the daemon did not stop cleanly: ${err instanceof Error ? err.message : String(err)}`);
         }
         log('updater: running the installer silently and relaunching');
+        // The installer is spawned inside this call and app.quit() comes on
+        // a later tick, so its own time, against main's before-quit line,
+        // says which half the window's freeze is in (M9 fix 1260).
+        const spawnAt = Date.now();
         updater.quitAndInstall(true, true);
+        log(`updater: installer spawned, quitAndInstall returned after ${Date.now() - spawnAt} ms`);
         return;
       }
       if (state.phase === 'error' || state.phase === 'idle') {

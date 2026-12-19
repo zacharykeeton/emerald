@@ -24,6 +24,15 @@ test('--ssh-connection sets SSH_CONNECTION beside --home and --pipe, and a bare 
   assert.equal(applyDaemonArgs(['--ssh-connection'], {}), 'emmerd: --ssh-connection needs a value');
 });
 
+test('--resume-stopped is taken with no value and sets nothing, alone and beside --home (M9 fix 1259)', () => {
+  const alone: NodeJS.ProcessEnv = {};
+  assert.equal(applyDaemonArgs(['--resume-stopped'], alone), null);
+  assert.deepEqual(alone, {});
+  const beside: NodeJS.ProcessEnv = {};
+  assert.equal(applyDaemonArgs(['--resume-stopped', '--home', 'h'], beside), null);
+  assert.deepEqual(beside, { EMERALD_HOME: path.resolve('h') });
+});
+
 test('no argument changes nothing (M9 fix 1079)', () => {
   const env: NodeJS.ProcessEnv = { EMERALD_HOME: 'kept' };
   assert.equal(applyDaemonArgs([], env), null);

@@ -27,7 +27,7 @@ test('no badge while the download runs, and the ready state says what a restart 
   const ready = updateBadge('0.1.228', '0.1.240', 'ready', 100);
   assert.equal(ready?.text, 'Restart to update');
   assert.match(ready?.title ?? '', /0\.1\.240 is downloaded and checked \(this is 0\.1\.228\)/);
-  assert.match(ready?.title ?? '', /daemon stops and every pane comes back through Resume/);
+  assert.match(ready?.title ?? '', /every session that was running resumes by itself once the new build opens/);
   assert.equal(updateBadge('0.1.228', '0.1.240', 'installing')?.text, 'Restarting…');
 });
 
