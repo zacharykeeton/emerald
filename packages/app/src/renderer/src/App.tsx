@@ -5,7 +5,7 @@ import { BrowserLayer } from './BrowserLayer.tsx';
 import { CheatSheet, PrefixIndicator } from './CheatSheet.tsx';
 import { DaemonBanner } from './DaemonBanner.tsx';
 import { installExplorerDrop } from './explorer-drop.ts';
-import { installExitToShell, openFileFromOutside, openFolderFromOutside } from './actions.ts';
+import { installExitToShell, installStartSizes, openFileFromOutside, openFolderFromOutside } from './actions.ts';
 import { FilesRail } from './FilesRail.tsx';
 import { ActivityTab } from './ActivityView.tsx';
 import { CommitsView } from './CommitsView.tsx';
@@ -81,6 +81,8 @@ export function App() {
   useEffect(() => installAttention(), []);
   // A Claude left with /exit drops its pane to a shell (M9 fix 813).
   useEffect(() => installExitToShell(), []);
+  // What a start loads before its first prompt, kept per folder (M9 fix 1284).
+  useEffect(() => installStartSizes(), []);
   // Where the focus has been, for the strip's back and forward (M9 fix 184).
   useEffect(() => installFocusHistory(), []);
   // Design Mode's notes from main, for C and S (M9 fix 674).

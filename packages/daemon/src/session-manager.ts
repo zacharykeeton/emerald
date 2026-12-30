@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { HEAD_TOOLS, KILLED_EXIT_CODE, Limits, MOD_APPEND, MOD_TOOL_RUNNING, appendTouched, autoNameFor, classifyHook, commandDir, folderName, initialState, isForeignHook, isKnownAgent, isSessionId, namesUnknownTask, pickSessionColor, pushSample, reduce, runningKind, staleThresholdMs, toolPhrase, touchedPath } from '@emerald/shared';
+import { HEAD_TOOLS, KILLED_EXIT_CODE, Limits, MOD_APPEND, MOD_TOOL_RUNNING, appendTouched, autoNameFor, classifyHook, commandDir, cutOffAtStop, folderName, initialState, isForeignHook, isKnownAgent, isSessionId, namesUnknownTask, pickSessionColor, pushSample, reduce, runningKind, staleThresholdMs, toolPhrase, touchedPath } from '@emerald/shared';
 import type { ClaudeAuth, HookOutcome, HookPayload, KeptScreen, ModRow, LoadSample, UsageLimit, SessionInfo, SessionKind, SessionPhase, SessionTask, ShellId, ShellOption, TeamMember } from '@emerald/shared';
 import type { HookResult } from './hook-sink.ts';
 import { RequestError } from './errors.ts';
@@ -581,20 +581,23 @@ export class SessionManager extends EventEmitter {
   // Clients attached to the old PTY hear nothing from the new one until
   // they attach again; the renderer does that when it sees the session
   // leave `exited`.
-  // `registry` as spawn's (M9 fix 996).
-  resume(sessionId: string, cols: number, rows: number, registry: Record<string, string> | null = null): SessionInfo {
+  // `registry` as spawn's (M9 fix 996). `opts.stopped` is resumeStopped's
+  // alone (M9 fix 1273).
+  resume(sessionId: string, cols: number, rows: number, registry: Record<string, string> | null = null, opts: { stopped?: boolean } = {}): SessionInfo {
     const rec = this.get(sessionId);
     if (rec.info.state === 'asleep') throw new SessionError('bad-request', `session ${sessionId} is asleep; a touch wakes it`);
     if (rec.info.state !== 'exited') throw new SessionError('bad-request', `session ${sessionId} is still running`);
-    return this.relaunch(rec, cols, rows, registry, initialState(rec.info.kind) === 'starting' ? 'starting' : 'idle');
+    return this.relaunch(rec, cols, rows, registry, initialState(rec.info.kind) === 'starting' ? 'starting' : 'idle', opts);
   }
 
   // Resumes the sessions live at the last stop (M9 fix 1259), for a daemon
   // started with --resume-stopped: after an update's install and after the
   // banner's Restart. One already exited then stays exited, a sleeper stays
-  // asleep, and nothing is sent to any of them. The set is spent by the
-  // first call. The pane refits each on its attach, so the size only has
-  // to be sane. Returns how many came back.
+  // asleep, and nothing is sent to any of them. A shell gets claude
+  // --resume typed only when a Claude was in it at the stop (M9 fix 1273);
+  // the pipe's session.resume types it for any conversation. The set is
+  // spent by the first call. The pane refits each on its attach, so the
+  // size only has to be sane. Returns how many came back.
   resumeStopped(registry: Record<string, string> | null): number {
     const ids = this.stoppedLive;
     this.stoppedLive = [];
@@ -604,7 +607,7 @@ export class SessionManager extends EventEmitter {
       // Removed, or resumed by hand, since the restore.
       if (rec === undefined || rec.info.state !== 'exited') continue;
       try {
-        this.resume(id, rec.size?.cols ?? 120, rec.size?.rows ?? 30, registry);
+        this.resume(id, rec.size?.cols ?? 120, rec.size?.rows ?? 30, registry, { stopped: true });
         count++;
       } catch (err) {
         // A folder gone since, say: the row stays exited and the rest go on.
@@ -697,10 +700,10 @@ export class SessionManager extends EventEmitter {
   // asleep one (wake, M9 fix 1255), the state it starts in the only
   // difference besides the sleep, which a wake keeps (it is the field the
   // wake finishes) and a resume drops.
-  private relaunch(rec: SessionRecord, cols: number, rows: number, registry: Record<string, string> | null, state: 'starting' | 'idle' | 'waking'): SessionInfo {
+  private relaunch(rec: SessionRecord, cols: number, rows: number, registry: Record<string, string> | null, state: 'starting' | 'idle' | 'waking', opts: { stopped?: boolean } = {}): SessionInfo {
     const sessionId = rec.info.id;
     this.stopTail(rec);
-    const plan = resumePlan(rec.info);
+    const plan = resumePlan(rec.info, opts);
     // The conversation's folder can be gone (a worktree removed since);
     // the spawn folder is the fallback, and checkDirectory says if that
     // is gone too.
@@ -737,11 +740,14 @@ export class SessionManager extends EventEmitter {
     // below (M9 fix 1036); a destructure, since a key set to undefined is
     // refused.
     // An exited row resumed by hand is no longer a sleeper (M9 fix 1254),
-    // so its sleep goes the same way; a wake keeps it (M9 fix 1255).
-    const { context: _context, sleep, ...kept } = rec.info;
+    // so its sleep goes the same way; a wake keeps it (M9 fix 1255). The
+    // cut-off mark (M9 fix 1274) comes back only with the automatic resume
+    // and a wake: a Resume by hand after a crash is the person's own look.
+    const { context: _context, sleep, cutOff, ...kept } = rec.info;
     rec.info = {
       ...kept,
       ...(state === 'waking' && sleep ? { sleep } : {}),
+      ...((state === 'waking' || opts.stopped === true) && cutOff !== undefined ? { cutOff } : {}),
       // Live facts start over; identity (id, name, spawnCwd, createdAt) stays,
       // and so does the last turn: a resumed Claude picks that conversation
       // up, in the folder it was started in (M48).
@@ -1625,6 +1631,12 @@ export class SessionManager extends EventEmitter {
       live[i]!.kept = { rows: frame.rows, cursor: frame.cursor };
       kept++;
     });
+    // M9 fix 1274: what the stop cuts off, for the next daemon's automatic
+    // resume to say. Not published: this daemon's sessions are ending.
+    for (const rec of live) {
+      const cutOff = cutOffAtStop(rec.info);
+      if (cutOff !== null) rec.info = { ...rec.info, cutOff };
+    }
     this.saveNow();
     if (live.length > 0) this.log.info('screens kept', { kept, live: live.length });
     return kept;
@@ -2098,6 +2110,9 @@ function restoredInfo(p: PersistedSession, now: number): SessionInfo {
     pid: null,
     exitCode: p.exitCode,
     ...(p.sleep === null ? {} : { sleep: { ...p.sleep } }),
+    // M9 fix 1274: for a sleeper, and for a session live at the stop; one
+    // that had exited has nothing left to say.
+    ...(p.cutOff !== null && p.removedAt === null && (asleep || p.exitedAt === null) ? { cutOff: { ...p.cutOff } } : {}),
     ...(p.timers === null ? {} : { timers: p.timers }),
     createdAt: p.createdAt,
     removedAt: p.removedAt,

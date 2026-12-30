@@ -682,7 +682,7 @@ test('over the pipe: a restored session lists, attaches with a note, reads empty
 
 test('resumePlan: a Claude session goes back to its conversation folder with --resume, a shell that hosted one gets the line typed (M48)', windowsOnly, () => {
   const conv = { id: 'abc', cwd: 'C:\\work\\proj\\sub', args: ['--model', 'opus'] };
-  assert.deepEqual(resumePlan({ kind: 'claude', claudeSessionId: 'abc', args: ['--model', 'opus'], spawnCwd: 'C:\\work\\proj', conversation: conv }), { cwd: 'C:\\work\\proj\\sub', args: ['--model', 'opus', '--resume', 'abc'], typed: null });
+  assert.deepEqual(resumePlan({ kind: 'claude', claudeSessionId: 'abc', args: ['--model', 'opus'], spawnCwd: 'C:\\work\\proj', conversation: conv }), { cwd: 'C:\\work\\proj\\sub', args: ['--resume', 'abc'], typed: null });
   // Ours goes last, so a session started with --resume old picks up the bound one.
   assert.deepEqual(resumePlan({ kind: 'claude', claudeSessionId: 'abc', args: ['--resume', 'old'], spawnCwd: 'C:\\work', conversation: { ...conv, args: ['--resume', 'old'] } }).args, ['--resume', 'old', '--resume', 'abc']);
   // A bound id with no conversation still resumes, in the spawn folder.
@@ -701,6 +701,16 @@ test('resumePlan: a malformed saved id resumes like none, nothing typed and no -
   const bad = { id: 'x; y', cwd: 'C:\\work\\sub', args: [] };
   assert.deepEqual(resumePlan({ kind: 'shell', claudeSessionId: null, args: ['-NoProfile'], spawnCwd: 'C:\\work', conversation: bad }), { cwd: 'C:\\work', args: ['-NoProfile'], typed: null });
   assert.deepEqual(resumePlan({ kind: 'claude', claudeSessionId: 'x; y', args: ['--model', 'opus'], spawnCwd: 'C:\\work', conversation: bad }), { cwd: 'C:\\work', args: ['--model', 'opus'], typed: null });
+});
+
+test('resumePlan: after a stop a shell whose Claude had left gets nothing typed, and one with a Claude in it gets the line (M9 fix 1273)', windowsOnly, () => {
+  const left = { kind: 'shell', claudeSessionId: null, args: ['-NoProfile'], spawnCwd: 'C:\\work', conversation: { id: 'abc', cwd: 'C:\\work\\sub', args: [] } } as const;
+  const shell = { ...left, args: [...left.args], conversation: { ...left.conversation, args: [] } };
+  assert.deepEqual(resumePlan(shell, { stopped: true }), { cwd: 'C:\\work\\sub', args: ['-NoProfile'], typed: null });
+  assert.equal(resumePlan({ ...shell, claudeSessionId: 'abc' }, { stopped: true }).typed, 'claude --resume abc');
+  assert.equal(resumePlan(shell).typed, 'claude --resume abc', 'a Resume by hand still picks the conversation up');
+  const claude = { ...shell, kind: 'claude' as const };
+  assert.deepEqual(resumePlan(claude, { stopped: true }), resumePlan(claude), 'a Claude session is the same either way');
 });
 
 // A claude.cmd first on the PATH of every shell the manager spawns, so a
@@ -820,31 +830,40 @@ test('the start commit is read again where Claude started when that is another f
 test("a session spawned or resumed with the registry's variables runs with them, and one given none keeps the daemon's (M9 fixes 971 and 996)", windowsOnly, async () => {
   const manager = new SessionManager(silentLogger, { staleCheckIntervalMs: 0 });
   // A shell that echoes its PATH and exits; its output collected until it
-  // holds `want`, or, with no `want`, until it exits.
-  const echoes = async (id: string, want: string | null): Promise<string> => {
+  // exits.
+  const echoes = async (id: string): Promise<string> => {
     const output: string[] = [];
     manager.get(id).pty!.on('data', (chunk: Buffer) => output.push(chunk.toString()));
     const exited = once(manager, 'exit');
     const deadline = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error(`no ${want ?? 'exit'} within 20 s; output: ${output.join('').slice(-400)}`)), 20_000).unref();
+      setTimeout(() => reject(new Error(`no exit within 20 s; output: ${output.join('').slice(-400)}`)), 20_000).unref();
     });
     await Promise.race([exited, deadline]);
-    const all = output.join('');
-    if (want !== null) assert.ok(all.includes(want), `the shell echoed ${want}; output: ${all.slice(-400)}`);
-    return all;
+    return output.join('');
   };
   const args = ['-NoProfile', '-Command', 'echo ("P=" + $env:Path + " R=" + $env:E996_FROM_REG)'];
   // The shell's own folder is on the layer's Path, so the shells found
   // again on it still hold the one the spawn starts.
   const shellDir = path.dirname(manager.installedShells()[0]!.file);
+  // The entries of the PATH the shell echoed, without the shell's own
+  // folder: pwsh 7 puts its folder at the front of PATH as it starts, and
+  // Windows PowerShell does not (M9 fix 1281). What is left is compared
+  // whole, so a registry Path that joined the daemon's instead of
+  // replacing it still fails.
+  const entriesOf = (out: string): string[] => {
+    const held = /P=(.*?) R=/s.exec(out);
+    assert.ok(held !== null, `the shell echoed its PATH; output: ${out.slice(-400)}`);
+    return held[1]!.split(';').filter((entry) => entry.toLowerCase() !== shellDir.toLowerCase());
+  };
   try {
     const s = manager.spawn({ kind: 'shell', cwd: os.tmpdir(), cols: 200, rows: 30, args }, { Path: 'C:\\emerald-971-fresh;' + shellDir, E996_FROM_REG: 'yes' });
-    const first = await echoes(s.id, 'P=C:\\emerald-971-fresh');
+    const first = await echoes(s.id);
+    assert.deepEqual(entriesOf(first), ['C:\\emerald-971-fresh'], "the registry's Path replaced the daemon's");
     assert.ok(first.includes('R=yes'), `a variable the registry holds reaches the shell; output: ${first.slice(-400)}`);
     manager.resume(s.id, 200, 30, { Path: 'C:\\emerald-971-again;' + shellDir });
-    await echoes(s.id, 'P=C:\\emerald-971-again');
+    assert.deepEqual(entriesOf(await echoes(s.id)), ['C:\\emerald-971-again'], 'and again at the resume');
     const plain = manager.spawn({ kind: 'shell', cwd: os.tmpdir(), cols: 200, rows: 30, args });
-    const out = await echoes(plain.id, null);
+    const out = await echoes(plain.id);
     assert.ok(out.includes('P='), `the third shell echoed its PATH; output: ${out.slice(-400)}`);
     assert.ok(!out.includes('emerald-971'), 'a shell given no registry keeps the daemon\'s PATH');
     assert.ok(!out.includes('R=yes'), 'and none of its other variables');
@@ -2661,6 +2680,112 @@ test('resumeStopped brings back the session live at the stop alone, once: the ex
   } finally {
     second.killAll();
     second.close();
+  }
+});
+
+// A second way to A's record: a shell whose Claude ended earlier and which
+// a crash then closed is also saved with no exit time, a null
+// claudeSessionId and its conversation, and fix 1259's one-time gap
+// resumes it.
+test('resumeStopped types claude --resume only into the shell a Claude was in at the stop (M9 fix 1273)', windowsOnly, () => {
+  const shim = shimClaude();
+  const first = new SessionManager(silentLogger, { staleCheckIntervalMs: 0 });
+  let infos: SessionInfo[] = [];
+  try {
+    for (let i = 0; i < 2; i++) first.spawn({ kind: 'shell', cwd: process.cwd(), cols: 80, rows: 24 });
+    infos = first.list();
+  } finally {
+    first.killAll();
+    first.close();
+  }
+  const [a, b] = infos as [SessionInfo, SessionInfo];
+  const file = path.join(tempDir(), 'sessions.json');
+  new SessionStore(file, silentLogger).save([
+    { ...a, claudeSessionId: null, conversation: { id: 'conv-a', cwd: process.cwd(), args: [] } },
+    { ...b, claudeSessionId: 'conv-b', conversation: { id: 'conv-b', cwd: process.cwd(), args: [] } },
+  ]);
+
+  const second = new SessionManager(silentLogger, { staleCheckIntervalMs: 0, store: new SessionStore(file, silentLogger) });
+  try {
+    second.restore();
+    assert.equal(second.resumeStopped(null), 2);
+    // Both read before any prompt can report.
+    assert.equal(second.get(a.id).typeAtPrompt, null, 'its Claude had left');
+    assert.equal(second.get(b.id).typeAtPrompt?.line, 'claude --resume conv-b');
+  } finally {
+    second.killAll();
+    second.close();
+    shim.restore();
+  }
+});
+
+test('the stop marks a session mid-turn as cut off, and leaves one at rest alone (M9 fix 1274)', windowsOnly, async () => {
+  const store = new SessionStore(path.join(tempDir(), 'sessions.json'), silentLogger);
+  const manager = new SessionManager(silentLogger, { staleCheckIntervalMs: 0, store, readHead: async () => null });
+  const changed: string[] = [];
+  try {
+    const args = ['-NoProfile', '-Command', 'Start-Sleep 30'];
+    const busy = manager.spawn({ kind: 'shell', cwd: process.cwd(), args, cols: 80, rows: 24 });
+    const plain = manager.spawn({ kind: 'shell', cwd: process.cwd(), args, cols: 80, rows: 24 });
+    const post = (payload: Record<string, unknown>) => manager.applyHook(busy.id, { session_id: 'conv-busy', cwd: process.cwd(), ...payload }, Date.now());
+    post({ hook_event_name: 'SessionStart', source: 'startup' });
+    post({ hook_event_name: 'UserPromptSubmit', prompt: 'go' });
+    manager.on('changed', (info: SessionInfo) => { if (info.cutOff !== undefined) changed.push(info.id); });
+    await manager.keepScreens();
+    const saved = new Map(store.load().map((s) => [s.id, s.cutOff]));
+    assert.deepEqual(saved.get(busy.id), { was: 'working', tasks: 0 });
+    assert.equal(saved.get(plain.id), null);
+    assert.deepEqual(changed, [], 'the mark is for the next daemon, never pushed by this one');
+  } finally {
+    manager.killAll();
+    manager.close();
+  }
+});
+
+test('a cut-off session resumed by itself lands at done with its mark; one resumed by hand lands at idle with none (M9 fix 1274)', windowsOnly, () => {
+  const shim = shimClaude();
+  const first = new SessionManager(silentLogger, { staleCheckIntervalMs: 0 });
+  let infos: SessionInfo[] = [];
+  try {
+    for (let i = 0; i < 2; i++) first.spawn({ kind: 'shell', cwd: process.cwd(), cols: 80, rows: 24 });
+    infos = first.list();
+  } finally {
+    first.killAll();
+    first.close();
+  }
+  const cutOff = { was: 'working' as const, tasks: 0 };
+  const [a, b] = infos as [SessionInfo, SessionInfo];
+  const file = path.join(tempDir(), 'sessions.json');
+  const marked = (info: SessionInfo, id: string): SessionInfo => ({ ...info, claudeSessionId: id, conversation: { id, cwd: process.cwd(), args: [] }, cutOff });
+  new SessionStore(file, silentLogger).save([marked(a, 'conv-a'), marked(b, 'conv-b')]);
+  // A copy for the second manager, since the first one writes its own list back.
+  const copy = path.join(tempDir(), 'sessions.json');
+  fs.copyFileSync(file, copy);
+  const started = (manager: SessionManager, id: string, conv: string) => {
+    manager.applyHook(id, { hook_event_name: 'SessionStart', session_id: conv, cwd: process.cwd(), source: 'resume' }, Date.now());
+    return manager.get(id).info;
+  };
+
+  const auto = new SessionManager(silentLogger, { staleCheckIntervalMs: 0, store: new SessionStore(file, silentLogger) });
+  const byHand = new SessionManager(silentLogger, { staleCheckIntervalMs: 0, store: new SessionStore(copy, silentLogger) });
+  try {
+    auto.restore();
+    assert.equal(auto.resumeStopped(null), 2);
+    const back = started(auto, a.id, 'conv-a');
+    assert.equal(back.state, 'done');
+    assert.deepEqual(back.cutOff, cutOff);
+
+    byHand.restore();
+    byHand.resume(a.id, 80, 24);
+    const resumed = started(byHand, a.id, 'conv-a');
+    assert.equal(resumed.state, 'idle');
+    assert.equal(Object.hasOwn(resumed, 'cutOff'), false);
+  } finally {
+    for (const manager of [auto, byHand]) {
+      manager.killAll();
+      manager.close();
+    }
+    shim.restore();
   }
 });
 

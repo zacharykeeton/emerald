@@ -63,12 +63,14 @@ export function nodeDirOf(h: HostPlace, nodeVersion: string): string {
 // running the kit's CLI's relay against the remote home. The quotes are
 // part of the words, since ssh joins them with spaces and the host's shell
 // parses the line; & is PowerShell's call operator for a quoted path.
-export function relayCommand(h: HostPlace & { nodeVersion: string; kitVersion: string }): string[] {
+// resumeStopped (M9 fix 1275) is a host row's Restart: a daemon this relay
+// starts resumes the sessions the stop ended.
+export function relayCommand(h: HostPlace & { nodeVersion: string; kitVersion: string }, resumeStopped = false): string[] {
   const node = h.shell !== 'sh'
     ? join(h, nodeDirOf(h, h.nodeVersion), 'node.exe')
     : join(h, nodeDirOf(h, h.nodeVersion), 'bin', 'node');
   const cli = join(h, kitDirOf(h, h.kitVersion), 'cli', 'dist', 'main.js');
-  const words = [quoted(node), quoted(cli), 'relay', '--home', quoted(remoteHomeOf(h))];
+  const words = [quoted(node), quoted(cli), 'relay', '--home', quoted(remoteHomeOf(h)), ...(resumeStopped ? ['--resume-stopped'] : [])];
   return h.shell !== 'sh' ? ['&', ...words] : words;
 }
 

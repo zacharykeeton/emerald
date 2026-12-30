@@ -13,7 +13,7 @@ test('a daemon with no feature level is level 1 and counts as outdated against 2
   assert.equal(daemonOutdated({ ...old, featureLevel: 2 }, 2), false);
   assert.equal(daemonOutdated({ ...old, featureLevel: 3 }, 2), false, 'a newer daemon is not a problem the banner knows about');
   assert.equal(daemonOutdated(null, 2), false, 'nothing to say while disconnected');
-  assert.match(outdatedText(old, 2), /pid 7.*level 1.*expects 2.*resumed/);
+  assert.match(outdatedText(old, 2), /pid 7.*level 1.*expects 2.*resume by themselves/);
 });
 
 test('normalizeSession fills the fields an older daemon does not send and leaves the rest alone', () => {

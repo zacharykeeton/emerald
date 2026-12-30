@@ -133,7 +133,7 @@ export function chiming(model: AttentionModel): boolean {
 // nothing changed, so a caller can skip a store update. `answering` is the
 // session the person is typing into (fix 701, answeringSession), whose
 // arrival is settled rather than announced.
-export function observe(model: AttentionModel, sessions: Iterable<{ id: string; state: SessionState; stale?: boolean; compactFrom?: SessionInfo['compactFrom']; stateSince?: number; muted?: boolean; sleep?: SessionInfo['sleep'] }>, answering: string | null = null): Observed {
+export function observe(model: AttentionModel, sessions: Iterable<{ id: string; state: SessionState; stale?: boolean; compactFrom?: SessionInfo['compactFrom']; stateSince?: number; muted?: boolean; sleep?: SessionInfo['sleep']; cutOff?: SessionInfo['cutOff'] }>, answering: string | null = null): Observed {
   const seen = new Map<string, AttentionState>();
   const wanting = new Set(model.wanting);
   const hushed = new Set(model.hushed);
@@ -164,6 +164,13 @@ export function observe(model: AttentionModel, sessions: Iterable<{ id: string; 
     let arrival = false;
     if (worded) {
       // Taken from the other window as it stands.
+    } else if (session.cutOff !== undefined && state === 'done' && before !== 'done' && id !== answering) {
+      // M9 fix 1274: a session the update or the banner's Restart ended,
+      // back by itself and unread. Nothing finished just now, so it is no
+      // arrival: it pulses, first sight included, with its chime held, as
+      // an unmute does. A muted one goes to the count below.
+      wanting.add(id);
+      hushed.add(id);
     } else if (ATTENTION_STATES.has(state)) {
       // A session still pulsing for done that goes to needs-input arrives
       // again: the set already has it, but the chime is for the change.
@@ -422,13 +429,15 @@ export function answeringSession(
 // age. Only the two states a person is meant to answer: quiet carries
 // its own `quiet 22s` word and errored an age on the row.
 export interface WaitOverlay {
-  word: 'waiting' | 'done';
+  word: 'waiting' | 'done' | 'cut off';
   figure: string;
 }
 
-export function waitOverlay(state: AttentionState | undefined, stateSince: number, now: number): WaitOverlay | null {
+// `cutOff` is wasCutOff's (M9 fix 1274): the turn a restart ended reads
+// `cut off 12s` where a finished one reads done.
+export function waitOverlay(state: AttentionState | undefined, stateSince: number, now: number, cutOff: boolean = false): WaitOverlay | null {
   if (state !== 'needs-input' && state !== 'done') return null;
-  return { word: state === 'needs-input' ? 'waiting' : 'done', figure: formatDuration(stateSince, now) };
+  return { word: state === 'needs-input' ? 'waiting' : cutOff ? 'cut off' : 'done', figure: formatDuration(stateSince, now) };
 }
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {

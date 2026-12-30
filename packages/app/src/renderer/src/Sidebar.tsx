@@ -5,7 +5,7 @@ import type { SavedPrompt, SessionInfo } from '@emerald/shared';
 import { ackIfDone, clearExited, killSession, newGroupTab, openViewBeside, pauseRemoval, removeSession, renameSession, resumeAll, resumeSession, roomBesideFocused, sendPrompt, setKeepWhole, setSessionComment, setSessionMuted, showSession, showSessionBeside, showSessionInNewTab, setFolderLabel, startShellBeside, startShellBesideFocused, sweepSessions, unpauseRemoval } from './actions.ts';
 import { observeBand } from './band-visibility.ts';
 import { holdsOnStart, removalWords, secondsLeft } from './close-countdown-model.ts';
-import { NEEDS_INPUT_WORD, activityText, agentLineText, compactPercent, contextPercentText, contextText, describeState, formatUsd, hasState, idleClock, idleClockTitle, modelEffortWords, needsInputWords, resumeTitle, shellCommand, stateMarker, tasksText, tokensRowText, workingMotion } from '@emerald/shared';
+import { NEEDS_INPUT_WORD, activityText, agentLineText, compactPercent, contextPercentText, contextText, describeState, formatUsd, hasState, idleClock, idleClockTitle, modelEffortWords, needsInputWords, resumeTitle, shellCommand, stateMarker, tasksText, tokensRowText, wasCutOff, workingMotion } from '@emerald/shared';
 import { EXITED_GROUP, SIDEBAR_ORDERS, currentTab, folderRollup, folderTitle, formatDuration, groupSessions, markKind, memberLine, memberParts, modelWord, paneShowingIn, rollup, sessionsOnPanes, teamCounts } from '@emerald/shared';
 import type { SessionGroup, SidebarOrder } from '@emerald/shared';
 import { AnswerBadge } from './AnswerPopover.tsx';
@@ -1006,7 +1006,7 @@ function Row({ session, now, loadCeiling, shown, renaming, commenting, prompting
   const hushable = wanting !== undefined && attentionSound === 'repeat';
   // The big figure (M9 fix 267): the same words and figure as the pane's
   // counter, for the two states a person is meant to answer.
-  const wait = waitOverlay(wanting, session.stateSince, now);
+  const wait = waitOverlay(wanting, session.stateSince, now, wasCutOff(session));
   // Set when a press on the row became a drag, so the click that follows a
   // drag released back inside the row does not show the session in the
   // focused pane, which is exactly what the drag was for avoiding.

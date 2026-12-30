@@ -300,6 +300,152 @@ test('trustDialog is null for a numbered permission dialog and for the old numbe
   assert.equal(trustDialog([' ❯ No, exit', '', '', '', '', '   Yes, I trust this folder']), null);
 });
 
+// M9 fix 1280: the reworded dialog as Claude Code 2.1.358 drew it, from real
+// Claudes on private, logged-out configs (emerald-wt/plan-1280, 2026-12-28),
+// the user's name replaced by one as long, so the wrapped rows break where
+// they did.
+const W_1280 = 'C:\\Users\\someone-local\\AppData\\Local\\Temp\\emerald-verify\\trustcap-1280-sizes\\w';
+const PLAIN_1280 = W_1280 + '\\plain';
+const MAIN_1280 = 'C:/Users/someone-local/AppData/Local/Temp/emerald-verify/trustcap-1280-sizes/w/wtmain';
+const FILES_1280 = 'Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions';
+const FOOTER_1280 = ' enter to confirm · esc to cancel';
+const FOLDER_OPTIONS = [' ❯ No, exit', '   Yes, I trust this folder'];
+const REPO_OPTIONS = [' ❯ No, exit', '   Yes, I trust this repository'];
+const labels = (d: { options: { label: string }[] } | null) => d?.options.map((o) => o.label);
+const plain120 = ['', RULE, ' Trust this folder?', '', ' ' + PLAIN_1280, '', ' ' + FILES_1280, '', ...FOLDER_OPTIONS, '', FOOTER_1280];
+const worktree120 = ['', RULE, ' Trust this repository?', '', ' ' + MAIN_1280, ` Opened from ${W_1280}\\wtother`, '', ' ' + FILES_1280, '', ...REPO_OPTIONS, '', FOOTER_1280];
+
+test('trustDialog reads the reworded dialog: its question and its path as fields, the rest as lines (M9 fix 1280)', () => {
+  assert.deepEqual(trustDialog(plain120, PLAIN_1280), {
+    lines: [FILES_1280],
+    options: [
+      { label: 'No, exit', pick: 'no', pointer: true },
+      { label: 'Yes, I trust this folder', pick: 'yes', pointer: false },
+    ],
+    pathDropped: true,
+    question: 'Trust this folder?',
+    path: PLAIN_1280,
+  });
+  // The older shape has neither field.
+  const old = trustDialog(CAPTURED, 'C:\\Users\\someone\\AppData\\Local\\Temp\\emerald-verify\\trust-1792');
+  assert.equal(old?.question, null);
+  assert.equal(old?.path, null);
+});
+
+test('the reworded dialog at every size keeps its question, its path and one paragraph (M9 fix 1280)', () => {
+  const sizes: Record<string, string[]> = {
+    // Twelve rows or fewer: every blank dropped, the URL too.
+    '120x12': ['', RULE, ' Trust this folder?', ' ' + PLAIN_1280, ' Files here can run code without asking. Learn more', ...FOLDER_OPTIONS, FOOTER_1280],
+    // A path too long for its row, with the gutter on each row of it.
+    '80x24': [
+      '', '─'.repeat(80), ' Trust this folder?', '',
+      ' │ C:\\Users\\someone-local\\AppData\\Local\\Temp\\emerald-verify\\trustcap-1280-sizes', ' │ \\w\\plain', '',
+      ' Files here can run code without asking.', ' Learn more: https://code.claude.com/docs/en/permissions', '',
+      ...FOLDER_OPTIONS, '', FOOTER_1280,
+    ],
+    '20x40': [
+      '', '─'.repeat(20), ' Trust this folder?', '',
+      ' │ C:\\Users\\someone', ' │ -local\\AppData\\L', ' │ ocal\\Temp\\emeral', ' │ d-verify\\trustca', ' │ p-1280-sizes\\w\\p', ' │ lain', '',
+      ' Files here can run', ' code without', ' asking.', ' Learn more', '',
+      ' ❯ No, exit', '   Yes, I trust', '   this folder', '', ' enter to confirm ·', ' esc to cancel',
+    ],
+    // The path's middle cut out.
+    '8x42': [
+      '', '─'.repeat(8), ' Trust', ' this f', ' older?', ' C:\\…in',
+      ' Files', ' here', ' can', ' run', ' code w', ' ithout', ' askin', ' g.', ' Learn ', ' more',
+      ' ❯ No,', '   exit', '   Yes,', '   I t', '   rust', '', '   this', '   fol', '   der',
+      ' enter', ' to con', ' firm ·', ' esc', ' to', ' cancel',
+    ],
+  };
+  for (const [size, rows] of Object.entries(sizes)) {
+    const d = trustDialog(rows, PLAIN_1280);
+    assert.ok(d, size);
+    assert.equal(d.question, 'Trust this folder?', size);
+    assert.equal(d.path, PLAIN_1280, size);
+    assert.deepEqual(labels(d), ['No, exit', 'Yes, I trust this folder'], size);
+    const text = trustParagraphs(d.lines);
+    assert.equal(text.length, 1, `${size}: ${JSON.stringify(text)}`);
+    assert.ok(text[0]!.startsWith('Files here'), `${size}: ${JSON.stringify(text)}`);
+  }
+});
+
+test('the text under the path is never joined to it, where the path is the widest line (M9 fix 1280)', () => {
+  // Built by hand to the shape the install of 0.1.1259 showed, about 90
+  // columns: a path that fits its row, and the URL on a row of its own.
+  const rows = [' Trust this folder?', '', ' ' + PLAIN_1280, '', ' Files here can run code without asking.', ' Learn more: https://code.claude.com/docs/en/permissions', '', ...FOLDER_OPTIONS];
+  assert.deepEqual(trustParagraphs(trustDialog(rows, PLAIN_1280)!.lines), [FILES_1280]);
+});
+
+test('a subfolder of a repository: the path is the root, in the session\'s own spelling (M9 fix 1280)', () => {
+  const rows = ['', RULE, ' Trust this repository?', '', ' C:/Users/someone-local/AppData/Local/Temp/emerald-verify/trustcap-1280-more/w/repo', '', ' ' + FILES_1280, '', ...REPO_OPTIONS, '', FOOTER_1280];
+  const root = 'C:\\Users\\someone-local\\AppData\\Local\\Temp\\emerald-verify\\trustcap-1280-more\\w\\repo';
+  const d = trustDialog(rows, root + '\\sub');
+  assert.equal(d?.question, 'Trust this repository?');
+  assert.deepEqual(labels(d), ['No, exit', 'Yes, I trust this repository']);
+  assert.equal(d?.path, root);
+  assert.deepEqual(d?.lines, [FILES_1280]);
+  // No folder passed, as the daemon asks: still a dialog, the path as drawn.
+  assert.equal(trustDialog(rows)?.path, root.replaceAll('\\', '/'));
+  assert.equal(trustDialog(plain120)?.path, PLAIN_1280);
+});
+
+test('a worktree: the path is the main checkout and the session\'s folder has a line of its own (M9 fix 1280)', () => {
+  const folder = W_1280 + '\\wtother';
+  const d = trustDialog(worktree120, folder);
+  assert.equal(d?.path, MAIN_1280);
+  assert.deepEqual(trustParagraphs(d!.lines), [`Opened from ${folder}`, '', FILES_1280]);
+  const short = trustDialog(['', RULE, ' Trust this repository?', ' ' + MAIN_1280, ` Opened from ${folder}`, ' Files here can run code without asking. Learn more', ...REPO_OPTIONS, FOOTER_1280], folder);
+  assert.equal(short?.path, MAIN_1280);
+  assert.deepEqual(trustParagraphs(short!.lines), [`Opened from ${folder}`, '', 'Files here can run code without asking. Learn more']);
+  // At 60 columns the path's first row alone is a parent of the session's
+  // folder, which the dialog does not ask about: no path, and all of it in
+  // the text.
+  const narrow = trustDialog(
+    [
+      '', '─'.repeat(60), ' Trust this repository?', '',
+      ' │ C:/Users/someone-local/AppData/Local/Temp/emerald-verify', ' │ /trustcap-1280-sizes/w/wtmain',
+      ' │ Opened from C:\\Users\\someone-local\\AppData\\Local\\Temp\\em', ' │ erald-verify\\trustcap-1280-sizes\\w\\wtother', '',
+      ' Files here can run code without asking. Learn more', '', ...REPO_OPTIONS, '', FOOTER_1280,
+    ],
+    folder,
+  );
+  assert.equal(narrow?.path, null);
+  assert.equal(narrow?.pathDropped, false);
+  assert.equal(narrow?.question, 'Trust this repository?');
+  assert.ok(trustParagraphs(narrow!.lines).join('\n').includes('wtmain'), JSON.stringify(narrow!.lines));
+});
+
+test('the home folder\'s repository, its Yes whole when it wraps after `repository` (M9 fix 1280)', () => {
+  const home = 'C:\\Users\\someone-local\\AppData\\Local\\Temp\\emerald-verify\\trustcap-1280-states\\w\\home';
+  const head = ['', RULE, ' Trust this repository and your home folder?', '', ' ' + home.replaceAll('\\', '/'), ` Opened from ${home}\\proj`, '', ' ' + FILES_1280, '', ' ❯ No, exit'];
+  for (const yes of [['   Yes, I trust this repository and my home folder'], ['   Yes, I trust this repository', '   and my home folder']]) {
+    const d = trustDialog([...head, ...yes, '', FOOTER_1280], home + '\\proj');
+    assert.equal(d?.question, 'Trust this repository and your home folder?');
+    assert.deepEqual(labels(d), ['No, exit', 'Yes, I trust this repository and my home folder']);
+    assert.equal(d?.path, home);
+    assert.deepEqual(trustParagraphs(d!.lines), [`Opened from ${home}\\proj`, '', FILES_1280]);
+  }
+});
+
+test('a folder under a trusted parent whose settings pre-approve a tool (M9 fix 1280)', () => {
+  const folder = 'C:\\Users\\someone-local\\AppData\\Local\\Temp\\emerald-verify\\trustcap-1280-states\\w\\under-plain';
+  const earlier = "An earlier Yes doesn't cover it. Yes lets it pre-approve tools, add folders and run header commands.";
+  const d = trustDialog(['', RULE, ' Trust this folder?', '', ' ' + folder, '', ' ' + earlier, ' ' + FILES_1280, '', ' ❯ No, continue without its permissions', '   Yes, I trust this folder', '', FOOTER_1280], folder);
+  assert.deepEqual(labels(d), ['No, continue without its permissions', 'Yes, I trust this folder']);
+  assert.equal(d?.path, folder);
+  assert.deepEqual(d?.lines, [earlier, FILES_1280]);
+});
+
+test('the dialog `--add-dir` draws is no trust dialog (M9 fix 1280)', () => {
+  const rows = [
+    '', RULE, ' Adding a new directory:', '', ` ${W_1280}\\repo`, '',
+    " This session hasn't worked here before. Is this a directory you created or one you trust?",
+    " Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run",
+    '', ' Learn more: https://code.claude.com/docs/en/permissions', '', ' ❯ No, start without it', '   Yes, add it', '', ' enter to confirm · esc to exit',
+  ];
+  assert.equal(trustDialog(rows, PLAIN_1280), null);
+});
+
 // M9 fix 976: Claude Code 2.1.310's switch confirmation as its bundle draws
 // it (component bfe over the shared confirm dr): the confirm row first,
 // digits unless overDraft hides them. A capture on a real Claude showed no

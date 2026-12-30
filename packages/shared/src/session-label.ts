@@ -1,5 +1,5 @@
 import { tokensUp } from './session.ts';
-import type { ContextWindow, SessionInfo, SessionKind, SessionTokens, ShellCommand, WaitingTask } from './session.ts';
+import type { ContextWindow, SessionCutOff, SessionInfo, SessionKind, SessionTokens, ShellCommand, WaitingTask } from './session.ts';
 import { formatUsd } from './rates.ts';
 import { Limits } from './limits.ts';
 import { formatDuration } from './session-order.ts';
@@ -106,6 +106,28 @@ export function ackable(session: SessionInfo): boolean {
   return session.state === 'done' || wantingCommand(session);
 }
 
+// Whether the session's turn was cut off by the update or the banner's
+// Restart (M9 fix 1274): the mark, but for the finished turn nobody had
+// looked at, which still reads done.
+export function wasCutOff(session: Pick<SessionInfo, 'cutOff'>): boolean {
+  return session.cutOff !== undefined && session.cutOff.was !== 'done';
+}
+
+// The detail behind a cut off badge: what the stop ended. It names emmerd,
+// since the daemon does not know whether an update or the banner's Restart
+// stopped it.
+function cutOffDetail({ was, tasks }: SessionCutOff): string {
+  const lost =
+    was === 'needs-input'
+      ? 'waiting on your answer. The question went with it'
+      : was === 'waiting'
+        ? tasks === 1
+          ? 'waiting on 1 background task. It ended with it'
+          : `waiting on ${tasks === 0 ? '' : `${tasks} `}background tasks. They ended with it`
+        : 'mid-turn. The turn ended there';
+  return `emmerd restarted while Claude was ${lost}, and nothing has been sent since. Send a prompt to carry on.`;
+}
+
 // The last command's words (M9 fix 196), for the mark's tooltip, emmer ls
 // and explain: `running 40s`, `done 2m ago`, `failed (3) 2m ago`.
 export function commandText(command: ShellCommand, now: number): string {
@@ -181,6 +203,9 @@ export function describeState(session: SessionInfo, now: number = Date.now()): S
         tone: 'starting',
       };
     case 'done':
+      // M9 fix 1274: at done so every reader of the unread look works, and
+      // in done's tone; the word and the detail say it did not finish.
+      if (session.cutOff !== undefined && wasCutOff(session)) return { text: 'cut off', detail: withWoke(cutOffDetail(session.cutOff), session, now), tone: 'done' };
       return { text: 'done', detail: withWoke('Claude finished a turn and nobody has looked yet.', session, now), tone: 'done' };
     case 'waiting':
       // The count is in the word so emmer ls prints it as it is, and the
@@ -201,7 +226,8 @@ export function describeState(session: SessionInfo, now: number = Date.now()): S
 function asleepDetail(session: SessionInfo, now: number): string {
   const who = session.sleep?.by === 'hand' ? 'you put it to sleep' : 'emerald ended its process to free memory';
   const base = `Asleep for ${formatDuration(session.stateSince, now)}: ${who} and kept its conversation and its last screen. Any touch wakes it with claude --resume: a click on its row, its pane shown or focused, emmer send, prompt or focus.`;
-  return session.sleep?.from === 'done' ? `${base} It finished before it slept and you have not looked at it yet.` : base;
+  if (session.sleep?.from !== 'done') return base;
+  return `${base} ${wasCutOff(session) ? 'It was cut off by a restart' : 'It finished'} before it slept and you have not looked at it yet.`;
 }
 
 // A woken session's detail gains when it woke and what the sleep cost (M9
@@ -704,7 +730,9 @@ const STATE_MARKERS: Record<Exclude<SessionInfo['state'], 'working'>, string> = 
   exited: '×',
 };
 
-export function stateMarker(session: Pick<SessionInfo, 'state' | 'stale'>): StateMarker {
+export function stateMarker(session: Pick<SessionInfo, 'state' | 'stale' | 'cutOff'>): StateMarker {
   if (session.state === 'working') return { glyph: null, tone: session.stale ? 'stale' : 'working' };
+  // M9 fix 1274: a tick would say a cut-off turn finished.
+  if (session.state === 'done' && wasCutOff(session)) return { glyph: '·', tone: 'done' };
   return { glyph: STATE_MARKERS[session.state] ?? '·', tone: session.state };
 }

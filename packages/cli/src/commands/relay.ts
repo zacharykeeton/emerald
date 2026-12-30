@@ -119,8 +119,14 @@ class NoDaemon extends Error {}
 
 // Connects to this machine's emmerd, starting it detached from the ssh
 // session when none owns the pipe, then waits for its daemon.json token as
-// the app's own connect does (fix 632).
-async function reachDaemon(): Promise<{ socket: net.Socket; token: string | undefined }> {
+// the app's own connect does (fix 632). resumeStopped (M9 fix 1275) goes to
+// a daemon started here alone; one already on the pipe is used as it is, and
+// nothing says so, since main reads stderr as a refusal's text. start is a
+// parameter for the test.
+export async function reachDaemon(
+  resumeStopped: boolean,
+  start: typeof startDaemonDetachedFromSession = startDaemonDetachedFromSession,
+): Promise<{ socket: net.Socket; token: string | undefined }> {
   const pipe = pipePath();
   let socket: net.Socket;
   // Null when a daemon already held the pipe: its daemon.json is the one to read.
@@ -134,7 +140,7 @@ async function reachDaemon(): Promise<{ socket: net.Socket; token: string | unde
       // The ssh session's SSH_CONNECTION goes to the daemon (M9 fix 1091), so
       // its sessions see ssh as a real login's do; none passes nothing, and
       // nothing is written to stderr, which main reads as a refusal's text.
-      await startDaemonDetachedFromSession(resolveDaemonMain(), emeraldHome(), pipe, process.env['SSH_CONNECTION']);
+      await start(resolveDaemonMain(), emeraldHome(), pipe, process.env['SSH_CONNECTION'], resumeStopped);
     } catch (startErr) {
       throw new NoDaemon((startErr as Error).message);
     }
@@ -156,9 +162,9 @@ async function reachDaemon(): Promise<{ socket: net.Socket; token: string | unde
 const command: Command = {
   name: 'relay',
   summary: "carry the app's pipe over ssh: each stdin line to this machine's emmerd and each frame back on stdout; the app starts this itself",
-  usage: 'emmer relay [--home <dir>] [--pipe <path>]',
+  usage: 'emmer relay [--home <dir>] [--pipe <path>] [--resume-stopped]',
   async run(argv) {
-    const parsed = parse(argv, { home: { type: 'string' }, pipe: { type: 'string' } });
+    const parsed = parse(argv, { home: { type: 'string' }, pipe: { type: 'string' }, 'resume-stopped': { type: 'boolean' } });
     const [extra] = parsed.positionals;
     if (extra !== undefined) throw usageError(`unexpected argument ${extra}`);
     // Before any paths.ts read, so the command line is shell-neutral: no
@@ -167,7 +173,7 @@ const command: Command = {
     if (parsed.values.pipe !== undefined) process.env['EMERALD_PIPE'] = parsed.values.pipe;
     let reached: { socket: net.Socket; token: string | undefined };
     try {
-      reached = await reachDaemon();
+      reached = await reachDaemon(parsed.values['resume-stopped'] === true);
     } catch (err) {
       if (!(err instanceof NoDaemon)) throw err;
       process.stderr.write(`emmer relay: the daemon did not start: ${err.message}\n`);

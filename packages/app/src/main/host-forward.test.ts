@@ -223,3 +223,31 @@ test("endHost ends one host's forwards, endAll every host's; a child that exits 
   assert.equal(r.children.length, 4);
   r.forwards.endAll('test');
 });
+
+test("list is one host's forwards by remote port; stop ends one of them by hand (M9 fix 1285)", async () => {
+  const r = rig({ onSpawn: (_c, local) => setImmediate(() => r.answering.add(local)) });
+  const other: RemoteHost = { name: 'b', source: 'config' } as RemoteHost;
+  assert.deepEqual(r.forwards.list('stub'), []);
+  await r.forwards.open(configHost, 'localhost', 6000);
+  await r.forwards.open(configHost, 'localhost', 5173);
+  // The same remote port on a second host, so the two locals differ.
+  assert.equal(await r.forwards.open(other, 'localhost', 5173), 5174);
+  assert.deepEqual(r.forwards.list('stub'), [
+    { remote: 5173, local: 5173 },
+    { remote: 6000, local: 6000 },
+  ]);
+  assert.deepEqual(r.forwards.list('b'), [{ remote: 5173, local: 5174 }]);
+
+  assert.equal(r.forwards.stop('stub', 5173), true);
+  assert.deepEqual(r.children.map((c) => c.killed), [false, true, false], 'that child alone');
+  assert.ok(r.lines.includes('host stub: forward 5173 ended (stopped by hand)'), r.lines.join('\n'));
+  await new Promise((res) => setImmediate(res));
+  await new Promise((res) => setImmediate(res));
+  assert.ok(!r.lines.some((l) => l.includes('exited')), r.lines.join('\n'));
+  assert.deepEqual(r.forwards.list('stub'), [{ remote: 6000, local: 6000 }]);
+  assert.equal(r.forwards.stop('stub', 5173), false);
+
+  assert.equal(await r.forwards.open(configHost, 'localhost', 5173), 5173);
+  assert.equal(r.children.length, 4, 'a new open starts ssh again');
+  r.forwards.endAll('test');
+});

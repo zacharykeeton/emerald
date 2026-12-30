@@ -28,6 +28,7 @@ import type { SearchMode, SearchSettings } from './rail-search-model.ts';
 import type { RemovalCount } from './close-countdown-model.ts';
 import { isSidebarFilter } from './sidebar-filter-model.ts';
 import type { SidebarFilter } from './sidebar-filter-model.ts';
+import type { StartPicks } from './start-picks.ts';
 import { isShowOffscreen } from './show-model.ts';
 import type { ShowOffscreen } from './show-model.ts';
 import { WHATS_NEW_SEEN_KEY, shouldOpenWhatsNew, whatsNewStamp } from './whats-new-model.ts';
@@ -262,6 +263,8 @@ export interface NewSessionPreset {
   opensOn?: true;
   // M9 fix 1086: the host the dialog starts on, from the empty pane's on row or a host section's heading; absent is this PC.
   host?: string;
+  // M9 fix 1283: the model and effort the empty pane's buttons say, picked or not yet started; absent reads the folder's stored picks.
+  picks?: StartPicks;
 }
 
 export interface CloseAsk {

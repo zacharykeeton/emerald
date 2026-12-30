@@ -23,6 +23,11 @@ import { setScheme, useScheme } from './scheme-store.ts';
 import { shownSessions, shownWords } from './shown-sessions.ts';
 import type { Shown } from './shown-sessions.ts';
 import { useSkin } from './skin.ts';
+import { StartPickButtons } from './StartPickButtons.tsx';
+import { NO_PICKS, loadStartPicks, rememberStartPicks, startFolderKey } from './start-picks.ts';
+import type { StartPicks } from './start-picks.ts';
+import { START_SIZE_PREVIEW_TITLE, loadStartSize, startSizeText, startSizeTitle } from './start-size.ts';
+import { PREVIEW_WORD } from './preview-mark.ts';
 import { browserViewSupported, fileViewSupported } from './daemon-model.ts';
 import { editTab, getState, useDaemonFor, useStore } from './store.ts';
 import { closeSplitOffer, noteClaudeStart, setSplitKind } from './ui.ts';
@@ -353,6 +358,17 @@ export function EmptyPane({ paneId, onDone, showSplits = false, onlyPane = false
     setOpensOn(face);
     rememberClaudeOpensOn(face);
   };
+  // The model and the effort (M9 fix 1283) belong to the folder: the ones
+  // picked here and not yet started, else the ones it last started with.
+  const [unstarted, setUnstarted] = useState<ReadonlyMap<string, StartPicks>>(() => new Map());
+  const picksFor = (folder: string): StartPicks => unstarted.get(startFolderKey(pickedHost, folder)) ?? loadStartPicks(pickedHost, folder);
+  const selectedPicks = selected === null ? NO_PICKS : picksFor(selected.folder);
+  // M9 fix 1284: read as the pane renders; a session's change renders it, so a measure shows as it lands.
+  const startSize = kind === 'claude' && tilePick === null && selected !== null ? loadStartSize(pickedHost, selected.folder) : null;
+  const pickStart = (picks: StartPicks) => {
+    if (selected === null) return;
+    setUnstarted(new Map(unstarted).set(startFolderKey(pickedHost, selected.folder), picks));
+  };
   // Picking a host (M9 fix 1087): the folder state starts over, and a host not yet reached is contacted.
   const pickHost = (name: string) => {
     setChosenHost(name);
@@ -494,13 +510,16 @@ export function EmptyPane({ paneId, onDone, showSplits = false, onlyPane = false
     if (starting) return;
     setStarting(true);
     setError(null);
-    const run = k === 'shell' ? startShellIn(paneId, folder, pick?.id, remote) : startClaudeIn(paneId, folder, { chat: loadClaudeOpensOn() === 'chat', ...(remote === undefined ? {} : { host: remote }) });
+    // The picks of the folder being started, not of the selected row: a digit or a double-click starts another (M9 fix 1283).
+    const picks = picksFor(folder);
+    const run = k === 'shell' ? startShellIn(paneId, folder, pick?.id, remote) : startClaudeIn(paneId, folder, { chat: loadClaudeOpensOn() === 'chat', ...picks, ...(remote === undefined ? {} : { host: remote }) });
     run
       .then(() => {
         setStarting(false);
         // The next empty pane starts on this kind (M9 fix 546); More…
         // writes nothing, since its dialog can start either.
         rememberEmptyPaneKind(k);
+        if (k === 'claude') rememberStartPicks(pickedHost, folder, picks);
         onDone();
       })
       .catch((err: unknown) => {
@@ -904,7 +923,7 @@ Double-click to start here`}
             )}
             {/* M9 fix 1205: the host picked on the On row rides along to the dialog, as fix 1087's plan meant. */}
             {kind === 'claude' && tilePick === null && (
-              <button className="empty-more" onClick={() => openNewSession(paneId, { folder: selected?.folder ?? '', split: false, opensOn: true, ...(remote === undefined ? {} : { host: remote }) })}>
+              <button className="empty-more" onClick={() => openNewSession(paneId, { folder: selected?.folder ?? '', split: false, opensOn: true, picks: selectedPicks, ...(remote === undefined ? {} : { host: remote }) })}>
                 More…
               </button>
             )}
@@ -932,7 +951,20 @@ Double-click to start here`}
                 </button>
               </span>
             )}
+            {/* M9 fix 1283: what the session starts on, kept for the folder at the start; no key reaches them. */}
+            {kind === 'claude' && tilePick === null && <StartPickButtons picks={selectedPicks} onPick={pickStart} disabled={selected === null} />}
           </div>
+          {/* M9 fix 1284: the last start's measured size in the selected folder; the chip goes when the checklist of what the folder loads lands. */}
+          {startSize !== null && (
+            <div className="empty-row empty-start-size" data-tokens={startSize.tokens}>
+              <span className="muted" title={startSizeTitle(startSize.at)}>
+                {startSizeText(startSize.tokens)}
+              </span>
+              <span className="pane-preview" title={START_SIZE_PREVIEW_TITLE}>
+                {PREVIEW_WORD}
+              </span>
+            </div>
+          )}
           {/* M9 fix 1132: the one-time offer after three splits, over any days, each followed by a Claude start; Yes sets the split default and starts nothing here. */}
           {splitOfferPaneId === paneId && (
             <div className="empty-row empty-split-offer">

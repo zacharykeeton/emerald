@@ -291,6 +291,39 @@ test('stopDaemon asks daemon.stop, waits for the drop and leaves the client idle
   h.client.stop();
 });
 
+test('the relay carries --resume-stopped while resumeStopped is set, and not on the connect before it or the retry after it is cleared (M9 fix 1275)', async () => {
+  const h = harness([(c) => daemon(c, 10), (c) => daemon(c, 11), (c) => daemon(c, 11)]);
+  await h.client.connect();
+  await h.client.stopDaemon();
+  h.client.resumeStopped = true;
+  await h.client.connect();
+  h.client.resumeStopped = false;
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[0]!.args.includes('--resume-stopped'), false);
+  assert.deepEqual(h.calls[1]!.args, [...h.calls[0]!.args, '--resume-stopped']);
+  // The line drops; the retry is an ordinary connect.
+  const lost = next(h.client, 'lost');
+  h.children[1]!.exit(255);
+  await lost;
+  const up = next(h.client, 'connected');
+  h.client.tryNow();
+  await up;
+  assert.equal(h.calls.length, 3);
+  assert.deepEqual(h.calls[2]!.args, h.calls[0]!.args);
+  h.client.stop();
+});
+
+test("a cmd host's --resume-stopped is inside the encoded command, last (M9 fix 1275)", async () => {
+  const h = harness([(c) => daemon(c, 12)], { ...stub, shell: 'cmd' });
+  h.client.resumeStopped = true;
+  await h.client.connect();
+  const args = h.calls[0]!.args;
+  assert.equal(args.length, 8);
+  const line = Buffer.from(args[7]!.slice(CMD_PREFIX.length), 'base64').toString('utf16le');
+  assert.ok(line.endsWith(' --resume-stopped'), line);
+  h.client.stop();
+});
+
 test('stopDaemon cuts a line the daemon keeps past HOST_STOP_DROP_MS (M9 fix 1165)', async () => {
   const h = harness([(c) => daemon(c, 10, [], false)], stub, () => Promise.resolve());
   await h.client.connect();

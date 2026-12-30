@@ -27,7 +27,8 @@
 // EmeraldConoutWarning, which emerald's daemon writes to its log.
 //
 // The constructor, onReady, dispose() and connectSocket() keep node-pty's
-// API, so windowsPtyAgent.js is unchanged.
+// API. windowsPtyAgent.js, their caller, is laid too, by fix 1276, and does
+// not depend on this file's change.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.conoutWorkerState = exports.ConoutConnection = void 0;
 const worker_threads_1 = require("worker_threads");

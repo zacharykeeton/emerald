@@ -66,6 +66,15 @@ export interface SessionSleep {
   failed: string | null;
 }
 
+// M9 fix 1274: what a session was doing when the update or the banner's
+// Restart ended its process. was 'done' is a finished turn nobody had
+// looked at, which reads done as it did; the other three read cut off.
+// tasks is how many background tasks a waiting one was waiting on, else 0.
+export interface SessionCutOff {
+  was: 'working' | 'waiting' | 'needs-input' | 'done';
+  tasks: number;
+}
+
 // agent-permission (M9 fix 109): a subagent's tool call is waiting on
 // a permission, raised by its own PermissionRequest and released by its
 // own PostToolUse, PostToolUseFailure or PermissionDenied, or its return;
@@ -852,6 +861,11 @@ export interface SessionInfo {
   // exited; kept until the next sleep replaces it or a resume clears it.
   // Absent on a record from an older daemon.
   sleep?: SessionSleep | null;
+  // M9 fix 1274: written by the daemon's stop on a session with a turn to
+  // lose, and kept beside the state done once the automatic resume's
+  // SessionStart lands, until a look, the next prompt or a turn's end. The
+  // key is absent rather than null when there is none.
+  cutOff?: SessionCutOff;
   // M9 fix 1254: how many timers Claude had pending at its last Stop
   // (session_crons); absent before the first Stop that carried the list.
   timers?: number;

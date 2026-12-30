@@ -793,16 +793,23 @@ async function hostForget(name: string): Promise<void> {
 // relay starts the kit's own daemon; the old kit goes at that connect
 // (pruneOldKits, once per daemon). The renderer keeps the host up
 // throughout, so no lost band; a daemon that does not exit is met again
-// and the row stays.
-async function hostRestart(name: string): Promise<void> {
+// and the row stays. resume (M9 fix 1275), the row's click alone, has the
+// daemon that connect starts resume the sessions the stop ended. The word is
+// set with no await after the stop, since a pane's request can start the
+// connect first, and is cleared once the connect settles, well before a
+// later drop's first retry.
+async function hostRestart(name: string, resume: boolean): Promise<void> {
   const c = hostClients.get(name);
   if (c === undefined || c.state !== 'up' || c.daemon === null) throw new Error(`${name} is not up`);
   log(`host ${name}: restart asked, emmerd pid ${c.daemon.pid} runs ${c.daemon.version}`);
   hostRestarting.add(name);
   try {
     await c.stopDaemon();
+    c.resumeStopped = resume;
+    if (resume) log(`host ${name}: the next emmerd there starts with --resume-stopped`);
     await hostConnect(name);
   } finally {
+    c.resumeStopped = false;
     hostRestarting.delete(name);
     pushHostState(c);
   }
@@ -812,13 +819,15 @@ async function hostRestart(name: string): Promise<void> {
 // flight has written its record (else hostConnect would set the host up
 // again), and only while this client is still up on that same daemon with
 // no Restart under way. A failure leaves the banner's row and its Restart,
-// as before this fix.
+// as before this fix. It resumes nothing (M9 fix 1275): nothing was live
+// there, and a session an earlier crash ended must not start because a
+// window connected.
 async function restartIdleHost(c: HostClient, daemon: DaemonInfo): Promise<void> {
   await setupRunning(c.name);
   if (hostClients.get(c.name) !== c || c.state !== 'up' || c.daemon?.pid !== daemon.pid || hostRestarting.has(c.name)) return;
   log(`host ${c.name}: emmerd pid ${daemon.pid} runs the ${daemon.version} kit with nothing running, restarting it`);
   try {
-    await hostRestart(c.name);
+    await hostRestart(c.name, false);
   } catch (err) {
     log(`host ${c.name}: the restart of emmerd pid ${daemon.pid} failed: ${err instanceof Error ? err.message : String(err)}; its banner row stays`);
   }
@@ -842,7 +851,7 @@ ipcMain.on('emerald:host-try-now', (_e, name: string) => hostClients.get(name)?.
 ipcMain.handle('emerald:host-forget', (_e, name: string) => hostForget(name));
 ipcMain.handle('emerald:host-add', (_e, destination: string) => hostAdd(destination));
 ipcMain.handle('emerald:host-cancel-setup', (_e, name: string) => cancelSetup(name));
-ipcMain.handle('emerald:host-restart', (_e, name: string) => hostRestart(name));
+ipcMain.handle('emerald:host-restart', (_e, name: string) => hostRestart(name, true));
 // M9 fix 1257: a remote pane's loopback link, forwarded to a local port; the refusals are the toast's reason word for word.
 ipcMain.handle('emerald:host-forward', async (_e, name: string, target: string, port: number) => {
   if (!isForwardTarget(target) || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`bad forward ${target}:${port}`);
@@ -850,6 +859,9 @@ ipcMain.handle('emerald:host-forward', async (_e, name: string, target: string, 
   if (c === undefined || c.state !== 'up') throw new Error(`${name} is not connected`);
   return { localPort: await forwards.open(c.record, target, port) };
 });
+// M9 fix 1285: the host chip's menu, its list and the stop on a row; neither needs the host up.
+ipcMain.handle('emerald:host-forwards', (_e, name: string) => forwards.list(name));
+ipcMain.handle('emerald:host-forward-stop', (_e, name: string, port: number) => forwards.stop(name, port));
 
 // version: the app's own, from its package.json (M9 fix 234, the app
 // menu's What's new hint), which the docs commit of every batch bumps.

@@ -1,4 +1,4 @@
-import { describeState } from '@emerald/shared';
+import { describeState, wasCutOff } from '@emerald/shared';
 import type { ServerMessage, SessionInfo, SessionState } from '@emerald/shared';
 import { integerOption, parse, positionals } from '../args.ts';
 import { CliError, EXIT, usageError } from '../cli-error.ts';
@@ -23,8 +23,11 @@ type Flag = (typeof FLAGS)[number];
 type Target = SessionState | PtyCondition | Flag;
 const TARGETS: readonly string[] = [...STATES, ...PTY_CONDITIONS, ...FLAGS];
 
-// Whether a session is at the target: its state, or the stale flag.
-export function atTarget(session: Pick<SessionInfo, 'state' | 'stale'>, target: SessionState | Flag): boolean {
+// Whether a session is at the target: its state, or the stale flag. A
+// session a restart cut off sits at done with its turn unfinished (M9 fix
+// 1274), which is not the done a script waits for.
+export function atTarget(session: Pick<SessionInfo, 'state' | 'stale' | 'cutOff'>, target: SessionState | Flag): boolean {
+  if (target === 'done' && wasCutOff(session)) return false;
   return target === 'stale' ? session.state === 'working' && session.stale : session.state === target;
 }
 

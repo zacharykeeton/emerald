@@ -1240,7 +1240,10 @@ export class ActivityLog {
   // asked stretch, one into done an unread one, and a line that leaves
   // the open stretch's state closes it at its instant. Only a line that
   // moved the state says anything; a hook that left it alone (a tool
-  // call mid-turn) has no `to`.
+  // call mid-turn) has no `to`. A SessionStart opens none (M9 fix 1274): a
+  // session a stop cut off comes back at done with nothing finished to
+  // read. It still closes a stretch of the other kind, and a done row's
+  // own, open since its Stop, runs on across the restart.
   private recordDebt(track: Track, line: ActivityLine): void {
     if (line.to === null) return;
     const open = track.openDebt;
@@ -1249,7 +1252,7 @@ export class ActivityLog {
       track.openDebt = null;
     }
     const kind = debtKindOf(line.to);
-    if (kind !== null && track.openDebt === null) track.openDebt = { at: line.at, kind };
+    if (kind !== null && track.openDebt === null && line.event !== 'SessionStart') track.openDebt = { at: line.at, kind };
   }
 
   // A status line's counts (M9 fix 217): the same input split as the

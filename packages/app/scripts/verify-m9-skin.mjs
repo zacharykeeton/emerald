@@ -145,6 +145,23 @@ async function until(fn, what, ms = 5000) {
   }
   throw new Error(`timed out waiting for ${what}`);
 }
+// Ends and forgets every listed session, and waits until the daemon lists
+// none (M9 fix 1282). session.kill answers before the shell has exited, and
+// the daemon empties the session's panes at that exit, which moves the
+// layout's revision: a layout read before it and set after it is refused as
+// stale. Call this before reading a layout that is about to be set.
+async function clearSessions(s) {
+  for (const x of (await zreq(s, 'session.list', {})).sessions) {
+    await zreq(s, 'session.kill', { sessionId: x.id, remove: true }).catch(() => {});
+  }
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const left = (await zreq(s, 'session.list', {})).sessions;
+    if (left.length === 0) return;
+    if (Date.now() >= deadline) throw new Error(`sessions still listed 5 s after their kill: ${left.map((x) => `${x.id} ${x.state}`).join(', ')}`);
+    await sleep(100);
+  }
+}
 const readSkinFile = () => {
   try {
     return JSON.parse(fs.readFileSync(skinFile, 'utf8'));
@@ -368,9 +385,7 @@ try {
     // verify:m9's clear does) and the layout goes back to one empty pane
     // first (the merge of fixes 569 and 570; the block passed under --only
     // alone).
-    for (const x of (await zreq(s, 'session.list', {})).sessions) {
-      await zreq(s, x.state === 'exited' ? 'session.remove' : 'session.kill', x.state === 'exited' ? { sessionId: x.id } : { sessionId: x.id, remove: true }).catch(() => {});
-    }
+    await clearSessions(s);
     const markLayout = await getLayout(s);
     const markPane = leaves(markLayout)[0];
     await zreq(s, 'layout.set', { layout: { ...markLayout, root: { ...markPane, sessionId: null, view: null }, focusedPaneId: markPane.id } });
@@ -881,9 +896,7 @@ try {
   await block('find', async () => {
     // fix 594 (find) starts here
     const fq = (x) => JSON.stringify(x);
-    for (const x of (await zreq(s, 'session.list', {})).sessions) {
-      await zreq(s, x.state === 'exited' ? 'session.remove' : 'session.kill', x.state === 'exited' ? { sessionId: x.id } : { sessionId: x.id, remove: true }).catch(() => {});
-    }
+    await clearSessions(s);
     const findLayout = await getLayout(s);
     const findLeaf = leaves(findLayout)[0];
     await zreq(s, 'layout.set', { layout: { ...findLayout, root: { ...findLeaf, sessionId: null, view: null }, focusedPaneId: findLeaf.id } });
@@ -959,7 +972,7 @@ try {
   // style.css overrides them under :root[data-skin="emerald"]. Classic is
   // Monaco's own look and is not read here (verify:m13-markdown holds it).
   // It starts on a fresh window and daemon (fix 1049), the one the prelude
-  // opens, so the kill loop below finds nothing unless
+  // opens, so clearSessions below finds nothing unless
   // EMERALD_SKIN_ONE_DAEMON=1 kept find's.
   await block('monaco', async () => {
     // M9 fix 1049: a fresh window and daemon, as the prelude launches
@@ -979,9 +992,7 @@ try {
       await until(() => mainLog().includes(CLASSIC_LINE), "main heard the renderer's start after the monaco relaunch");
       step('monaco block: a fresh window and daemon, so no block after find runs on the daemon that met its kill (M9 fix 1049)');
     }
-    for (const x of (await zreq(s, 'session.list', {})).sessions) {
-      await zreq(s, x.state === 'exited' ? 'session.remove' : 'session.kill', x.state === 'exited' ? { sessionId: x.id } : { sessionId: x.id, remove: true }).catch(() => {});
-    }
+    await clearSessions(s);
     const monLayout = await getLayout(s);
     const monLeaf = leaves(monLayout)[0];
     await zreq(s, 'layout.set', { layout: { ...monLayout, root: { ...monLeaf, sessionId: null, view: null }, focusedPaneId: monLeaf.id } });
@@ -1084,9 +1095,7 @@ try {
     // monaco leaves its words.ts tab open over the Panes tab.
     await s.evalJs(`document.querySelectorAll('.tab-file .tab-close').forEach((b) => b.click())`);
     await s.waitFor(`!document.querySelector('.tab-file')`, 'no file tab left open for the light-tokens block', 5000);
-    for (const x of (await zreq(s, 'session.list', {})).sessions) {
-      await zreq(s, x.state === 'exited' ? 'session.remove' : 'session.kill', x.state === 'exited' ? { sessionId: x.id } : { sessionId: x.id, remove: true }).catch(() => {});
-    }
+    await clearSessions(s);
     const ltLayout = await getLayout(s);
     const ltLeaf = leaves(ltLayout)[0];
     await zreq(s, 'layout.set', { layout: { ...ltLayout, root: { ...ltLeaf, sessionId: null, view: null }, focusedPaneId: ltLeaf.id } });
@@ -1291,9 +1300,7 @@ try {
   // <html> through CDP, not the theme menu, so the block stands alone.
   await block('light-schemes', async () => {
     // fix 1034 (light-schemes) starts here
-    for (const x of (await zreq(s, 'session.list', {})).sessions) {
-      await zreq(s, x.state === 'exited' ? 'session.remove' : 'session.kill', x.state === 'exited' ? { sessionId: x.id } : { sessionId: x.id, remove: true }).catch(() => {});
-    }
+    await clearSessions(s);
     const lsLayout = await getLayout(s);
     const lsLeaf = leaves(lsLayout)[0];
     await zreq(s, 'layout.set', { layout: { ...lsLayout, root: { ...lsLeaf, sessionId: null, view: null }, focusedPaneId: lsLeaf.id } });

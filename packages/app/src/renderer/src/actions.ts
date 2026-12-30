@@ -47,6 +47,8 @@ import { daemonLevel, tabsSupported } from './daemon-model.ts';
 import { CLOSE_GRACE_MS, closeTyping } from './group-sweep-model.ts';
 import type { SweepMode } from './group-sweep-model.ts';
 import { CLAUDE_ENTER_DELAY_MS, STALL_MS, btwQuestion, chainOn, ctrlCWaitMs, isBusy, promptRefusal, sendRoute } from './prompt-model.ts';
+import { startArgs } from './start-picks.ts';
+import { START_ASK_MS, boundStarts, dueAsks, measuredStarts, rememberStartSizes } from './start-size.ts';
 import { editLayout, editTab, getState, subscribe, whenSynced } from './store.ts';
 import { daemonFor, hostOfPane, splitPaneOnHost } from './hosts-model.ts';
 import { PANES } from './tabs-model.ts';
@@ -541,9 +543,12 @@ export function typeInto(sessionId: string, data: string): void {
 // M9 fix 1263: what a dropped path or the rail's Insert says when the
 // session it was meant for did not wake.
 export const WAKE_FAILED_PATH_NOTE = 'The wake failed; the path was not typed';
+// M9 fix 1278: the same for a paste into a sleeper's terminal.
+export const WAKE_FAILED_PASTE_NOTE = 'The wake failed; nothing was pasted';
 
 // M9 fix 1263: a paste meant to land (a dropped path, the rail's Insert,
-// Design Mode's send) into a session that may be asleep or waking. It
+// Design Mode's send, the chat box's attach, a paste into the terminal)
+// into a session that may be asleep or waking. It
 // wakes the session and waits for the wake as a prompt does, then types.
 // It answers false, typing nothing, when the wake failed; a session in
 // any other state is typed into at once, as typeInto does.
@@ -996,6 +1001,49 @@ export function installExitToShell(): () => void {
   });
 }
 
+// M9 fix 1284: keeps what each start loaded before its first prompt, for the
+// new pane's line. The breakdown comes by itself about a second after most
+// starts; one that has not is asked for once, the Context tab's own request.
+// Installed once by App.
+export function installStartSizes(): () => void {
+  let last: unknown = null;
+  let waiting = new Set<string>();
+  let bound = new Map<string, number>();
+  const asked = new Set<string>();
+  const timers = new Set<number>();
+  const ask = () => {
+    for (const id of dueAsks(bound, asked, Date.now())) {
+      asked.add(id);
+      void askSessionContext(id, 'summary');
+    }
+  };
+  const read = () => {
+    const { sessions } = getState();
+    if (sessions === last) return;
+    last = sessions;
+    const seen = measuredStarts(waiting, sessions.values());
+    waiting = seen.waiting;
+    rememberStartSizes(seen.measured);
+    const next = boundStarts(bound, sessions.values(), Date.now());
+    for (const id of next.keys()) {
+      if (bound.has(id) || asked.has(id)) continue;
+      // A little past the wait, so the timer never lands a millisecond short of it.
+      const timer = window.setTimeout(() => {
+        timers.delete(timer);
+        ask();
+      }, START_ASK_MS + 50);
+      timers.add(timer);
+    }
+    bound = next;
+  };
+  read();
+  const stop = subscribe(read);
+  return () => {
+    stop();
+    for (const t of timers) window.clearTimeout(t);
+  };
+}
+
 // M9 fix 1158: the shell dropToShell started for each Claude, by the Claude's id, recorded when the spawn answers so a Start that replaces it under the New Claude session dialog finds it whichever edit lands first. An id is never reused, so an entry left behind can match no pane but its own shell's.
 const droppedShells = new Map<string, string>();
 
@@ -1278,12 +1326,15 @@ export async function startShellIn(paneId: string, folder: string, shell?: Shell
 
 // Starts a Claude session in the folder and shows it in the pane, the
 // Claude twin of startShellIn: the split's Claude arm (M9 fix 343) and the
-// empty pane's Start (M9 fix 545). No dialog and no args, the shape
+// empty pane's Start (M9 fix 545). No dialog, the shape
 // NewSessionDialog.tsx's Start button uses. opts.chat opens the pane on
 // the chat face (M9 fix 689), the empty pane's `opens on` pick. opts.host
-// (M9 fix 1086) as startShellIn's host.
-export async function startClaudeIn(paneId: string, folder: string, opts: { chat?: boolean; host?: string } = {}): Promise<void> {
-  const { session } = await window.emerald.request('session.spawn', { kind: 'claude', cwd: folder, cols: 120, rows: 30 }, opts.host);
+// (M9 fix 1086) as startShellIn's host. opts.model and opts.effort
+// (M9 fix 1283) are the empty pane's picks, '' or absent for Claude Code's
+// own; the split passes neither.
+export async function startClaudeIn(paneId: string, folder: string, opts: { chat?: boolean; host?: string; model?: string; effort?: string } = {}): Promise<void> {
+  const args = startArgs({ model: opts.model ?? '', effort: opts.effort ?? '' });
+  const { session } = await window.emerald.request('session.spawn', { kind: 'claude', cwd: folder, ...(args.length === 0 ? {} : { args }), cols: 120, rows: 30 }, opts.host);
   if (opts.host === undefined) rememberFolderUsed(folder);
   await editTab((t) => setPaneHost(setPaneSession(t, paneId, session.id), paneId, session.host), paneId);
   if (opts.chat === true) setChatFace(paneId, session.id, true);

@@ -163,10 +163,16 @@ export function compactLine(b: ContextBreakdown): string {
   return `auto-compact at ${((threshold * 100) / b.rawMaxTokens).toFixed(1)}% (${formatTokens(tokensOfKind(b, 'buffer'))} buffer)`;
 }
 
-export function overheadLine(b: ContextBreakdown): string {
+// Everything but the messages; the new pane's starting size reads it too
+// (M9 fix 1284), so the two never disagree.
+export function overheadTokens(b: ContextBreakdown): number {
   let messages = 0;
   for (const c of b.categories) if (c.kind !== 'free' && c.kind !== 'buffer' && c.kind !== 'deferred' && partOf(c) === 'messages') messages += c.tokens;
-  return `${formatTokens(Math.max(0, b.totalTokens - messages))} of it loads before the first prompt`;
+  return Math.max(0, b.totalTokens - messages);
+}
+
+export function overheadLine(b: ContextBreakdown): string {
+  return `${formatTokens(overheadTokens(b))} of it loads before the first prompt`;
 }
 
 // estimated until a Recount, then the local time it was counted.

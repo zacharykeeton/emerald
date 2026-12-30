@@ -4858,31 +4858,64 @@ Double-click to start here`, `row 2's title is the path then the hint, got ${JSO
     const { session: s1 } = await zreq(s, 'session.spawn', { kind: 'shell', cwd: home, cols: 120, rows: 30 });
     const { session: s2 } = await zreq(s, 'session.spawn', { kind: 'shell', cwd: home, cols: 120, rows: 30 });
     await zreq(s, 'session.kill', { sessionId: s2.id });
-    await s.waitFor(`${rowState1259(s2.id)} === 'exited' && ${rowState1259(s1.id)} === 'idle'`, 'S1 idle and S2 exited', 15_000);
-    const onlyS1 = (await zreq(s, 'session.list', {})).sessions.filter((x) => x.state !== 'exited').map((x) => x.id);
-    expect(onlyS1.length === 1 && onlyS1[0] === s1.id, `fix 1259: S1 alone is live, got ${onlyS1.join(', ')}`);
+    // M9 fix 1273: S3 is a shell a Claude ran in and left, so its
+    // conversation is kept and its claudeSessionId is not.
+    const { session: s3 } = await zreq(s, 'session.spawn', { kind: 'shell', cwd: home, cols: 120, rows: 30 });
+    await s.waitFor(`${rowState1259(s2.id)} === 'exited' && ${rowState1259(s1.id)} === 'idle' && ${rowState1259(s3.id)} === 'idle'`, 'S1 and S3 idle and S2 exited', 15_000);
+    // The port and token afresh: this block's own restart replaced the daemon.
+    const hooks1273 = JSON.parse(fs.readFileSync(path.join(process.env['EMERALD_HOME'], 'daemon.json'), 'utf8'));
+    for (const payload of [{ hook_event_name: 'SessionStart', source: 'startup' }, { hook_event_name: 'SessionEnd' }]) {
+      const res = await fetch(`http://127.0.0.1:${hooks1273.hookPort}/hook`, {
+        method: 'POST',
+        headers: { 'X-Emerald-Token': hooks1273.hookToken, 'X-Emerald-Session': s3.id },
+        body: JSON.stringify({ session_id: 'sim-1273', cwd: home, ...payload }),
+      });
+      expect(res.status === 204, `fix 1273: sink answered 204 for ${payload.hook_event_name}, got ${res.status}`);
+    }
+    let left1273 = null;
+    for (const end = Date.now() + 5000; Date.now() < end; await sleep(100)) {
+      left1273 = (await zreq(s, 'session.list', {})).sessions.find((x) => x.id === s3.id);
+      if (left1273?.claudeSessionId === null && left1273.conversation?.id === 'sim-1273') break;
+    }
+    expect(left1273?.claudeSessionId === null && left1273.conversation?.id === 'sim-1273', `fix 1273: S3's Claude left and its conversation stays, got ${JSON.stringify({ id: left1273?.claudeSessionId, conversation: left1273?.conversation })}`);
+    const live1259 = (await zreq(s, 'session.list', {})).sessions.filter((x) => x.state !== 'exited').map((x) => x.id);
+    expect(live1259.length === 2 && live1259.includes(s1.id) && live1259.includes(s3.id), `fix 1259: S1 and S3 alone are live, got ${live1259.join(', ')}`);
 
     let mainFrom1259 = linesOf1259('main.log').length;
     let from1259 = linesOf1259('emmerd.log').length;
     await restarted1259(`document.querySelector(${JSON.stringify(restartSel1259)}).click()`, "the banner's Restart emmerd");
     const said1259 = () => linesOf1259('emmerd.log').slice(from1259).filter((l) => l.includes('resumed the sessions live at the last stop'));
     for (const end = Date.now() + 10_000; said1259().length === 0 && Date.now() < end; await sleep(100));
-    expect(said1259().length === 1 && said1259()[0].endsWith('{"count":1}'), `fix 1259: the new daemon resumed one session, got ${said1259().join(' | ') || '(no line)'}`);
+    expect(said1259().length === 1 && said1259()[0].endsWith('{"count":2}'), `fix 1259: the new daemon resumed two sessions, got ${said1259().join(' | ') || '(no line)'}`);
     const resumed1259 = linesOf1259('emmerd.log').slice(from1259).filter((l) => l.includes(' session resumed {'));
-    expect(resumed1259.length === 1 && resumed1259[0].includes(s1.id), `fix 1259: one session resumed line, S1's, got ${resumed1259.join(' | ')}`);
+    const resumedS3 = resumed1259.find((l) => l.includes(s3.id));
+    expect(resumed1259.length === 2 && resumed1259.some((l) => l.includes(s1.id)) && resumedS3 !== undefined, `fix 1259: two session resumed lines, S1's and S3's, got ${resumed1259.join(' | ')}`);
     expect(starts1259(mainFrom1259).some((l) => l.includes(' --resume-stopped (try ')), `fix 1259: the starting line carries --resume-stopped, got ${starts1259(mainFrom1259).join(' | ')}`);
     await s.waitFor(`${rowState1259(s1.id)} === 'idle'`, 'S1 back at idle by itself', 15_000);
     expect((await s.evalJs(rowState1259(s2.id))) === 'exited', 'fix 1259: S2 stays exited');
 
+    // M9 fix 1273: a line would be typed at S3's first prompt, so the reads
+    // wait for it and then a moment more.
+    const rows1273 = async () => (await zreq(s, 'pty.screen', { sessionId: s3.id })).rows;
+    let prompt1273 = false;
+    for (const end = Date.now() + 15_000; !prompt1273 && Date.now() < end; await sleep(200)) prompt1273 = (await rows1273()).some((r) => r.startsWith('PS '));
+    expect(prompt1273, `fix 1273: S3 is at a prompt, got ${JSON.stringify((await rows1273()).filter((r) => r !== ''))}`);
+    await sleep(2000);
+    expect(resumedS3.includes('"typed":null'), `fix 1273: S3's session resumed line types nothing, got ${resumedS3}`);
+    const typed1273 = linesOf1259('emmerd.log').slice(from1259).filter((l) => l.includes('typing at the resumed prompt'));
+    expect(typed1273.length === 0, `fix 1273: nothing typed at a resumed prompt, got ${typed1273.join(' | ')}`);
+    expect(!(await rows1273()).some((r) => r.includes('claude --resume')), `fix 1273: S3's screen holds no claude --resume, got ${JSON.stringify((await rows1273()).filter((r) => r !== ''))}`);
+    step("fix 1273: a shell whose Claude had left before the banner's Restart came back a plain shell with nothing typed");
+
     mainFrom1259 = linesOf1259('main.log').length;
     from1259 = linesOf1259('emmerd.log').length;
     await restarted1259('window.emerald.restartDaemon()', 'a bare restart after it');
-    await s.waitFor(`${rowState1259(s1.id)} === 'exited'`, 'S1 exited after a bare restart', 10_000);
+    await s.waitFor(`${rowState1259(s1.id)} === 'exited' && ${rowState1259(s3.id)} === 'exited'`, 'S1 and S3 exited after a bare restart', 10_000);
     await sleep(1000);
-    expect((await s.evalJs(rowState1259(s1.id))) === 'exited', 'fix 1259: and it stays exited');
+    expect((await s.evalJs(`${rowState1259(s1.id)} === 'exited' && ${rowState1259(s3.id)} === 'exited'`)) === true, 'fix 1259: and they stay exited');
     expect(starts1259(mainFrom1259).length > 0 && !starts1259(mainFrom1259).some((l) => l.includes('--resume-stopped')), `fix 1259: a bare restart carries no --resume-stopped, got ${starts1259(mainFrom1259).join(' | ')}`);
     expect(said1259().length === 0, `fix 1259: a bare restart resumed nothing, got ${said1259().join(' | ')}`);
-    step("fix 1259: the banner's Restart emmerd resumed the live shell and left the exited one, and a bare restart after it resumed nothing");
+    step("fix 1259: the banner's Restart emmerd resumed the live shells and left the exited one, and a bare restart after it resumed nothing");
   });
   await block('fix-815', async () => {
     // M9 fix 815: a daemon the window started that ends on a crash code

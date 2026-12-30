@@ -361,8 +361,8 @@ export async function stepModeTo(
 // `/model` still takes the three aliases when typed by hand.
 export const MODEL_CHOICES: readonly { alias: string; name: string; line: string }[] = [
   { alias: 'default', name: 'Default', line: 'Use the default model' },
-  { alias: 'opus', name: 'Opus 5.5', line: 'Best for everyday, complex tasks' },
-  { alias: 'sonnet', name: 'Sonnet 5.5', line: 'Efficient for routine tasks' },
+  { alias: 'opus', name: 'Opus 5.6', line: 'Best for everyday, complex tasks' },
+  { alias: 'sonnet', name: 'Sonnet 5.6', line: 'Efficient for routine tasks' },
   { alias: 'haiku', name: 'Haiku 5.5', line: 'Fastest for quick answers' },
   { alias: 'fable', name: 'Fable 5.2', line: 'Most capable for your hardest and longest-running tasks' },
   { alias: 'opusplan', name: 'Opus Plan', line: 'Opus in plan mode, else Sonnet' },

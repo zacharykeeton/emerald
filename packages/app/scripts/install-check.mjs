@@ -35,6 +35,10 @@ import { fileURLToPath } from 'node:url';
 // spelled here so the script imports nothing that needs a build.
 export const UPDATER_CACHE_DIR_NAME = 'emerald-updater';
 
+// The old window frozen past this after the click is a look: the installs
+// since 2026-10-14 read 6 to 13 s.
+const QUIT_LOOK_S = 2;
+
 // A `starting emmerd` to `connected to emmerd` gap past this is a look:
 // 0.2 to 0.4 s is a quiet box, and the install of fixes 352 to 371 read
 // 5.2 s off a 489 MB hook log.
@@ -157,6 +161,23 @@ export function parseMainLog(text) {
     if (p === null) out.push(look(`no \`install-gap poster\` line after the gap launch at ${l.at}`));
     else if (/^install-gap poster spawned \(worker pid \S+\)$/.test(p.msg)) out.push(ok(`${p.at} ${p.msg}`));
     else out.push(look(`${p.at} ${p.msg}`));
+  }
+
+  // How long the old window sat frozen after the click (fix 1260's read):
+  // main logs nothing while the installer's start holds it. The two lines
+  // that say where the hold is belong to the window that quits, so they
+  // are there only when that build was 0.1.1259 or later.
+  const quit = after(execLine, (m) => m.startsWith('will-quit'));
+  if (quit !== null) {
+    const s = secondsBetween(execLine.at, quit.at);
+    const spawned = after(execLine, (m) => m.startsWith('updater: installer spawned'));
+    const before = after(execLine, (m) => m === 'before-quit');
+    const where =
+      spawned === null
+        ? 'the build that quit logs no `installer spawned` line'
+        : `${spawned.msg.slice('updater: '.length)}, ${before === null ? 'no before-quit line' : `before-quit ${secondsBetween(execLine.at, before.at)} s in`}`;
+    const text = `the old window quit ${s} s after starting the installer (${where})`;
+    out.push(Number(s) > QUIT_LOOK_S ? look(text) : ok(text));
   }
 
   const spent = find((m) => m.startsWith('installing.json') && m.includes('is spent'));
@@ -332,6 +353,34 @@ export function daemonStartFindings(text, startedAt) {
   }
   for (const f of found.filter((x) => !x.msg.startsWith(tag))) out.push(look(`${f.at} ${f.level} ${f.msg.slice(0, 200)}`));
   return out;
+}
+
+// The sessions the update brought back against the ones its stop kept
+// (fix 1259): the old daemon's last `screens kept {"kept":n,"live":n}`
+// before this daemon's start, and this daemon's `resumed the sessions
+// live at the last stop {"count":n}` after it. Nothing to say when no stop
+// is on record.
+export function resumedFindings(text, startedAt) {
+  if (text === null || typeof startedAt !== 'number') return [];
+  let live = null;
+  let count = null;
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^(\S+) INFO (screens kept|resumed the sessions live at the last stop) (\{.*\})$/.exec(line);
+    if (m === null) continue;
+    const at = Date.parse(m[1]);
+    if (Number.isNaN(at)) continue;
+    try {
+      const j = JSON.parse(m[3]);
+      if (m[2] === 'screens kept' && at < startedAt) live = j.live;
+      else if (m[2] !== 'screens kept' && at >= startedAt) count = j.count;
+    } catch {
+      continue;
+    }
+  }
+  if (typeof live !== 'number') return [];
+  if (typeof count !== 'number') return [look(`${live} sessions were live at the last stop and this daemon resumed none by itself`)];
+  const said = `${count} of the ${live} sessions live at the last stop came back by themselves`;
+  return [count === live ? ok(said) : look(said)];
 }
 
 // The updater cache's root files and pending folder, as names with
@@ -513,7 +562,9 @@ function main() {
   }
   // emmerd.log moves aside to emmerd.1.log like main.log, so both are read.
   const daemonLogs = [readText(path.join(home, 'logs', 'emmerd.1.log')), readText(path.join(home, 'logs', 'emmerd.log'))].filter((t) => t !== null);
-  for (const f of daemonStartFindings(daemonLogs.length === 0 ? null : daemonLogs.join('\n'), startedAt)) say(f);
+  const daemonLog = daemonLogs.length === 0 ? null : daemonLogs.join('\n');
+  for (const f of resumedFindings(daemonLog, startedAt)) say(f);
+  for (const f of daemonStartFindings(daemonLog, startedAt)) say(f);
   for (const f of parseWindowProcesses(listInstalledEmeraldProcesses(installDir), mainLog)) say(f);
   for (const f of parseCache(listCache(cacheDir))) say(f);
 

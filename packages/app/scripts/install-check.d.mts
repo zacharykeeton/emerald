@@ -22,6 +22,7 @@ export function daemonProcessIs(proc: ProcessRead | null, startedAt: number | un
 export function parseStamps(installedText: string | null, daemonText: string | null, readProcess: (pid: number) => ProcessRead | null): Finding[];
 export function parseCache(entries: CacheEntry[]): Finding[];
 export function daemonStartFindings(text: string | null, startedAt: number | undefined): Finding[];
+export function resumedFindings(text: string | null, startedAt: number | undefined): Finding[];
 export interface WindowProcess {
   pid: number;
   commandLine: string;

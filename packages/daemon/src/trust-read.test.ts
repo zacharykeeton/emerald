@@ -56,6 +56,18 @@ test('a dialog a narrow pane wrapped, under a starting gate, applies shown once 
   h.reader.dispose();
 });
 
+// M9 fix 1280: the dialog as Claude Code 2.1.358 draws it in a folder inside
+// a git repository, which read as no dialog and left the row at starting.
+const REPOSITORY = [' Trust this repository?', '', ' C:/code/repo', '', ' Files here can run code without asking.', '', ' ❯ No, exit', '   Yes, I trust this repository'];
+
+test('the reworded dialog about a repository, under a starting gate, applies shown once (M9 fix 1280)', async () => {
+  const h = harness(REPOSITORY, 'starting');
+  h.reader.poke();
+  await sleep(60);
+  assert.deepEqual(h.applied, [true]);
+  h.reader.dispose();
+});
+
 test('a frame without the dialog under a trust gate applies gone', async () => {
   const h = harness(PLAIN, 'trust');
   h.reader.poke();

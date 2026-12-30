@@ -484,3 +484,34 @@ test('a wanting done row that sleeps, wakes and lands done again stays wanting w
   ({ model, arrived } = observe(model, [{ id: 'a', state: 'asleep', sleep: { ...sleep, from: 'idle' } }]));
   assert.deepEqual(ids(model), [], 'the look ends the pulse');
 });
+
+// M9 fix 1274: a session a restart cut off comes back unread, which is no
+// arrival: it pulses with its chime held.
+test('a cut-off session pulses hushed with nothing arrived, first seen or from starting, and a muted one is counted alone', () => {
+  const cut = (state: SessionState, was: 'working' | 'done' = 'working', muted = false) => [{ id: 'a', state, muted, cutOff: { was, tasks: 0 } }];
+  const pulsesHushed = (o: ReturnType<typeof observe>, what: string) => {
+    assert.deepEqual(o.arrived, [], what);
+    assert.deepEqual(ids(o.model), ['a'], what);
+    assert.deepEqual([...o.model.hushed], ['a'], what);
+    assert.equal(chiming(o.model), false, what);
+  };
+  pulsesHushed(observe(emptyAttention(), cut('done')), 'first seen');
+  pulsesHushed(observe(emptyAttention(), cut('done', 'done')), 'an unread done one pulses again');
+  const starting = observe(emptyAttention(), cut('starting'));
+  assert.deepEqual(ids(starting.model), [], 'nothing until it is up');
+  const back = observe(starting.model, cut('done'));
+  pulsesHushed(back, 'from starting');
+  // The same push again changes nothing, and a look is not undone by one.
+  assert.equal(observe(back.model, cut('done')).model, back.model);
+  const looked = acknowledge(back.model, 'a');
+  assert.deepEqual(ids(observe(looked, cut('done')).model), []);
+
+  const muted = observe(starting.model, cut('done', 'working', true));
+  assert.deepEqual(ids(muted.model), []);
+  assert.equal(attentionCount(muted.model), 1);
+
+  assert.deepEqual(ids(observe(emptyAttention(), at({ a: 'done' })).model), [], 'an unmarked done first seen is as before');
+  const since = 1_000_000;
+  assert.deepEqual(waitOverlay('done', since, since + 12_000, true), { word: 'cut off', figure: '12s' });
+  assert.deepEqual(waitOverlay('needs-input', since, since + 12_000, true), { word: 'waiting', figure: '12s' }, 'a question is still a question');
+});

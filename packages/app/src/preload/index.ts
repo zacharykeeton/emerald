@@ -277,6 +277,8 @@ const api: EmeraldApi = {
   hostCancelSetup: (name) => ipcRenderer.invoke('emerald:host-cancel-setup', name),
   hostRestart: (name) => ipcRenderer.invoke('emerald:host-restart', name),
   hostForward: (name, target, port) => ipcRenderer.invoke('emerald:host-forward', name, target, port),
+  hostForwards: (name) => ipcRenderer.invoke('emerald:host-forwards', name),
+  hostForwardStop: (name, port) => ipcRenderer.invoke('emerald:host-forward-stop', name, port),
   on: (handler) => rendererPush.add(handler),
 };
 

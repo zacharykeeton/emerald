@@ -10,8 +10,9 @@ import { lastLine } from './host-setup.ts';
 // M9 fix 1257: a loopback link printed in a remote pane opens here through a
 // forward of its port over a second ssh (`ssh -N -L`), one per host and
 // remote port, made on the first Ctrl+click and kept until the host's
-// connection drops, the host is forgotten or the app quits. The relay itself
-// still opens no port; this is the one thing forwarded, and only on a click.
+// connection drops, the host is forgotten, the app quits or it is stopped by
+// hand from the host chip's menu (M9 fix 1285). The relay itself still opens
+// no port; this is the one thing forwarded, and only on a click.
 
 export type ForwardTarget = 'localhost' | '127.0.0.1' | '[::1]';
 
@@ -112,6 +113,10 @@ export interface HostForwardsOptions {
 type Live = { host: string; remote: number; child: ChildProcess; local: number; target: ForwardTarget };
 type Starting = { host: string; child: ChildProcess; ended: string | null };
 
+function liveKey(host: string, remote: number): string {
+  return `${host}\u0000${remote}`;
+}
+
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -138,7 +143,7 @@ export class HostForwards {
   // The local port a host's remote port is forwarded on: an existing
   // forward's at once, a start in progress shared, else a new one.
   open(host: RemoteHost, target: ForwardTarget, remote: number): Promise<number> {
-    const key = `${host.name}\u0000${remote}`;
+    const key = liveKey(host.name, remote);
     const have = this.live.get(key);
     if (have !== undefined) return Promise.resolve(have.local);
     const pending = this.pending.get(key);
@@ -171,8 +176,8 @@ export class HostForwards {
         const f: Live = { host: name, remote, child: outcome.child, local, target };
         this.live.set(key, f);
         outcome.child.once('exit', (code) => {
-          // Only one that ended by itself is still in the map; endHost and
-          // endAll take theirs out before the kill.
+          // Only one that ended by itself is still in the map; endLive takes
+          // its own out before the kill.
           if (this.live.get(key) !== f) return;
           this.live.delete(key);
           this.opts.log(`host ${name}: forward ${local} exited ${code}`);
@@ -254,15 +259,38 @@ export class HostForwards {
     }
   }
 
+  // One host's forwards that are up, by remote port (M9 fix 1285); one
+  // still starting is not among them.
+  list(host: string): Array<{ remote: number; local: number }> {
+    return [...this.live.values()]
+      .filter((f) => f.host === host)
+      .map((f) => ({ remote: f.remote, local: f.local }))
+      .sort((a, b) => a.remote - b.remote);
+  }
+
+  // Ends one forward by hand (M9 fix 1285); false when there is none.
+  stop(host: string, remote: number): boolean {
+    const key = liveKey(host, remote);
+    const f = this.live.get(key);
+    if (f === undefined) return false;
+    this.endLive(key, f, 'stopped by hand');
+    return true;
+  }
+
+  // Out of the map before the kill, or the exit handler would log it as one
+  // that ended by itself.
+  private endLive(key: string, f: Live, why: string): void {
+    this.live.delete(key);
+    this.opts.log(`host ${f.host}: forward ${f.local} ended (${why})`);
+    // TerminateProcess, synchronous, so it holds at quit; ssh -N has no
+    // children of its own, and a ProxyJump child ends with its pipes.
+    f.child.kill();
+  }
+
   // Ends every forward of one host, a start in progress included.
   endHost(name: string, why: string): void {
     for (const [key, f] of [...this.live]) {
-      if (f.host !== name) continue;
-      this.live.delete(key);
-      this.opts.log(`host ${name}: forward ${f.local} ended (${why})`);
-      // TerminateProcess, synchronous, so it holds at quit; ssh -N has no
-      // children of its own, and a ProxyJump child ends with its pipes.
-      f.child.kill();
+      if (f.host === name) this.endLive(key, f, why);
     }
     for (const s of this.starting) {
       if (s.host !== name || s.ended !== null) continue;

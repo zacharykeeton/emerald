@@ -11,3 +11,8 @@ test('wait --for stale is reached by a working session the daemon flagged, and b
   assert.equal(atTarget({ state: 'working', stale: true }, 'done'), false);
   assert.equal(atTarget({ state: 'done', stale: false }, 'done'), true);
 });
+
+test('wait --for done is not reached by a turn a restart cut off, and is by an unread done one it brought back (M9 fix 1274)', () => {
+  assert.equal(atTarget({ state: 'done', stale: false, cutOff: { was: 'working', tasks: 0 } }, 'done'), false);
+  assert.equal(atTarget({ state: 'done', stale: false, cutOff: { was: 'done', tasks: 0 } }, 'done'), true);
+});

@@ -257,7 +257,7 @@ test('outdatedHosts names an up host whose daemon is not its record\'s kit, by n
   ]);
   assert.equal(
     hostOutdatedText(rows[0]!),
-    'emmerd on a runs the 0.1.1157 kit, and this app ships 0.1.1158. Restart it to get the new features; running sessions on a come back as exited and can be resumed.',
+    'emmerd on a runs the 0.1.1157 kit, and this app ships 0.1.1158. Restart it to get the new features; running sessions on a stop and resume by themselves.',
   );
 });
 

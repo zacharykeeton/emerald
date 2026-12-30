@@ -21,7 +21,8 @@ import { dismissCrash, useStore } from './store.ts';
 // A host whose daemon runs another kit than this app's (M9 fix 1165) gets a
 // row of its own after the local one, keyed by host and pid, with the same
 // two buttons; Restart stops that daemon over its own line and the relay
-// starts the new kit's.
+// starts the new kit's, which resumes the sessions the stop ended (M9 fix
+// 1275).
 export function DaemonBanner() {
   return (
     <>

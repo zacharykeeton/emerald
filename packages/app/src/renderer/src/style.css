@@ -2053,7 +2053,7 @@ img.sidebar-group-icon {
    the word clips rather than ellipsising, and the title measures it to
    the fraction and puts it away once half a pixel is cut, so it is
    whole or gone; a cut under that shaves a side bearing and no letter. */
-/* A half-built feature's chip in a pane title (M9 fix 737), between the name and the state word; no title wears it since fix 771, and the next half-built feature reuses it. */
+/* A half-built feature's chip in a pane title (M9 fix 737), between the name and the state word; no title wears it since fix 771; the new pane's starting-size line does since fix 1284. */
 .pane-preview {
   color: var(--muted);
   font-size: 11px;
@@ -16858,4 +16858,55 @@ div.rail-context-head-row:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+/* M9 fix 1285: the host chip in a pane's title opens the menu of the ports
+   forwarded from the host. The chip's box stays as it was, so no title
+   squeezes differently; the menu's rows have no tick for the line to clear. */
+.host-forward-chip {
+  cursor: pointer;
+}
+
+.host-forward-chip:hover {
+  color: var(--fg);
+}
+
+.host-forward-menu .menu-heading {
+  border-top: none;
+  margin-top: 0;
+  padding-top: 4px;
+}
+
+.host-forward-menu .menu-line {
+  padding-left: 0;
+}
+
+/* M9 fix 1283: the model and effort buttons on the empty pane's start row
+   and in More…'s dialog. A word and its button stay on one line. The menu
+   sits over the dialog's backdrop, which is at 20. */
+.empty-model {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.empty-model-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.empty-model-pick {
+  font-size: 12px;
+}
+
+.empty-model-menu {
+  z-index: 21;
+}
+
+/* M9 fix 1284: what the last start in the folder loaded, under the start row. */
+.empty-start-size {
+  font-size: 12px;
 }

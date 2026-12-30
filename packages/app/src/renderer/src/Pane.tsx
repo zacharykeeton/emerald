@@ -6,13 +6,13 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { findPane, focusPane, formatDuration, formatSpanLength, formatTokens, formatUsd, runningKind, tallyText, taskTally, tasksOfAgent, tokensUp } from '@emerald/shared';
+import { bracketedPaste, findPane, focusPane, formatDuration, formatSpanLength, formatTokens, formatUsd, runningKind, tallyText, taskTally, tasksOfAgent, tokensUp } from '@emerald/shared';
 import { Limits } from '@emerald/shared';
 import { SHELL_LABELS } from '@emerald/shared';
 import type { SessionInfo, ShellId, SplitDirection, TeamMember } from '@emerald/shared';
 import type { AttentionState } from './attention-model.ts';
 import '@xterm/xterm/css/xterm.css';
-import { closeSessionHere, copyAndNote, hidePaneHere, openBeside, renameSession, resumeSession, setSessionScheme, splitHere, splitWith, startShellHere, typeInto, wakeIfAsleep } from './actions.ts';
+import { closeSessionHere, copyAndNote, hidePaneHere, openBeside, renameSession, resumeSession, setSessionScheme, splitHere, splitWith, startShellHere, typeAwake, typeInto, WAKE_FAILED_PASTE_NOTE, wakeIfAsleep } from './actions.ts';
 import { hadRecentInput } from './attention.ts';
 import { attentionState, waitOverlay } from './attention-model.ts';
 import { takeFresh } from './fresh-panes.ts';
@@ -64,7 +64,7 @@ import { usePaneWheel } from './pane-wheel.ts';
 import { dialStyle } from './usage-model.ts';
 import { folderName } from './files-model.ts';
 import { lastFolder } from './recent-folders.ts';
-import { ackable, compactPercent, contextPercentText, contextText, describeState, hasState, idleClock, idleClockTitle, markKind, memberHandle, memberParts, modelEffortWords, modelWord, resumeTitle, shellCommand, teamCounts, tasksText, tokensText, waitingOnText, workingMotion } from '@emerald/shared';
+import { ackable, compactPercent, contextPercentText, contextText, describeState, hasState, idleClock, idleClockTitle, markKind, memberHandle, memberParts, modelEffortWords, modelWord, resumeTitle, shellCommand, teamCounts, tasksText, tokensText, waitingOnText, wasCutOff, workingMotion } from '@emerald/shared';
 import { editTab, getState, useDaemonFor, useStore } from './store.ts';
 import { browserViewSupported, fileViewSupported, otherShells } from './daemon-model.ts';
 import { createStatCache } from './path-link-cache.ts';
@@ -86,7 +86,7 @@ import type { ChevronWay } from './collapse-model.ts';
 import { paneInFront, webglBudget } from './webgl-budget.ts';
 import type { WebglMember } from './webgl-budget.ts';
 import { paneDropLight } from './drop-zone-model.ts';
-import { closePicker, FONT_SIZE_DEFAULT, getUiState, liftPanes, openFileTab, openFind, openNewSession, openPicker, openReviewTab, pinFileTab, resetFontSize, revealInPane, setChatFace, setCopyOnSelect, setShadeAfter, setSplitKind, shadePane, shadePanes, useUi } from './ui.ts';
+import { closePicker, FONT_SIZE_DEFAULT, getUiState, liftPanes, openFileTab, openFind, openNewSession, openPicker, openReviewTab, pinFileTab, resetFontSize, revealInPane, setChatFace, flashCornerNote, setCopyOnSelect, setShadeAfter, setSplitKind, shadePane, shadePanes, useUi } from './ui.ts';
 
 interface Props {
   paneId: string;
@@ -101,8 +101,9 @@ const warn = (what: string) => (err: unknown) => console.warn(`[emerald] ${what}
 // The idle countdown's clock time in its tooltip (M9 fix 772).
 const clockTime = (at: number): string => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
-// How long the exited notice (M9 fix 313) stays up after the last blocked
-// key or paste, each one restarting the same four seconds.
+// How long the exited notice (M9 fix 313), or a sleeper's (M9 fix 1279),
+// stays up after the last blocked key or paste, each one restarting the same
+// four seconds.
 const EXITED_NOTICE_MS = 4000;
 
 // The states with no process of the pane's own behind them (M9 fix 1255):
@@ -185,7 +186,6 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
   const onPressDown = (ev: React.PointerEvent) => {
     // A press anywhere in the pane counts as a touch for the idle shade.
     touchPane(paneId);
-    if (focused) return;
     // M9 fix 1220: a collapsed pane never takes the keyboard from a press;
     // its bar's click expands it, and a right-click opens its menu as it is.
     if (collapse.here) return;
@@ -194,6 +194,13 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
     // pane taking focus would ack its session at once (fix 30's recent
     // input), and the hush would end the pulse it was meant to keep.
     if (ev.target instanceof Element && ev.target.closest('[data-action="hush"]') !== null) return;
+    if (focused) {
+      // M9 fix 1279: the pane already has the focus, so no focus change will
+      // wake its sleeper; a press in its body does. The title bar's buttons
+      // (Close, the face, the splits) act on a sleeper without waking it.
+      if (sessionId !== null && !lost && session?.state === 'asleep' && ev.target instanceof Element && ev.target.closest('.term-wrap') !== null) void wakeIfAsleep(sessionId);
+      return;
+    }
     void editTab((t) => focusPane(t, paneId), paneId).catch(warn('focus'));
   };
   const onContextMenu = (ev: React.MouseEvent) => {
@@ -276,6 +283,10 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
   const state = session?.state;
   useEffect(() => {
     if (!focused || session === undefined || !ackable(session) || sessionId === null) return;
+    // M9 fix 1274: the click on the banner's Restart emmerd is a recent
+    // input, and would clear the cut-off mark it made as the row lands. A
+    // key or a press in the pane, or a click on the row, still acks.
+    if (session.cutOff !== undefined) return;
     if (!document.hasFocus() || !hadRecentInput()) return;
     console.log(`[emerald] ack ${sessionId.slice(0, 8)} from pane ${paneId.slice(0, 8)} (recent input)`);
     void window.emerald.request('session.ack', { sessionId }).catch((err: unknown) => console.warn('[emerald] ack failed', err));
@@ -505,7 +516,7 @@ export function Pane({ paneId, sessionId, focused, onlyPane }: Props) {
           {session !== undefined && team !== null && <RosterUnits id={session.id} counts={team} members={session.team} size="unit" />}
           {session !== undefined && team !== null && <RosterUnits id={session.id} counts={team} members={session.team} size="unit" folded />}
           {session !== undefined && session.cwd !== session.groupCwd && <span className="pane-cwd">{session.cwd}</span>}
-          {session !== undefined && session.host !== undefined && <HostChip name={session.host} destination={remoteHosts.find((h) => h.name === session.host)?.destination ?? session.host} />}
+          {session !== undefined && session.host !== undefined && <HostChip name={session.host} destination={remoteHosts.find((h) => h.name === session.host)?.destination ?? session.host} menu />}
           {session !== undefined && contextText(session) !== null && (
             <ContextReading session={session} className="pane-context" hover={!modelMenuOpen}>
               {/* The tooltip is the card the reading opens (M9 fix 67). The words in a span of their own, so a short title takes them first and leaves the dial (M9 fix 50); the dial (M9 fix 44) sits right before the percent it pictures, "Opus 5 · ◔ 19%" (M9 fix 66). A click on the words opens the model and effort menu (M9 fix 1223). */}
@@ -1059,7 +1070,7 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
   // is attached once per session.
   const kindRef = useRef<'claude' | 'shell'>('shell');
   kindRef.current = runningKind(sessions.get(sessionId) ?? { kind: 'shell', claudeSessionId: null });
-  // The exited notice (M9 fix 313): a key, an Enter sequence or a paste
+  // The exited notice (M9 fix 313), or a sleeper's (M9 fix 1279): a key, an Enter sequence or a paste
   // into a session with no pty sends nothing instead, and says so over
   // the kept frame. `blockedRef` sits beside kindRef for the same reason:
   // term.onData and the key handler below are registered once, when the
@@ -1069,16 +1080,26 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
   // restarts its four-second fade.
   const [notice, setNotice] = useState(false);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const blockedRef = useRef<() => boolean>(() => false);
-  blockedRef.current = () => {
-    if (lost) return true;
-    // M9 fix 1255: asleep or waking, nothing typed is held or replayed;
-    // the exited notice is exited's alone.
-    if (sessionState === 'asleep' || sessionState === 'waking') return true;
-    if (sessionState !== 'exited') return false;
+  const blockedRef = useRef<(from?: 'key') => boolean>(() => false);
+  const flashNotice = () => {
     setNotice(true);
     if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
     noticeTimer.current = setTimeout(() => setNotice(false), EXITED_NOTICE_MS);
+  };
+  blockedRef.current = (from) => {
+    if (lost) return true;
+    // M9 fix 1255: asleep or waking, nothing typed is held or replayed. M9
+    // fix 1279: a key pressed on a sleeper says how to wake it; a waking
+    // one is on its way up and says nothing, and neither does what the
+    // terminal sends by itself (a focus or a mouse report).
+    if (sessionState === 'asleep' || sessionState === 'waking') {
+      if (sessionState === 'asleep' && from === 'key') flashNotice();
+      return true;
+    }
+    if (sessionState !== 'exited') return false;
+    // onData asks again for the same key, and shows the exited notice.
+    if (from === 'key') return true;
+    flashNotice();
     return true;
   };
   useEffect(
@@ -1220,6 +1241,13 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
     refitRef.current?.();
   }, [revision, zoomedPaneId, collapsedHere]);
 
+  // M9 fix 1255: a click into a sleeper's pane wakes it. On an effect of its
+  // own (M9 fix 1278), so a face flip or a shade in a focused pane, which
+  // re-run the keyboard's effect below, wake nothing.
+  useEffect(() => {
+    if (focused && stateRef.current === 'asleep') void wakeIfAsleep(sessionId);
+  }, [focused, sessionId]);
+
   // Keyboard focus follows layout focus, so a focus-by-direction key lands
   // keystrokes in the right terminal. Under a shade (M63) the keyboard goes
   // to the shade instead: a terminal hidden behind it would take keys
@@ -1229,8 +1257,6 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
   const shadeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!focused) return;
-    // M9 fix 1255: a click into a sleeper's pane wakes it.
-    if (stateRef.current === 'asleep') void wakeIfAsleep(sessionId);
     if (shaded && autoShade) {
       liftByPerson(paneId, session);
       return;
@@ -1261,7 +1287,7 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
       {shaded && session !== undefined && <PaneShade paneId={paneId} session={session} auto={autoShade} wanting={wanting} shadeRef={shadeRef} />}
       {/* M9 fix 397: the counter is the lid's own while the shade is
           down, so the overlay never draws over the hero. */}
-      {session !== undefined && !shaded && <WaitOverlay sessionId={session.id} wanting={wanting} since={session.stateSince} />}
+      {session !== undefined && !shaded && <WaitOverlay sessionId={session.id} wanting={wanting} since={session.stateSince} cutOff={wasCutOff(session)} />}
       {/* M9 fix 804: on the chat face there is no box to block a key
           into, so the notice stands the whole time the session is exited
           and a click in the pane does not put it away. */}
@@ -1298,6 +1324,14 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
           </div>
         </div>
       )}
+      {/* M9 fix 1279: a key pressed on a sleeper's terminal. The card takes no pointer, so a click on it is a press in the pane, which wakes. */}
+      {sessionState === 'asleep' && notice && face !== 'chat' && !shaded && (
+        <div className="pane-exited-notice" data-asleep-note="">
+          <div className="pane-exited-notice-card">
+            <div className="pane-exited-notice-title">asleep: click to wake</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1314,10 +1348,10 @@ function TerminalView({ paneId, sessionId, focused, shaded, autoShade, wanting, 
 // the figure, so the text under it stays clickable; gone with the
 // pulse at the acknowledge. The clock runs only while there is
 // something to count. The digits are RollingFigure's slots (fix 235).
-function WaitOverlay({ sessionId, wanting, since }: { sessionId: string; wanting: AttentionState | undefined; since: number }) {
+function WaitOverlay({ sessionId, wanting, since, cutOff }: { sessionId: string; wanting: AttentionState | undefined; since: number; cutOff: boolean }) {
   const { attention, attentionSound } = useUi();
   const now = useNow(wanting === 'needs-input' || wanting === 'done');
-  const overlay = waitOverlay(wanting, since, now);
+  const overlay = waitOverlay(wanting, since, now, cutOff);
   if (overlay === null) return null;
   const hushable = attentionSound === 'repeat';
   return (
@@ -1731,8 +1765,9 @@ type KindRef = React.RefObject<'claude' | 'shell'>;
 type PaneIdRef = React.RefObject<string>;
 // Whether the input that just reached the terminal should be swallowed
 // instead of sent (M9 fix 313): true means the pane is exited and the
-// notice has been shown for it.
-type BlockedRef = React.RefObject<() => boolean>;
+// notice has been shown for it. With 'key', a pressed key, a sleeper's pane
+// says so as well (M9 fix 1279).
+type BlockedRef = React.RefObject<(from?: 'key') => boolean>;
 
 // Handles between a pane's unmount and its re-mount, by pane and session,
 // each with the timer that disposes it if no re-mount comes. The
@@ -1863,11 +1898,37 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
   // Ctrl+Shift+V's does; with an image and no text the byte xterm would
   // have sent goes instead, since Claude Code reads the image itself on
   // it. The keyup and any keypress of the same key are swallowed too.
+  // M9 fix 1278: read off the store, since blockedRef answers true for a lost
+  // host as well, where nothing can be woken (effectiveState reads that one as
+  // unreachable).
+  const sleeping = (): boolean => {
+    const now = getState();
+    const s = now.sessions.get(sessionId);
+    if (s === undefined) return false;
+    const state = effectiveState(s, now.hosts);
+    return state === 'asleep' || state === 'waking';
+  };
+  // M9 fix 1278: a paste into a sleeper is one whole act, as a drop is, so it
+  // wakes the session: the clipboard first, then the wake, then the paste once
+  // the row is up. The bytes go through typeAwake and not term.paste, which
+  // would ask blockedRef, a render behind the store, and take the bracketed
+  // mode off a frame not replayed yet; only a Claude sleeps, and its input
+  // takes a bracketed paste. An empty clipboard wakes nothing.
   const pasteClipboard = () => {
-    if (blockedRef.current()) return;
+    const asleep = sleeping();
+    if (!asleep && blockedRef.current()) return;
     void window.emerald.clipboard
       .read()
       .then(({ text, image }) => {
+        if (asleep) {
+          const data = text !== null ? bracketedPaste(text) : image ? CTRL_V : null;
+          if (data === null) return;
+          touchPane(paneIdRef.current);
+          void typeAwake(sessionId, data).then((ok) => {
+            if (!ok) flashCornerNote(WAKE_FAILED_PASTE_NOTE, paneIdRef.current);
+          });
+          return;
+        }
         if (text !== null) term.paste(text);
         else if (image) typeInto(sessionId, CTRL_V);
       })
@@ -1892,7 +1953,8 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
       ev.preventDefault();
       // M9 fix 313: an exited session has no pty for the daemon to hand
       // this to, so it is swallowed here and the pane says so instead.
-      if (!blockedRef.current()) window.emerald.send({ type: 'pty.input', sessionId, data: seq });
+      const held = sleeping() ? blockedRef.current('key') : blockedRef.current();
+      if (!held) window.emerald.send({ type: 'pty.input', sessionId, data: seq });
       return false;
     }
     if (panePastes(ev)) {
@@ -1907,7 +1969,11 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
       if (ev.type === 'keydown') copySelection();
       return false;
     }
-    return terminalMayHandle(ev);
+    const ours = terminalMayHandle(ev);
+    // M9 fix 1279: a key the terminal would have taken. Not a modifier by
+    // itself, nor Ctrl+Shift+V or Cmd+V, whose paste event wakes the session.
+    if (ours && ev.type === 'keydown' && !isModifierKey(ev.code) && !(ev.code === 'KeyV' && (ev.ctrlKey || ev.metaKey))) blockedRef.current('key');
+    return ours;
   });
   // A right-click copies the selection when there is one and clears it,
   // as Windows Terminal does, and pastes when there is none, through the
@@ -1925,6 +1991,16 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
     else pasteClipboard();
   };
   term.element?.addEventListener('contextmenu', onContextMenu);
+  // M9 fix 1278: Ctrl+Shift+V is the browser's own paste event, not a key we
+  // take; into a sleeper it goes the way Ctrl+V does. Capture on term.element
+  // runs before xterm's listener on the textarea inside it.
+  const onSleeperPaste = (ev: ClipboardEvent) => {
+    if (!sleeping()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    pasteClipboard();
+  };
+  term.element?.addEventListener('paste', onSleeperPaste, { capture: true });
   // Copy on select, when the person has turned it on: the selection is
   // copied as the left button is let go. A tick later, since xterm
   // settles a drag's selection on the same mouseup.
@@ -2328,6 +2404,7 @@ function openTerminal(sessionId: string, initialHost: HTMLDivElement, fontSize: 
     feedHandle.close();
     lift.disconnect();
     term.element?.removeEventListener('contextmenu', onContextMenu);
+    term.element?.removeEventListener('paste', onSleeperPaste, { capture: true });
     term.element?.removeEventListener('mouseup', onMouseUp);
     term.element?.removeEventListener('mousedown', onLinkShiftPress, { capture: true });
     screenEl?.removeEventListener('mousedown', onLinkPress);

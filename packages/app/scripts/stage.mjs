@@ -19,6 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LAID_FILES } from '../../../scripts/patch-node-pty.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(appDir, '..', '..');
@@ -83,10 +84,10 @@ export function stage({ arch = 'arm64', platform = process.platform } = {}) {
     require(path.join(nodePty, 'prebuilds', prebuild, 'conpty', 'conpty.dll'), "npm install did not fetch node-pty 1.1.0's conpty (fix 1245)");
     require(path.join(nodePty, 'prebuilds', prebuild, 'conpty', 'OpenConsole.exe'), "npm install did not fetch node-pty 1.1.0's conpty (fix 1245)");
   }
-  // M9 fix 1156: the root postinstall lays one shared conout worker over node-pty's worker per pty; a stage without it ships a daemon at about 11 MB more a pty.
-  for (const rel of ['windowsConoutConnection.js', 'worker/conoutSocketWorker.js']) {
+  // M9 fixes 1156 and 1276: the root postinstall lays one shared conout worker over node-pty's worker per pty, and a pty agent that never ends a bare pid; a stage without the first ships a daemon at about 11 MB more a pty, and one without the second may end a stranger's process.
+  for (const { rel, mark } of LAID_FILES) {
     const f = path.join(nodePty, 'lib', rel);
-    if (!fs.existsSync(f) || !fs.readFileSync(f, 'utf8').includes('emerald fix 1156')) throw new Error("node-pty's conout files are not emerald's (run node scripts/patch-node-pty.mjs at the repo root, fix 1156)");
+    if (!fs.existsSync(f) || !fs.readFileSync(f, 'utf8').includes(mark)) throw new Error(`node-pty's lib/${rel} is not emerald's (run node scripts/patch-node-pty.mjs at the repo root, ${mark})`);
   }
 
   fs.rmSync(stageDir, { recursive: true, force: true });

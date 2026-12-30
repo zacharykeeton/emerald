@@ -341,7 +341,7 @@ try {
   r = emerald('help');
   expect(/^  relay +carry the app's pipe over ssh: each stdin line to this machine's emmerd and each frame back on stdout; the app starts this itself$/m.test(r.out), 'help lists relay with its summary (M9 fix 1079)');
   r = emerald('relay', 'x');
-  expect(r.code === 64 && /unexpected argument x/.test(r.err) && /usage: emmer relay \[--home <dir>\] \[--pipe <path>\]/.test(r.err), `relay x: unexpected argument, exit 64 and the usage (M9 fix 1079) (${r.code}: ${JSON.stringify(r.err)})`);
+  expect(r.code === 64 && /unexpected argument x/.test(r.err) && /usage: emmer relay \[--home <dir>\] \[--pipe <path>\] \[--resume-stopped\]/.test(r.err), `relay x: unexpected argument, exit 64 and the usage (M9 fix 1079) (${r.code}: ${JSON.stringify(r.err)})`);
   // M9 fix 677: emmer usage report reads files only. This home has the
   // night's four applied hook lines ten days back and no usage.jsonl.
   r = emerald('usage');

@@ -5,7 +5,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { RELAY_LOST, pumpRelay, waitForToken } from './relay.ts';
+import type { startDaemonDetachedFromSession } from '../daemon-process.ts';
+import { RELAY_LOST, pumpRelay, reachDaemon, waitForToken } from './relay.ts';
 
 // A private pipe name so the test never meets a running emmerd.
 const PIPE = `\\\\.\\pipe\\emmer-relay-test-${process.pid}`;
@@ -129,6 +130,75 @@ test('a relay that found the daemon running takes the token there at once (M9 fi
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+// M9 fix 1275: reachDaemon on a pipe and a scratch home of its own, both put
+// in the environment for the test and restored after.
+async function onPair(name: string, run: (home: string, pipe: string) => Promise<void>): Promise<void> {
+  const home = scratchHome();
+  const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\emmer-relay-${name}-${process.pid}` : path.join(home, 'p.sock');
+  const before = { home: process.env['EMERALD_HOME'], pipe: process.env['EMERALD_PIPE'] };
+  process.env['EMERALD_HOME'] = home;
+  process.env['EMERALD_PIPE'] = pipe;
+  try {
+    await run(home, pipe);
+  } finally {
+    if (before.home === undefined) delete process.env['EMERALD_HOME'];
+    else process.env['EMERALD_HOME'] = before.home;
+    if (before.pipe === undefined) delete process.env['EMERALD_PIPE'];
+    else process.env['EMERALD_PIPE'] = before.pipe;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+function listenOn(pipe: string): Promise<net.Server> {
+  const server = net.createServer((s) => s.on('error', () => {}));
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(pipe, () => resolve(server));
+  });
+}
+
+test('a relay that starts the daemon hands it --resume-stopped only when asked (M9 fix 1275)', async () => {
+  for (const asked of [true, false]) {
+    await onPair(`start-${asked}`, async (home, pipe) => {
+      const calls: Parameters<typeof startDaemonDetachedFromSession>[] = [];
+      let server: net.Server | null = null;
+      const reached = await reachDaemon(asked, async (...args) => {
+        calls.push(args);
+        server = await listenOn(pipe);
+        writeInfo(home, 'c'.repeat(64), Date.now());
+      });
+      try {
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0]![1], home);
+        assert.equal(calls[0]![2], pipe);
+        assert.equal(calls[0]![4], asked);
+        assert.equal(reached.token, 'c'.repeat(64));
+      } finally {
+        reached.socket.destroy();
+        await new Promise<void>((r) => server!.close(() => r()));
+      }
+    });
+  }
+});
+
+test('a daemon already on the pipe is used as it is and never started again (M9 fix 1275)', async () => {
+  await onPair('there', async (home, pipe) => {
+    const server = await listenOn(pipe);
+    writeInfo(home, 'd'.repeat(64), Date.now() - 1000);
+    let started = 0;
+    const reached = await reachDaemon(true, async () => {
+      started += 1;
+    });
+    try {
+      assert.equal(started, 0);
+      assert.equal(reached.token, 'd'.repeat(64));
+    } finally {
+      reached.socket.destroy();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });
 
 test('with only an older daemon.json the wait runs out and answers its token (M9 fix 1183)', async () => {

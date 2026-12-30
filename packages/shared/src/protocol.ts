@@ -153,7 +153,8 @@ export const PROTOCOL_VERSION = 1;
 //  88: M9 fix 1247, a switch dialog raised mid-turn puts a working Claude at needs-input/switch, back to working when it goes
 //  88: M9 fixes 1254 to 1256, the asleep and waking states, session.sleep on the record, session.hold, session.wake and session.sleep requests (an app older than 88 reads either state as idle, cannot wake a sleeper, and its keys into one are dropped)
 //  89: M9 fix 1262, awake.set, the app's keep-awake setting and the command that starts its windowless holder, by which the daemon holds the computer awake while a session works and no app is attached
-export const DAEMON_FEATURE_LEVEL = 89;
+//  90: M9 fix 1274, cutOff on SessionInfo, what a session was doing when the update or the banner's Restart ended its process; the row reads cut off, or done as it was, until a look or the next prompt
+export const DAEMON_FEATURE_LEVEL = 90;
 
 // The level at which the daemon keeps the remote hosts record and pushes
 // hosts.changed (M9 fix 1080).

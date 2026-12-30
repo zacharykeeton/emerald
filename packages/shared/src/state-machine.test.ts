@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tokensUp, type NeedsInputReason, type SessionInfo, type SessionSpan, type SessionState, type SessionTask, type TeamMember } from './session.ts';
 import { Limits } from './limits.ts';
-import { SUMMARY_MAX, autoNameFor, classifyHook, groupTasksByOwner, initialState, namesUnknownTask, promptHead, readTask, reduce, sortTasks, tasksOfAgent, type HookPayload, type SessionEvent } from './state-machine.ts';
+import { SUMMARY_MAX, autoNameFor, classifyHook, cutOffAtStop, groupTasksByOwner, initialState, namesUnknownTask, promptHead, readTask, reduce, sortTasks, tasksOfAgent, type HookPayload, type SessionEvent } from './state-machine.ts';
 import { agentLineText, contextText, contextTitle, hasState, runningKind, tallyText, taskProgress, taskTally, tasksText } from './session-label.ts';
 
 const ALL_STATES: SessionState[] = ['starting', 'idle', 'working', 'waiting', 'needs-input', 'done', 'errored', 'exited'];
@@ -2097,4 +2097,69 @@ test('wake: a SessionStart on a waking row lands where it slept and stamps wokeA
   assert.equal(idle.sleep?.wokeAt, T0 + 500);
   const plain = reduce(session({ state: 'done' }), start(T0 + 500));
   assert.equal(plain.state, 'idle', 'a row that was not waking lands idle as before');
+});
+
+test('cutOffAtStop: the turn a stop ends, by state, and nothing for a row with none (M9 fix 1274)', () => {
+  const task = { type: 'local_bash', description: 'npm test', command: 'npm test' };
+  assert.deepEqual(cutOffAtStop(session({ state: 'working' })), { was: 'working', tasks: 0 });
+  assert.deepEqual(cutOffAtStop(session({ state: 'needs-input', needsInputReason: 'permission' })), { was: 'needs-input', tasks: 0 });
+  assert.deepEqual(cutOffAtStop(session({ state: 'needs-input', needsInputReason: 'switch' })), { was: 'needs-input', tasks: 0 });
+  assert.deepEqual(cutOffAtStop(session({ state: 'done' })), { was: 'done', tasks: 0 });
+  assert.deepEqual(cutOffAtStop(session({ state: 'waiting', waitingOn: [task, task] })), { was: 'waiting', tasks: 2 });
+  for (const state of ['idle', 'starting', 'errored', 'exited', 'asleep', 'waking'] as SessionState[]) assert.equal(cutOffAtStop(session({ state })), null, state);
+  assert.equal(cutOffAtStop(session({ kind: 'shell', state: 'done', claudeSessionId: null })), null, "a plain shell's long command");
+  assert.equal(cutOffAtStop(session({ state: 'needs-input', needsInputReason: 'trust', claudeSessionId: null })), null, 'the trust dialog has no turn behind it');
+  // A row the idle compactor took to working counts as what it was.
+  assert.deepEqual(cutOffAtStop(session({ state: 'working', compactFrom: { state: 'done', since: T0 } })), { was: 'done', tasks: 0 });
+  assert.equal(cutOffAtStop(session({ state: 'working', compactFrom: { state: 'idle', since: T0 } })), null);
+  // A second stop before anyone looked keeps the first one's word.
+  const first = { was: 'waiting' as const, tasks: 2 };
+  assert.deepEqual(cutOffAtStop(session({ state: 'done', cutOff: first })), first);
+  assert.deepEqual(cutOffAtStop(session({ state: 'starting', claudeSessionId: null, cutOff: first })), first);
+});
+
+test('a cut-off session lands at done on its resume, and at idle with no mark on any other start (M9 fix 1274)', () => {
+  const cutOff = { was: 'working' as const, tasks: 0 };
+  // Unbound, as the automatic resume's relaunch leaves them.
+  const starting = session({ state: 'starting', claudeSessionId: null, cutOff });
+  const shell = session({ kind: 'shell', state: 'idle', claudeSessionId: null, cutOff });
+  for (const row of [starting, shell]) {
+    const resumed = reduce(row, hook('SessionStart', { source: 'resume' }));
+    assert.equal(resumed.state, 'done', row.kind);
+    assert.deepEqual(resumed.cutOff, cutOff, row.kind);
+    const fresh = reduce(row, hook('SessionStart', { source: 'startup' }));
+    assert.equal(fresh.state, 'idle', row.kind);
+    assert.equal(Object.hasOwn(fresh, 'cutOff'), false, `${row.kind}: another conversation is not the cut-off one`);
+  }
+  assert.equal(reduce(session({ state: 'starting', claudeSessionId: null }), hook('SessionStart', { source: 'resume' })).state, 'idle', 'with no mark, as before');
+});
+
+test('the cut-off mark goes at a look, a prompt, a turn\'s end and an exit, and stays through a sleep and a compaction (M9 fix 1274)', () => {
+  const cutOff = { was: 'working' as const, tasks: 0 };
+  const row = session({ state: 'done', cutOff });
+  const gone = (s: SessionInfo, state: SessionState, what: string) => {
+    assert.equal(s.state, state, what);
+    assert.equal(Object.hasOwn(s, 'cutOff'), false, `${what}: no key left`);
+  };
+  gone(reduce(row, { type: 'ack', at: T0 + 10 }), 'idle', 'an ack');
+  gone(reduce(row, hook('UserPromptSubmit', { prompt: 'go on' })), 'working', 'a prompt');
+  gone(reduce(row, hook('Stop')), 'done', 'a Stop');
+  gone(reduce(row, hook('StopFailure', { error: 'overloaded' })), 'errored', 'a StopFailure');
+  gone(reduce(row, hook('SessionEnd')), 'idle', 'a SessionEnd');
+  gone(reduce(row, { type: 'pty.exit', at: T0 + 10, exitCode: 0 }), 'exited', 'an exit');
+
+  const asleep = reduce(row, { type: 'sleep', by: 'count', at: T0 + 10 });
+  assert.equal(asleep.state, 'asleep');
+  assert.deepEqual(asleep.cutOff, cutOff);
+  const woke = reduce({ ...asleep, state: 'waking', claudeSessionId: null }, hook('SessionStart', { source: 'resume' }));
+  assert.equal(woke.state, 'done');
+  assert.deepEqual(woke.cutOff, cutOff, 'the wake brings it back as it slept');
+  gone(reduce(asleep, { type: 'ack', at: T0 + 20 }), 'asleep', "a sleeper's look");
+
+  const compacting = reduce(row, hook('PreCompact', { trigger: 'auto' }, T0 + 10));
+  assert.equal(compacting.state, 'working');
+  const after = reduce(compacting, hook('PostCompact', { trigger: 'auto' }, T0 + 20));
+  assert.equal(after.state, 'done');
+  assert.deepEqual(after.cutOff, cutOff, 'no turn ran');
+  gone(reduce(compacting, { type: 'pty.exit', at: T0 + 20, exitCode: 0 }), 'exited', 'an exit during the compaction');
 });

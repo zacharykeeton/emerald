@@ -81,11 +81,12 @@ export function throughCmd(name: string, command: string): string {
 
 // ssh's argv for the relay: the options, the target, then the relay's
 // words; a cmd host's as one word through PowerShell (ssh joins words with
-// spaces either way).
-export function relayArgs(host: RemoteHost & { home: string; shell: RemoteShell; nodeVersion: string; kitVersion: string }): string[] {
+// spaces either way). resumeStopped is a host row's Restart (M9 fix 1275).
+export function relayArgs(host: RemoteHost & { home: string; shell: RemoteShell; nodeVersion: string; kitVersion: string }, resumeStopped = false): string[] {
   const opts = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', sshTarget(host)];
-  if (host.shell === 'cmd') return [...opts, throughCmd(host.name, relayCommand(host).join(' '))];
-  return [...opts, ...relayCommand(host)];
+  const words = relayCommand(host, resumeStopped);
+  if (host.shell === 'cmd') return [...opts, throughCmd(host.name, words.join(' '))];
+  return [...opts, ...words];
 }
 
 const XML_ENTITIES: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" };
@@ -149,6 +150,11 @@ export class HostClient extends EventEmitter {
   since = Date.now();
   retryIn: number | null = null;
   refusal: HostRefusal | null = null;
+  // M9 fix 1275: while true, a daemon the relay starts resumes the sessions
+  // the last stop ended. A field and not an argument of connect(): a setup
+  // and a restage make the connect too, and a pane's request on an idle
+  // client can start it first.
+  resumeStopped = false;
 
   constructor(opts: HostClientOptions) {
     super();
@@ -376,7 +382,7 @@ export class HostClient extends EventEmitter {
     const cmd = sshCommand(env['EMERALD_SSH'], this.opts.runner);
     let args: string[];
     try {
-      args = [...cmd.prefix, ...relayArgs({ ...h, home: h.home, shell: h.shell, nodeVersion: h.nodeVersion, kitVersion: h.kitVersion })];
+      args = [...cmd.prefix, ...relayArgs({ ...h, home: h.home, shell: h.shell, nodeVersion: h.nodeVersion, kitVersion: h.kitVersion }, this.resumeStopped)];
     } catch (err) {
       // M9 fix 1205: a cmd host's relay line past cmd's cap; ssh, not nokit, since a nokit refusal starts a setup again.
       return { kind: 'refused', refusal: { kind: 'ssh', line: (err as Error).message } };

@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { contextWords, describeState, effortFold, effortState, folderName, forkAgentIds, formatDuration, markKind, queueFold, queueList, queueState, resultText, stepFold, stepState, teamCounts } from '@emerald/shared';
 import type { EffortState, QueueState, SessionInfo, SessionState, Step, StepState, StepTurn } from '@emerald/shared';
-import { ackIfDone, sendCtrlC, sendPrompt, typeInto } from './actions.ts';
+import { ackIfDone, sendCtrlC, sendPrompt, typeAwake, typeInto, WAKE_FAILED_PATH_NOTE } from './actions.ts';
 import { sendAskSubmit, sendFreeAnswer } from './actions.ts';
 import { CHAT_MODES, CHAT_MODE_WORDS, CHAT_REREAD_MS, CHIP_SETTLE_MS, FALLBACK_ON_GROWTH, IMAGE_PASTE_KEY, MODE_CHOICES, QUEUE_PICK, SCREEN_READ_MS, agentChipText, askHeading, drawsPending, effortShown, fileHref, filterMention, filterSlash, hintText, inputHolds, isImageName, landedCounts, mentionQuery, mentionText, modelChipText, modeOf, nextChatMode, opensMenu, pastedPath, pendingAfter, pendingItem, pendingWords, freshImage, freshPaste, pasteChipLabel, pastesOnly, promptRowMarked, promptRowImages, relativeMention, sessionDiff, slashQuery, slashRows, spinnerOf, stepModeTo, timelineItems, imageOnlyPrompt, viewChipShown, foldText, placeholderFirstLine } from './chat-model.ts';
 // M9 fix 797, on a line of its own so the chat branches' imports do not meet.
@@ -61,7 +61,7 @@ import { askAgentName, askHeadShown } from './ask-notify-model.ts';
 // M9 fix 974: the usage band.
 import { usageWarning } from './usage-model.ts';
 import { dismissUsageWarning, usageAgeText, useUsageAge, useUsageReading, useUsageWarningDismissed } from './usage-reading.ts';
-import { acknowledgeAttention, getUiState, openFileTab, openReviewTab, setChatFace, setChatMode, useUi } from './ui.ts';
+import { acknowledgeAttention, flashCornerNote, getUiState, openFileTab, openReviewTab, setChatFace, setChatMode, useUi } from './ui.ts';
 import { getState } from './store.ts';
 
 // M9 fix 689: a Claude session's chat face, the conversation drawn from
@@ -351,6 +351,8 @@ export function ChatView({ paneId, session, focused, shaded }: { paneId: string;
   // read sent before the last send can carry the last turn's suggestion,
   // so it is ignored.
   const lastSent = useRef(0);
+  // M9 fix 1278: attaches still waiting on a wake, so a send meanwhile is typed after the path.
+  const attaching = useRef(0);
   const ghost = box === '' && !asking && !working && screen !== null && screen.sentAt >= lastSent.current ? ghostSuggestion(screen) : null;
   // M9 fix 690: while the session asks, the card at the end of the
   // timeline takes the keys and the box is disabled under it.
@@ -609,11 +611,12 @@ export function ChatView({ paneId, session, focused, shaded }: { paneId: string;
   boxNow.current = box;
   // Text with no box to go to: back into Claude's input, with no Enter,
   // when the face no longer names the session, else kept as a draft for
-  // the next mount (after any draft already kept there).
+  // the next mount (after any draft already kept there). A sleeper takes no
+  // keys, so its text is a draft too (M9 fix 1278).
   const park = (id: string, text: string) => {
     const key = `${paneId}:${id}`;
     const now = getState().sessions.get(id);
-    if (getUiState().chatPanes.get(paneId) !== id && now !== undefined && now.state !== 'needs-input' && now.state !== 'exited') typeInto(id, text);
+    if (getUiState().chatPanes.get(paneId) !== id && now !== undefined && now.state !== 'needs-input' && now.state !== 'exited' && now.state !== 'asleep' && now.state !== 'waking') typeInto(id, text);
     else {
       const kept = chatDrafts.get(key);
       chatDrafts.set(key, kept === undefined || kept === '' ? text : `${kept}\n${text}`);
@@ -676,7 +679,7 @@ export function ChatView({ paneId, session, focused, shaded }: { paneId: string;
     // M9 fix 781: images sit in Claude Code's own input as [Image #N], and
     // a mod submit would send the words alone and leave them there, so a
     // send with chips is typed.
-    const typed = chipsRef.current.length > 0;
+    const typed = chipsRef.current.length > 0 || attaching.current > 0;
     const pasted = chipsRef.current.some((c) => c.paste !== null);
     setBox('');
     lastSent.current = Date.now();
@@ -1316,10 +1319,21 @@ export function ChatView({ paneId, session, focused, shaded }: { paneId: string;
       setChipsBusy(false);
     }
   };
-  // A file into the prompt: the path pasted, then its chip.
+  // A file into the prompt: the path pasted, then its chip. M9 fix 1278: a
+  // sleeper is woken first, and the chip is drawn only for a path typed, in
+  // the view it was given to, and not when a send has already taken it.
   const attachPath = (p: string, thumb: string) => {
-    typeInto(session.id, pastedPath(p));
-    addChip(thumb);
+    const id = session.id;
+    const at = Date.now();
+    attaching.current += 1;
+    void typeAwake(id, pastedPath(p))
+      .then((ok) => {
+        if (!ok) flashCornerNote(WAKE_FAILED_PATH_NOTE, paneId);
+        else if (alive.current && sessionRef.current === id && lastSent.current <= at) addChip(thumb);
+      })
+      .finally(() => {
+        attaching.current -= 1;
+      });
   };
   const attachClipboard = async () => {
     const r = await window.emerald.clipboard.image(IMAGE_PASTE_KEY !== null);

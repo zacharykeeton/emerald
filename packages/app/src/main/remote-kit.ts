@@ -12,11 +12,11 @@ import zlib from 'node:zlib';
 // version. Every download is checked: Node against its release's
 // SHASUMS256.txt, node-pty against package-lock.json's integrity, which
 // stage.mjs carries into the stage as kit-pins.json. A Windows kit then lays
-// fix 1156's two conout files from the stage over npm's node-pty, after the
-// integrity check, so a Windows host's daemon shares one conout worker
-// across its ptys as the local one does. Nothing here imports
-// electron, so node --test runs its test; main passes in what it reads from
-// the app.
+// three files from the stage over npm's node-pty, after the integrity check:
+// fix 1156's two conout files, so a Windows host's daemon shares one conout
+// worker across its ptys, and fix 1276's pty agent, so it never ends a bare
+// pid, both as the local one. Nothing here imports electron, so node --test
+// runs its test; main passes in what it reads from the app.
 
 // The one copy of the kit's Node version: stage.mjs cannot import this file,
 // and two copies of the number would drift. The tests and verify:remote read
@@ -25,14 +25,17 @@ import zlib from 'node:zlib';
 // pane paragraph (M9 fix 1164).
 export const KIT_NODE_VERSION = '24.24.0';
 
-// M9 fix 1156's conout files, laid over npm's node-pty in a Windows kit. The
-// mark and the paths repeat scripts/patch-node-pty.mjs's CONOUT_MARK and
-// CONOUT_FILES (the main process cannot import a root script). PTY_OVERLAY
-// goes into a Windows kit's manifest, so a kit assembled before the overlay
-// is assembled again rather than reused.
-export const CONOUT_MARK = 'emerald fix 1156';
-export const CONOUT_OVERLAY = ['lib/windowsConoutConnection.js', 'lib/worker/conoutSocketWorker.js'];
-export const PTY_OVERLAY = 'fix 1156';
+// The three files of M9 fixes 1156 and 1276, laid over npm's node-pty in a
+// Windows kit. They repeat scripts/patch-node-pty.mjs's LAID_FILES with the
+// lib/ prefix (the main process cannot import a root script). PTY_OVERLAY
+// goes into a Windows kit's manifest, so a kit assembled with fewer files is
+// assembled again rather than reused.
+export const PTY_LAID = [
+  { rel: 'lib/windowsConoutConnection.js', mark: 'emerald fix 1156' },
+  { rel: 'lib/worker/conoutSocketWorker.js', mark: 'emerald fix 1156' },
+  { rel: 'lib/windowsPtyAgent.js', mark: 'emerald fix 1276' },
+];
+export const PTY_OVERLAY = 'fix 1276';
 
 export type KitOs = 'win32' | 'darwin';
 export type KitArch = 'x64' | 'arm64';
@@ -448,14 +451,15 @@ export async function assembleKit(opts: {
       if (!entries.some((e) => e.name === `node_modules/node-pty/${prebuild}conpty/${file}`)) throw new Error(`${ptyName} holds no ${prebuild}conpty/${file}`);
     }
   }
-  // M9 fix 1156: a Windows host loads these two, so they come from the
-  // stage, which the root postinstall patched; the darwin kit keeps npm's.
+  // M9 fixes 1156 and 1276: a Windows host loads these three, so they come
+  // from the stage, which the root postinstall patched; the darwin kit keeps
+  // npm's.
   if (os === 'win32') {
-    for (const rel of CONOUT_OVERLAY) {
+    for (const { rel, mark } of PTY_LAID) {
       const f = path.join(sources.ptyLib, rel);
       const data = fs.existsSync(f) ? fs.readFileSync(f) : null;
-      if (data === null || !data.toString('utf8').includes(CONOUT_MARK)) {
-        throw new Error(`the stage's node-pty lacks fix 1156's conout files: ${rel} (run npm install at the repo root, then npm run stage -w @emerald/app)`);
+      if (data === null || !data.toString('utf8').includes(mark)) {
+        throw new Error(`the stage's node-pty lacks emerald's own file: ${rel} (run npm install at the repo root, then npm run stage -w @emerald/app)`);
       }
       const name = `node_modules/node-pty/${rel}`;
       for (let i = entries.length - 1; i >= 0; i--) if (entries[i]!.name === name) entries.splice(i, 1);

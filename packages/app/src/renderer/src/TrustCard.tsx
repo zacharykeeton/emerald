@@ -24,25 +24,33 @@ interface TrustScreen {
 // its own under the heading, where the dialog drew its path (which the TUI
 // may wrap); a block inside the pre, so the pre's text still starts with
 // the heading. Since fix 881 the rows are drawn as paragraphs
-// (trustParagraphs), the pre rewrapping them at the card's width.
+// (trustParagraphs), the pre rewrapping them at the card's width. M9 fix
+// 1280: the reworded dialog's question is the card's heading and its path
+// its own field, the folder a Yes would trust (a repository's root, not
+// always the session's folder), so the path comes first and the text under
+// it.
 function trustText(screen: TrustScreen | null, dialog: TrustDialog | null, cwd: string, pathClass: string): ReactNode {
   if (screen === null) return 'Reading the screen…';
   if (dialog === null) return '(the dialog is not drawn yet)';
   const shown = trustParagraphs(dialog.lines);
   if (!dialog.pathDropped) return shown.join('\n');
+  const folder = dialog.path ?? cwd;
+  const asked = dialog.question !== null;
+  const under = asked ? shown : shown.slice(1);
   return (
     <>
-      {shown[0]}
-      <span className={pathClass} title={cwd}>
-        {cwd}
+      {asked ? null : shown[0]}
+      <span className={pathClass} title={folder}>
+        {folder}
       </span>
-      {shown.slice(1).join('\n')}
+      {asked && under.length > 0 ? '\n' : ''}
+      {under.join('\n')}
     </>
   );
 }
 
 function useTrustSend(session: SessionInfo, screen: TrustScreen | null) {
-  const dialog: TrustDialog | null = screen === null ? null : trustDialog(screen.rows);
+  const dialog: TrustDialog | null = screen === null ? null : trustDialog(screen.rows, session.cwd);
   // One press per screen read: a second click before the dialog is read
   // again would send its arrows from a pointer that has already moved.
   const [pressedAt, setPressedAt] = useState<number | null>(null);
@@ -78,7 +86,7 @@ export function TrustCard({ session, screen, rootRef }: { session: SessionInfo; 
       }}
     >
       <div className="chat-ask">
-        <div className="chat-ask-heading">{askHeading('trust')}</div>
+        <div className="chat-ask-heading">{dialog?.question ?? askHeading('trust')}</div>
         <pre className="chat-ask-screen" data-rows={dialog?.lines.length ?? 0}>
           {trustText(screen, dialog, session.cwd, 'chat-ask-path')}
         </pre>
@@ -129,7 +137,7 @@ export function TrustPopover({ session, anchor, onClose, onEnter, onLeave }: Car
   const { dialog, press, disabled } = useTrustSend(session, screen);
   return (
     <PopoverCard id={`answer:${session.id}`} className="answer-popover answer-popover-trust" data={{ 'data-session-id': session.id }} anchor={anchor} onClose={onClose} onEnter={onEnter} onLeave={onLeave} holdEscape>
-      <div className="answer-popover-heading">{askHeading('trust')}</div>
+      <div className="answer-popover-heading">{dialog?.question ?? askHeading('trust')}</div>
       <pre className="answer-popover-screen" data-rows={dialog?.lines.length ?? 0}>
         {trustText(screen, dialog, session.cwd, 'answer-popover-path')}
       </pre>

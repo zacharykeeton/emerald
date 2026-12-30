@@ -25,6 +25,8 @@ import { tokensUp } from './session.ts';
 // over 100,000 tokens at five times its base rates, which this table does
 // not carry, so the card under-prices such a request and says so through
 // the stale note.
+// Opus 5.6's and Sonnet 5.6's rows, read off the pricing page on 2026-12-28:
+// each at its 5.5's rates.
 
 export interface ModelRates {
   family: string;
@@ -40,9 +42,11 @@ export const MODEL_RATES: readonly ModelRates[] = [
   { family: 'Opus 5', fresh: 5, cacheWrite: 6.25, cacheWrite1h: 10, cacheRead: 0.5, output: 25 },
   { family: 'Opus 4.8', fresh: 5, cacheWrite: 6.25, cacheWrite1h: 10, cacheRead: 0.5, output: 25 },
   { family: 'Opus 5.5', fresh: 4, cacheWrite: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20 },
+  { family: 'Opus 5.6', fresh: 4, cacheWrite: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20 },
   { family: 'Sonnet 5', fresh: 2, cacheWrite: 2.5, cacheWrite1h: 4, cacheRead: 0.2, output: 10 },
   { family: 'Haiku 4.5', fresh: 1, cacheWrite: 1.25, cacheWrite1h: 2, cacheRead: 0.1, output: 5 },
   { family: 'Sonnet 5.5', fresh: 2, cacheWrite: 2.5, cacheWrite1h: 4, cacheRead: 0.1, output: 10 },
+  { family: 'Sonnet 5.6', fresh: 2, cacheWrite: 2.5, cacheWrite1h: 4, cacheRead: 0.1, output: 10 },
   { family: 'Haiku 5.5', fresh: 0.1, cacheWrite: 0.125, cacheWrite1h: 0.2, cacheRead: 0.01, output: 0.5 },
   { family: 'Fable 5.2', fresh: 8, cacheWrite: 10, cacheWrite1h: 16, cacheRead: 0.2, output: 40 },
 ];

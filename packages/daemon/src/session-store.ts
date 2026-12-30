@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { encodeProjectDir, folderName, isSessionColor, isSessionId, isSessionPhase, isShellId, pickSessionColor, readTask } from '@emerald/shared';
 import { claudeHome } from '@emerald/shared/claude-home';
-import type { ContextWindow, KeptScreen, SessionCommit, SessionCommitAgent, SessionConversation, SessionInfo, SessionKind, SessionPhase, SessionSleep, SessionSpan, SessionTask, SessionTokens, SessionTouched, ShellId } from '@emerald/shared';
+import type { ContextWindow, KeptScreen, SessionCommit, SessionCommitAgent, SessionConversation, SessionCutOff, SessionInfo, SessionKind, SessionPhase, SessionSleep, SessionSpan, SessionTask, SessionTokens, SessionTouched, ShellId } from '@emerald/shared';
 import type { Logger } from './log.ts';
 import { readFileRetried, setAsideBadFile, writeFileAtomic } from './store-file.ts';
 
@@ -80,6 +80,9 @@ export interface PersistedSession {
   // record whose exitedAt is null and whose sleep has wokeAt and failed
   // both null was asleep or waking when written, and restores asleep.
   sleep: SessionSleep | null;
+  // What the stop cut off (M9 fix 1274), a copy of info.cutOff, null when
+  // absent.
+  cutOff: SessionCutOff | null;
   // Claude's pending timers at its last Stop (M9 fix 1254), null before one.
   timers: number | null;
   createdAt: number;
@@ -145,6 +148,7 @@ export function toPersisted(info: SessionInfo, lastScreen: KeptScreen | null = n
     keepWhole: info.keepWhole === true,
     muted: info.muted === true,
     sleep: info.sleep ? { ...info.sleep } : null,
+    cutOff: info.cutOff ? { ...info.cutOff } : null,
     timers: typeof info.timers === 'number' ? info.timers : null,
     createdAt: info.createdAt,
     exitCode: exited ? (info.exitCode ?? null) : null,
@@ -326,6 +330,9 @@ function validateEntry(value: unknown, taken: string[]): PersistedSession | null
   // Files written before M9 fix 1254 have no sleep and no timer count; a
   // value of the wrong shape reads as none.
   const sleep = readSleep(value['sleep']);
+  // Files written before M9 fix 1274 have no cut-off mark; one of the wrong
+  // shape reads as none.
+  const cutOff = readCutOff(value['cutOff']);
   const timers = typeof value['timers'] === 'number' && Number.isInteger(value['timers']) && value['timers'] >= 0 ? value['timers'] : null;
   // Files written by a daemon whose pty gave no exit code (M9 fix 831) have
   // no key, and a value of the wrong shape reads as unknown too, rather than
@@ -336,7 +343,7 @@ function validateEntry(value: unknown, taken: string[]): PersistedSession | null
   // Files written before M57 have no removed records.
   const removedAt = value['removedAt'] ?? null;
   if (removedAt !== null && typeof removedAt !== 'number') return null;
-  return { id, kind, name, autoName, spawnCwd, args, shell, cwd, groupCwd, claudeSessionId, remoteSessionId, startHead, conversation, transcriptPath, spans, commits, touched, lastPrompt, lastReply, lastPromptAt, lastReplyAt, model, contextPercent, contextWindow, tokens, costUsd, tasks, lastScreen, comment, phase, color, scheme, keepWhole, muted, sleep, timers, createdAt, exitCode: exitCodeRead, exitedAt, removedAt };
+  return { id, kind, name, autoName, spawnCwd, args, shell, cwd, groupCwd, claudeSessionId, remoteSessionId, startHead, conversation, transcriptPath, spans, commits, touched, lastPrompt, lastReply, lastPromptAt, lastReplyAt, model, contextPercent, contextWindow, tokens, costUsd, tasks, lastScreen, comment, phase, color, scheme, keepWhole, muted, sleep, cutOff, timers, createdAt, exitCode: exitCodeRead, exitedAt, removedAt };
 }
 
 function readSleep(v: unknown): SessionSleep | null {
@@ -348,6 +355,14 @@ function readSleep(v: unknown): SessionSleep | null {
   const wokeAt = typeof v['wokeAt'] === 'number' ? v['wokeAt'] : null;
   const failed = typeof v['failed'] === 'string' ? v['failed'] : null;
   return { at: v['at'], from, by, wokeAt, failed };
+}
+
+function readCutOff(v: unknown): SessionCutOff | null {
+  if (!isRecord(v)) return null;
+  const { was, tasks } = v;
+  if (was !== 'working' && was !== 'waiting' && was !== 'needs-input' && was !== 'done') return null;
+  if (typeof tasks !== 'number' || !Number.isInteger(tasks) || tasks < 0) return null;
+  return { was, tasks };
 }
 
 // A record that was asleep or waking when written (M9 fix 1254): no exit

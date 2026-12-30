@@ -30,6 +30,14 @@ test('relayCommand: the sh words, bin/node and no call operator (M9 fix 1080)', 
   ]);
 });
 
+test('relayCommand: --resume-stopped comes last on every shell when asked, and the words are the plain ones without it (M9 fix 1275)', () => {
+  const kit = { nodeVersion: '24.20.0', kitVersion: '0.1.1079' };
+  for (const h of [{ ...win, ...kit }, { ...mac, ...kit }, { ...win, ...kit, shell: 'cmd' as const }]) {
+    assert.deepEqual(relayCommand(h, true), [...relayCommand(h), '--resume-stopped'], h.shell);
+    assert.deepEqual(relayCommand(h, false), relayCommand(h), h.shell);
+  }
+});
+
 test('the host folders in both spellings, a trailing separator on the home dropped (M9 fix 1080)', () => {
   assert.equal(remoteHomeOf(win), 'C:\\Users\\zacha\\.emerald-remote');
   assert.equal(remoteHomeOf({ ...win, home: 'C:\\Users\\zacha\\' }), 'C:\\Users\\zacha\\.emerald-remote');

@@ -3,8 +3,12 @@ import type { SessionKind } from '@emerald/shared';
 import { findPane, setPaneHost, setPaneSession, tabHolding } from '@emerald/shared';
 import { closeDroppedShell, removeSession, retireReplaced, roomBesideFocused } from './actions.ts';
 import { hostShellLabel, hostShellTitle } from './hosts-model.ts';
+import { menuOpen } from './Menu.tsx';
 import { closeOldOffer, panesShowing, replacedFate, splitArgs } from './new-session-model.ts';
 import { loadRecent, rememberFolderUsed } from './recent-folders.ts';
+import { StartPickButtons } from './StartPickButtons.tsx';
+import { loadStartPicks, rememberStartPicks, startArgs } from './start-picks.ts';
+import type { StartPicks } from './start-picks.ts';
 import { editTab, getState, useStore } from './store.ts';
 import { closeNewSession, getUiState, loadClaudeOpensOn, loadCloseReplaced, rememberCloseReplaced, setChatFace, useUi } from './ui.ts';
 import type { NewSessionPreset } from './ui.ts';
@@ -45,6 +49,9 @@ function Dialog({ paneId, preset, replace }: { paneId: string; preset: NewSessio
   const shellTitle = hostShellTitle(hostShell);
   const [kind, setKind] = useState<SessionKind>('claude');
   const [args, setArgs] = useState('');
+  // M9 fix 1283: the empty pane's buttons when it opened the dialog, else the
+  // folder's stored picks. Read once: another folder typed here does not move them.
+  const [picks, setPicks] = useState<StartPicks>(() => preset?.picks ?? loadStartPicks(host ?? '', cwd));
   // M56: what the session starts on, handed to claude as its last
   // argument, so the first turn begins without a pane being focused.
   const [firstPrompt, setFirstPrompt] = useState('');
@@ -68,6 +75,8 @@ function Dialog({ paneId, preset, replace }: { paneId: string; preset: NewSessio
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        // M9 fix 1283: this listener is registered before a menu's, so a menu's Escape is left to it.
+        if (menuOpen()) return;
         ev.stopPropagation();
         closeNewSession();
       }
@@ -93,7 +102,7 @@ function Dialog({ paneId, preset, replace }: { paneId: string; preset: NewSessio
     }
     setBusy(true);
     setError(null);
-    const extra = kind === 'claude' ? [...splitArgs(args), ...(firstPrompt.trim() === '' ? [] : [firstPrompt.trim()])] : [];
+    const extra = kind === 'claude' ? startArgs(picks, [...splitArgs(args), ...(firstPrompt.trim() === '' ? [] : [firstPrompt.trim()])]) : [];
     // From the empty pane's More... the face follows the `opens on` pick (M9 fix 723), read now;
     // over a Claude on the chat face the new one keeps that face (M9 fix 1131).
     const chat = kind === 'claude' && ((preset?.opensOn === true && loadClaudeOpensOn() === 'chat') || oldOnChat);
@@ -125,6 +134,8 @@ function Dialog({ paneId, preset, replace }: { paneId: string; preset: NewSessio
       })
       .then(() => {
         if (host === undefined) rememberFolderUsed(folder);
+        // The buttons' picks alone; a flag in the free args is that start's.
+        if (kind === 'claude') rememberStartPicks(host ?? '', folder, picks);
         closeNewSession();
       })
       .catch((err: unknown) => {
@@ -193,6 +204,12 @@ function Dialog({ paneId, preset, replace }: { paneId: string; preset: NewSessio
               <input type="checkbox" name="closeOld" checked={closeOld} onChange={(e) => setCloseOld(e.target.checked)} /> {`Close "${old.name}"`}
             </label>
             {offer.busy && <span className="dialog-close-old-busy">{`"${old.name}" is working`}</span>}
+          </div>
+        )}
+        {kind === 'claude' && (
+          <div className="dialog-field dialog-picks">
+            <span>Model and effort</span>
+            <StartPickButtons picks={picks} onPick={setPicks} />
           </div>
         )}
         {kind === 'claude' && (

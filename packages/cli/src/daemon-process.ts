@@ -91,6 +91,17 @@ export function spawnDaemon(daemonMain: string): void {
   child.unref();
 }
 
+// The words after the daemon's path on the relay's start: the home and the
+// pipe, the ssh value unless it is empty or holds a double quote, and
+// --resume-stopped last (M9 fix 1275), a host row's Restart, whose daemon
+// resumes the sessions the stop ended.
+export function detachedDaemonArgs(home: string, pipe: string, sshConnection: string | undefined, resumeStopped: boolean): string[] {
+  const words = ['--home', home, '--pipe', pipe];
+  if (sshConnection !== undefined && sshConnection !== '' && !sshConnection.includes('"')) words.push('--ssh-connection', sshConnection);
+  if (resumeStopped) words.push('--resume-stopped');
+  return words;
+}
+
 // The relay's start (M9 fix 1079), used only by `emmer relay`, which runs
 // inside an ssh session. On Windows the OpenSSH server ends whatever a
 // session started when the session ends, a detached spawn included, but a
@@ -102,13 +113,13 @@ export function spawnDaemon(daemonMain: string): void {
 // along too (M9 fix 1091), so a host session's Claude copies through OSC 52
 // onto the clipboard of the PC it is shown on; a value holding a double
 // quote (none that sshd writes) is left off rather than quoted.
-export function startDaemonDetachedFromSession(daemonMain: string, home: string, pipe: string, sshConnection: string | undefined): Promise<void> {
+export function startDaemonDetachedFromSession(daemonMain: string, home: string, pipe: string, sshConnection: string | undefined, resumeStopped: boolean): Promise<void> {
   if (!fs.existsSync(daemonMain)) {
     return Promise.reject(new Error(`emmerd is not built: ${daemonMain} is missing`));
   }
-  const ssh = sshConnection !== undefined && sshConnection !== '' && !sshConnection.includes('"') ? sshConnection : null;
+  const words = detachedDaemonArgs(home, pipe, sshConnection, resumeStopped);
   if (process.platform !== 'win32') {
-    const child = spawn(process.execPath, [daemonMain, '--home', home, '--pipe', pipe, ...(ssh === null ? [] : ['--ssh-connection', ssh])], {
+    const child = spawn(process.execPath, [daemonMain, ...words], {
       detached: true,
       stdio: 'ignore',
       env: { ...process.env },
@@ -116,7 +127,8 @@ export function startDaemonDetachedFromSession(daemonMain: string, home: string,
     child.unref();
     return Promise.resolve();
   }
-  const line = `"${process.execPath}" "${daemonMain}" --home "${home}" --pipe "${pipe}"${ssh === null ? '' : ` --ssh-connection "${ssh}"`}`.replace(/'/g, "''");
+  // The flags bare and every value in double quotes.
+  const line = [`"${process.execPath}"`, `"${daemonMain}"`, ...words.map((w) => (w.startsWith('--') ? w : `"${w}"`))].join(' ').replace(/'/g, "''");
   const script =
     `$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }; ` +
     `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${line}'; ProcessStartupInformation = $si }; ` +

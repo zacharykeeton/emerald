@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SessionInfo, SessionKind, SessionState } from './session.ts';
-import { COMPACT_BUFFER_TOKENS, IDLE_COMPACT_AFTER_MS, IDLE_COMPACT_MIN_TOKENS, NEEDS_INPUT_WORD, activityText, idleClock, idleClockTitle, commandText, compactPercent, contextPercentText, contextText, contextTitle, contextWords, describeState, elapsedText, formatTokens, hasState, modelEffortWords, shellCommand, needsInputWords, quietText, resumeTitle, shortModel, stateMarker, titleGlyph, titleText, costText, tokensDetail, tokensFigures, tokensLines, tokensParts, tokensRowText, tokensText, waitingDetail, waitingOnText, workingMotion } from './session-label.ts';
+import { COMPACT_BUFFER_TOKENS, IDLE_COMPACT_AFTER_MS, IDLE_COMPACT_MIN_TOKENS, NEEDS_INPUT_WORD, activityText, idleClock, idleClockTitle, commandText, compactPercent, contextPercentText, contextText, contextTitle, contextWords, describeState, elapsedText, formatTokens, hasState, modelEffortWords, shellCommand, needsInputWords, quietText, resumeTitle, shortModel, stateMarker, titleGlyph, titleText, costText, tokensDetail, tokensFigures, tokensLines, tokensParts, tokensRowText, tokensText, waitingDetail, waitingOnText, wasCutOff, workingMotion } from './session-label.ts';
 
 const ALL_STATES: SessionState[] = ['starting', 'idle', 'working', 'needs-input', 'done', 'errored', 'exited'];
 
@@ -364,4 +364,28 @@ test('describeState: asleep, waking, a failed wake and a woken session say the p
   assert.equal(describeState({ ...session('claude', 'idle'), sleep: woke }, now).detail, 'Woke 1m ago after 2h asleep; what lived in the process and not in the transcript is gone.');
   assert.equal(describeState({ ...session('claude', 'done'), sleep: woke }, now).detail, 'Claude finished a turn and nobody has looked yet. Woke 1m ago after 2h asleep; what lived in the process and not in the transcript is gone.');
   assert.equal(describeState(session('claude', 'idle'), now).detail, null, 'a session that never slept is unchanged');
+});
+
+test('describeState: a session a stop cut off says so in done\'s tone, and an unread done one reads as it did (M9 fix 1274)', () => {
+  const now = 10 * 3600_000;
+  const cut = (was: 'working' | 'waiting' | 'needs-input' | 'done', tasks = 0): SessionInfo => ({ ...session('claude', 'done', 'bound'), cutOff: { was, tasks } });
+  const said = (s: SessionInfo) => describeState(s, now);
+  assert.deepEqual(said(cut('working')), { text: 'cut off', detail: 'emmerd restarted while Claude was mid-turn. The turn ended there, and nothing has been sent since. Send a prompt to carry on.', tone: 'done' });
+  assert.equal(said(cut('waiting', 2)).detail, 'emmerd restarted while Claude was waiting on 2 background tasks. They ended with it, and nothing has been sent since. Send a prompt to carry on.');
+  assert.equal(said(cut('waiting', 1)).detail, 'emmerd restarted while Claude was waiting on 1 background task. It ended with it, and nothing has been sent since. Send a prompt to carry on.');
+  assert.equal(said(cut('waiting', 0)).detail, 'emmerd restarted while Claude was waiting on background tasks. They ended with it, and nothing has been sent since. Send a prompt to carry on.');
+  assert.equal(said(cut('needs-input')).detail, 'emmerd restarted while Claude was waiting on your answer. The question went with it, and nothing has been sent since. Send a prompt to carry on.');
+  assert.deepEqual(said(cut('done')), { text: 'done', detail: 'Claude finished a turn and nobody has looked yet.', tone: 'done' });
+  assert.equal(said({ ...cut('working'), state: 'starting' }).text, 'starting', 'the word waits for the SessionStart');
+
+  const at = now - 3 * 3600_000;
+  const asleep: SessionInfo = { ...cut('working'), state: 'asleep', stateSince: at, sleep: { at, from: 'done', by: 'count', wokeAt: null, failed: null } };
+  assert.ok(said(asleep).detail?.endsWith('It was cut off by a restart before it slept and you have not looked at it yet.'));
+  assert.ok(said({ ...asleep, cutOff: { was: 'done', tasks: 0 } }).detail?.endsWith('It finished before it slept and you have not looked at it yet.'));
+
+  assert.deepEqual(stateMarker(cut('working')), { glyph: '·', tone: 'done' }, 'a tick would say it finished');
+  assert.deepEqual(stateMarker(cut('done')), { glyph: '✓', tone: 'done' });
+  assert.equal(wasCutOff(cut('waiting', 2)), true);
+  assert.equal(wasCutOff(cut('done')), false);
+  assert.equal(wasCutOff(session('claude', 'done', 'bound')), false);
 });

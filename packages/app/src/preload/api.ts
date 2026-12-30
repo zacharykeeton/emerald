@@ -1205,10 +1205,15 @@ export interface EmeraldApi {
   // setup ends failed with the line cancelled.
   hostCancelSetup(name: string): Promise<void>;
   // M9 fix 1165: the banner's Restart for a host whose daemon runs another
-  // kit: stopped over its own line, then contacted again at once.
+  // kit: stopped over its own line, then contacted again at once; the
+  // sessions the stop ended resume by themselves (M9 fix 1275).
   hostRestart(name: string): Promise<void>;
-  // M9 fix 1257: a loopback port on the host forwarded to one here over a second ssh, its local port answered; kept until the connection drops.
+  // M9 fix 1257: a loopback port on the host forwarded to one here over a second ssh, its local port answered; kept until the connection drops or it is stopped by hand.
   hostForward(name: string, target: 'localhost' | '127.0.0.1' | '[::1]', port: number): Promise<{ localPort: number }>;
+  // M9 fix 1285: the host's forwards that are up, by the port on the host; empty when its line is down.
+  hostForwards(name: string): Promise<Array<{ remote: number; local: number }>>;
+  // M9 fix 1285: ends the forward of one port on the host (the remote one); false when there is none.
+  hostForwardStop(name: string, port: number): Promise<boolean>;
   // host names a remote host's daemon (M9 fix 1081); without it a body's
   // sessionId on a host goes there, anything else to this PC's daemon.
   request<K extends RequestType>(type: K, body: Requests[K]['req'], host?: string | null): Promise<Requests[K]['res']>;

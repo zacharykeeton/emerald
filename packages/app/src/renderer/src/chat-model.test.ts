@@ -615,19 +615,19 @@ test('MODEL_CHOICES: the aliases in order, each one /model takes on Claude Code 
 
 // M9 fix 786: the model menu ticks the session's model, or shows it first.
 test('modelItems: a listed name ticks its row; an unlisted one comes first, ticked, as Current model', () => {
-  const listed = modelItems('Sonnet 5.5', MODEL_CHOICES);
+  const listed = modelItems('Sonnet 5.6', MODEL_CHOICES);
   assert.equal(listed.length, 6);
-  assert.deepEqual(listed.filter((r) => r.checked).map((r) => r.name), ['Sonnet 5.5']);
+  assert.deepEqual(listed.filter((r) => r.checked).map((r) => r.name), ['Sonnet 5.6']);
   assert.ok(listed.every((r) => typeof r.alias === 'string'));
   const unlisted = modelItems('Opus 9.9', MODEL_CHOICES);
   assert.equal(unlisted.length, 7);
   assert.deepEqual(unlisted[0], { alias: null, name: 'Opus 9.9', line: 'Current model', checked: true });
   assert.ok(unlisted.slice(1).every((r) => !r.checked));
   assert.deepEqual(unlisted.slice(1).map((r) => r.name), MODEL_CHOICES.map((c) => c.name));
-  // No family tick: a newer Opus is not Opus 5.5.
-  const newer = modelItems('Opus 5.6', MODEL_CHOICES);
-  assert.equal(newer[0]!.name, 'Opus 5.6');
-  assert.equal(newer.find((r) => r.name === 'Opus 5.5')!.checked, false);
+  // No family tick: a newer Opus is not Opus 5.6.
+  const newer = modelItems('Opus 5.7', MODEL_CHOICES);
+  assert.equal(newer[0]!.name, 'Opus 5.7');
+  assert.equal(newer.find((r) => r.name === 'Opus 5.6')!.checked, false);
   const fable = modelItems('Fable 5.2', MODEL_CHOICES);
   assert.equal(fable.length, 6);
   assert.deepEqual(fable.filter((r) => r.checked).map((r) => r.name), ['Fable 5.2']);

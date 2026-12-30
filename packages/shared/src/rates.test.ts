@@ -19,7 +19,7 @@ test('M9 fix 154: the rate table prices each part of the sum and the uncached fi
   assert.equal(ratesFor('claude-sonnet-4-5'), null, 'an older model is not the family whose number it ends with');
   assert.equal(ratesFor('Some Model 9'), null);
   assert.equal(ratesFor(null), null);
-  assert.equal(MODEL_RATES.length, 9);
+  assert.equal(MODEL_RATES.length, 11);
   // M9 fix 444: Opus 5.5's row, and its id form the same way Fable 5.1
   // and Haiku 4.5 need theirs; "opus 5.5" must not read as "opus 5"
   // whichever row comes first in the table.
@@ -125,4 +125,17 @@ test('M9 fix 1149: Fable 5.2, Sonnet 5.5 and Haiku 5.5 have the catalog rows, an
   assert.equal(ratesFor('claude-sonnet-5')?.family, 'Sonnet 5');
   assert.equal(ratesFor('Haiku 5.5')?.fresh, 0.1);
   assert.equal(ratesFor('Fable 5.1')?.family, 'Fable 5.1', 'an older row still prices');
+});
+
+test('Opus 5.6 and Sonnet 5.6 have rows of their own, by name and by id', () => {
+  for (const m of ['Opus 5.6 (1M context)', 'claude-opus-5-6']) {
+    const o = ratesFor(m);
+    assert.equal(o?.family, 'Opus 5.6', m);
+    assert.deepEqual([o?.fresh, o?.cacheWrite, o?.cacheWrite1h, o?.cacheRead, o?.output], [4, 5, 8, 0.2, 20]);
+  }
+  for (const m of ['Sonnet 5.6', 'claude-sonnet-5-6']) {
+    const s = ratesFor(m);
+    assert.equal(s?.family, 'Sonnet 5.6', m);
+    assert.deepEqual([s?.fresh, s?.cacheWrite, s?.cacheWrite1h, s?.cacheRead, s?.output], [2, 2.5, 4, 0.1, 10]);
+  }
 });

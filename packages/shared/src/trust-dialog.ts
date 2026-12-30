@@ -10,10 +10,38 @@ export interface TrustDialog {
   options: { label: string; pick: 'yes' | 'no'; pointer: boolean }[];
   // The dialog drew a folder path under its Accessing workspace heading, left out of lines; the cards draw the session's own folder in its place, after lines[0] (M9 fix 847).
   pathDropped: boolean;
+  // M9 fix 1280: the question the reworded dialog opens with, null on the older shape.
+  question: string | null;
+  // The folder that dialog names, which is what a Yes would trust: the repository's root under a repository question, not the session's folder. Null on the older shape, or when it could not be read.
+  path: string | null;
 }
 
-const YES = 'Yes, I trust this folder';
-const NO = ['No, exit', 'No, continue without these permissions'];
+// M9 fix 1280: by 2.1.353 Claude Code had reworded the dialog, and it asks
+// about the repository where the folder sits inside one. The older words stay
+// on the lists, since a remote host runs a Claude Code of its own. A longer
+// label comes before the shorter one it starts with, which a wrapped label's
+// first rows would otherwise match. The first and last of YES and the last
+// two of NO are in 2.1.358's bundle and were never seen drawn.
+const YES = [
+  'Yes, I trust this folder and its repository',
+  'Yes, I trust this repository and my home folder',
+  'Yes, I trust this repository',
+  'Yes, I trust this folder',
+  'Yes, trust every listed worktree',
+];
+const NO = [
+  'No, exit',
+  'No, continue without these permissions',
+  'No, continue without its permissions',
+  "No, continue without this folder's plugins and agent hooks",
+  'No, continue without trusting the repository',
+];
+// The reworded dialog's first line, which says what a Yes covers.
+const FOLDER_QUESTION = 'Trust this folder?';
+const QUESTIONS = [FOLDER_QUESTION, 'Trust this repository?', 'Trust this repository and your home folder?'];
+// The row under a repository's path in a worktree, and under the home
+// folder's repository, naming the session's own folder.
+const OPENED_FROM = 'Opened from ';
 
 // A row without the frame's glyphs around it.
 function unframed(row: string): string {
@@ -92,9 +120,100 @@ function besideRun(rows: readonly string[], other: Run, find: (at: number, stop:
 
 const HEADING = 'Accessing workspace:';
 
-export function trustDialog(rows: readonly string[]): TrustDialog | null {
+// M9 fix 1280: a path as compared, so one drawn with forward slashes, in
+// another case or wrapped over rows still equals the session's folder.
+const samePath = (text: string): string => squash(text).replaceAll('/', '\\').toLowerCase();
+
+// The last row of the run from `at` that spells `want` as a path, else null.
+function pathRun(rows: readonly string[], at: number, stop: number, want: string): number | null {
+  const goal = samePath(want);
+  let got = '';
+  for (let i = at; i < stop; i++) {
+    got += samePath(unframed(rows[i]!));
+    if (got === goal) return i;
+    if (!goal.startsWith(got)) return null;
+  }
+  return null;
+}
+
+// The folder, then each of its parents, longest first: a repository question
+// names the repository's root, which is one of them unless the folder is a
+// worktree.
+function withParents(folder: string): string[] {
+  const out = [folder];
+  for (let at = folder.length - 1; at > 0; at--) if (/[\\/]/.test(folder[at]!)) out.push(folder.slice(0, at));
+  return out;
+}
+
+// M9 fix 1280: the folder the reworded dialog names, and the last row of it.
+// It is matched against the session's folder first, which joins a wrapped
+// path and gives it in the session's spelling. A path too long for its row
+// is drawn with a gutter (` │ `) on every row, so a match whose next row
+// still carries it is only the start of a longer path, a parent of the
+// session's folder, and would name the wrong one. With no match, a path
+// without the gutter is whole and is taken as drawn, and one with it stays
+// in the text, where all of its rows can be read.
+function readPath(rows: readonly string[], at: number, stop: number, question: string, folder: string | undefined): { path: string; end: number } | null {
+  if (folder !== undefined) {
+    for (const dir of question === FOLDER_QUESTION ? [folder] : withParents(folder)) {
+      const end = pathRun(rows, at, stop, dir);
+      if (end === null) continue;
+      const under = end + 1 < stop ? rows[end + 1]! : '';
+      if (under.trimStart().startsWith('│') && !unframed(under).startsWith(OPENED_FROM)) continue;
+      return { path: dir, end };
+    }
+  }
+  const row = rows[at]!;
+  if (row.trimStart().startsWith('│')) return null;
+  const text = unframed(row);
+  // At a few columns the path's middle is cut out (`C:\…in` at 8); a folder
+  // question is always about the session's own folder.
+  return { path: question === FOLDER_QUESTION && folder !== undefined && text.includes('…') ? folder : text, end: at };
+}
+
+// M9 fix 1280: the reworded dialog from under its question to its options.
+// The path that was read is its own field and out of the lines, so the text
+// under it is never joined to it. `Opened from <folder>` is put back whole
+// with a blank after it, since a short pane draws none before the sentence
+// that follows.
+function underQuestion(rows: readonly string[], from: number, stop: number, question: string, folder: string | undefined): Omit<TrustDialog, 'options'> {
+  const lines: string[] = [];
+  let at = from;
+  while (at < stop && unframed(rows[at]!) === '') at++;
+  const read = at < stop ? readPath(rows, at, stop, question, folder) : null;
+  if (read !== null) {
+    at = read.end + 1;
+    if (folder !== undefined && at < stop) {
+      const end = pathRun(rows, at, stop, OPENED_FROM + folder);
+      if (end !== null) {
+        lines.push(OPENED_FROM + folder, '');
+        at = end + 1;
+      }
+    }
+  }
+  for (let i = at; i < stop; i++) {
+    const text = unframed(rows[i]!);
+    if (text === '' && (lines.length === 0 || lines[lines.length - 1] === '')) continue;
+    lines.push(text);
+  }
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  return { lines, pathDropped: read !== null, question, path: read?.path ?? null };
+}
+
+// `folder` is the session's own folder, which the path is matched against
+// (M9 fix 1280); a caller that only asks whether the dialog is up passes none.
+export function trustDialog(rows: readonly string[], folder?: string): TrustDialog | null {
   let yes: Run | null = null;
-  for (let i = rows.length - 1; i >= 0 && yes === null; i--) yes = wrappedRun(rows, i, YES, 'whole', optionText);
+  let yesLabel = YES[0]!;
+  for (let i = rows.length - 1; i >= 0 && yes === null; i--) {
+    for (const label of YES) {
+      yes = wrappedRun(rows, i, label, 'whole', optionText);
+      if (yes !== null) {
+        yesLabel = label;
+        break;
+      }
+    }
+  }
   if (yes === null) return null;
   const y = yes;
   let noLabel = NO[0]!;
@@ -113,7 +232,7 @@ export function trustDialog(rows: readonly string[]): TrustDialog | null {
   // TUI broke inside reads with a space in it; the pointer sits on an
   // option's first row.
   const order = no.start < y.start ? [no, y] : [y, no];
-  const options = order.map((run) => ({ label: run === y ? YES : noLabel, pick: (run === y ? 'yes' : 'no') as 'yes' | 'no', pointer: unframed(rows[run.start]!).startsWith('❯') }));
+  const options = order.map((run) => ({ label: run === y ? yesLabel : noLabel, pick: (run === y ? 'yes' : 'no') as 'yes' | 'no', pointer: unframed(rows[run.start]!).startsWith('❯') }));
   const first = order[0]!.start;
   let start = -1;
   // The heading's last row: the path is read from under it.
@@ -129,6 +248,11 @@ export function trustDialog(rows: readonly string[]): TrustDialog | null {
       start = i;
       heading = run.end;
       break;
+    }
+    // The reworded dialog (M9 fix 1280), read apart from the older one.
+    for (const q of QUESTIONS) {
+      const asked = wrappedRun(rows, i, q, 'whole');
+      if (asked !== null) return { ...underQuestion(rows, asked.end + 1, first, q, folder), options };
     }
   }
   if (start < 0) {
@@ -167,7 +291,7 @@ export function trustDialog(rows: readonly string[]): TrustDialog | null {
     lines.push(text);
   }
   while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  return { lines, options, pathDropped };
+  return { lines, options, pathDropped, question: null, path: null };
 }
 
 // M9 fix 881: the dialog's text as paragraphs, each run of rows the TUI
@@ -180,9 +304,11 @@ export function trustDialog(rows: readonly string[]): TrustDialog | null {
 // on. The heading is put back whole, never a row, so it is left out of the
 // widest and never joins. A paragraph whose last row is exactly full joins
 // the next one, since no trailing space is drawn after its last word; that
-// is the shape left.
+// is the shape left. A line starting `Opened from ` is put back whole too,
+// and is treated as the heading is (M9 fix 1280).
+const putBackWhole = (line: string): boolean => line === HEADING || line.startsWith(OPENED_FROM);
 export function trustParagraphs(lines: readonly string[]): string[] {
-  const widest = Math.max(0, ...lines.filter((l) => l !== HEADING).map((l) => l.length));
+  const widest = Math.max(0, ...lines.filter((l) => !putBackWhole(l)).map((l) => l.length));
   const out: string[] = [];
   let run: string[] = [];
   const close = () => {
@@ -199,7 +325,7 @@ export function trustParagraphs(lines: readonly string[]): string[] {
     }
     const before = i > 0 ? lines[i - 1]! : '';
     const after = i + 1 < lines.length ? lines[i + 1]! : '';
-    const wrappedSpace = before !== '' && before !== HEADING && before.length === widest && after !== '';
+    const wrappedSpace = before !== '' && !putBackWhole(before) && before.length === widest && after !== '';
     if (!wrappedSpace) close();
   }
   close();

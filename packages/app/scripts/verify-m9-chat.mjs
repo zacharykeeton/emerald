@@ -105,7 +105,7 @@ process.env['EMERALD_PIPE'] ??= '\\\\.\\pipe\\emmerd-verify-m9-chat';
 const { CTRL, SHIFT, blockRunner, clickNewShell, emeraldHome, expect, freshPort, getLayout, getTabs, hoverForCard, killTree, launch, leaves, railAtOldWidth, repoRoot, sleep, step, stopDaemon, zreq } = await import('./cdp.mjs');
 
 const { block, blocksRun, partial } = blockRunner([
-  { name: 'stub', fixes: ['689', '830'], needs: [] },
+  { name: 'stub', fixes: ['689', '830', '1283', '1284'], needs: [] },
   { name: 'ask', fixes: ['690'], needs: ['stub'] },
   { name: 'ask-allow', fixes: ['1199'], needs: ['stub'] },
   { name: 'footer', fixes: ['713', '715', '743', '744', '745', '799'], needs: ['stub'] },
@@ -140,7 +140,7 @@ const { block, blocksRun, partial } = blockRunner([
   { name: 'mod-ask', fixes: ['774', '775'], needs: [] },
   { name: 'notes', fixes: ['805'], needs: [] },
   { name: 'copy', fixes: ['806', '849', '882', '1047'], needs: ['notes'] },
-  { name: 'trust', fixes: ['808', '847', '881'], needs: [] },
+  { name: 'trust', fixes: ['808', '847', '881', '1280'], needs: [] },
   { name: 'remote', fixes: ['889', '890', '923'], needs: [] },
   { name: 'notices', fixes: ['1211'], needs: [] },
   { name: 'narrow', fixes: ['1147'], needs: [] },
@@ -424,6 +424,132 @@ try {
     await s.waitFor(`!${q('.empty-opens')}`, 'no pair under Shell');
     step('fix 689 (a): the opens-on pair shows under Claude session alone, Terminal by default, each click remembered');
 
+    // M9 fix 1283: the model and the effort picked beside it. The starts here
+    // are a real claude at the trust dialog of a folder nobody has trusted,
+    // so no turn runs and nothing is spent.
+    {
+      const dirs = ['picks-1283', 'picks-1283-b'].map((d) => path.join(emeraldHome, d));
+      for (const d of dirs) fs.mkdirSync(d, { recursive: true });
+      await s.evalJs(`localStorage.setItem('emerald.recentFolders', ${JSON.stringify(JSON.stringify(dirs))})`);
+      await reload();
+      const pickBtn = (which, root = '.empty-pane') => `${root} .empty-model-pick[data-pick="${which}"]`;
+      const pickWords = (root) => s.evalJs(`[...document.querySelectorAll(${JSON.stringify(`${root ?? '.empty-pane'} .empty-model-pick`)})].map((b) => b.dataset.value + '|' + b.textContent)`);
+      const claudeTile = async () => {
+        await s.waitFor(`!!${q('.empty-pane .empty-kind[data-kind="claude"]')} && document.querySelectorAll('.empty-pane .empty-folder').length >= 2`, 'fix 1283: the empty pane with its folders', 15000);
+        await s.evalJs(`${q('.empty-pane .empty-kind[data-kind="claude"]')}.click()`);
+        await s.waitFor(`document.querySelectorAll('.empty-pane .empty-model-pick').length === 2`, 'fix 1283: the model and effort buttons under Claude session');
+      };
+      const selectDir = async (dir) => {
+        await s.evalJs(`[...document.querySelectorAll('.empty-pane .empty-folder')].find((b) => b.dataset.folder === ${JSON.stringify(dir)}).click()`);
+        await s.waitFor(`${q('.empty-pane .empty-folder[data-selected="true"]')}?.dataset.folder === ${JSON.stringify(dir)}`, `fix 1283: ${path.basename(dir)} selected`);
+      };
+      // By the row's line, since the models' names move with Claude Code.
+      const pickRow = async (which, line, value) => {
+        await s.evalJs(`${q(pickBtn(which))}.click()`);
+        await s.waitFor(`!!${q(`.menu.empty-model-menu[data-menu="start-${which}"]`)}`, `fix 1283: the ${which} menu`);
+        await s.evalJs(`[...document.querySelectorAll('.menu.empty-model-menu .menu-item')].find((b) => b.querySelector('.menu-line')?.textContent === ${JSON.stringify(line)}).click()`);
+        await s.waitFor(`!document.querySelector('.menu.empty-model-menu') && ${q(pickBtn(which))}.dataset.value === ${JSON.stringify(value)}`, `fix 1283: ${which} picked as ${JSON.stringify(value)}`);
+      };
+      const storedPicks = () => s.evalJs(`JSON.parse(localStorage.getItem('emerald.startPicks') ?? 'null')`);
+      const startPicked = async () => {
+        await s.waitFor(`${q('.empty-pane .empty-start')}?.disabled === false`, 'fix 1283: Start ready');
+        await s.evalJs(`${q('.empty-pane .empty-start')}.click()`);
+        await s.waitFor(`!document.querySelector('.empty-pane')`, 'fix 1283: the session in the pane', 15000);
+        const all = (await zreq(s, 'session.list', {})).sessions;
+        expect(all.length === 1, `fix 1283: one session, got ${all.length}`);
+        return all[0];
+      };
+      const removePicked = async (id) => {
+        const lay = await getLayout(s);
+        await zreq(s, 'layout.set', { layout: { ...lay, root: { ...lay.root, sessionId: null } } });
+        await zreq(s, 'session.kill', { sessionId: id, remove: true });
+        for (const end = Date.now() + 10000; Date.now() < end && (await zreq(s, 'session.list', {})).sessions.length > 0; ) await sleep(100);
+        expect((await zreq(s, 'session.list', {})).sessions.length === 0, 'fix 1283: the session is off the list');
+      };
+      const norm = (p) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+      const DEFAULTS = '["|Default ▾","|Default ▾"]';
+
+      await claudeTile();
+      await selectDir(dirs[0]);
+      expect(JSON.stringify(await pickWords()) === DEFAULTS, `fix 1283: both buttons at Default, got ${JSON.stringify(await pickWords())}`);
+      await pickRow('model', 'Efficient for routine tasks', 'sonnet');
+      await pickRow('effort', 'Comprehensive implementation with extensive testing', 'high');
+      await selectDir(dirs[1]);
+      expect(JSON.stringify(await pickWords()) === DEFAULTS, `fix 1283: the second folder at Default, got ${JSON.stringify(await pickWords())}`);
+      await selectDir(dirs[0]);
+      const back = await pickWords();
+      expect(back[0].startsWith('sonnet|Sonnet ') && back[1] === 'high|high ▾', `fix 1283: the first folder's picks are back, got ${JSON.stringify(back)}`);
+      expect((await storedPicks()) === null, `fix 1283: nothing is kept before a start, got ${JSON.stringify(await storedPicks())}`);
+      await s.screenshot('m9-chat-picks-1283.png');
+
+      await s.evalJs(`${q('.empty-pane .empty-more')}.click()`);
+      const dialog = '.dialog.new-session';
+      await s.waitFor(`document.querySelectorAll('${dialog} .empty-model-pick').length === 2`, 'fix 1283: the dialog with the two buttons');
+      const inDialog = await pickWords(dialog);
+      expect(JSON.stringify(inDialog.map((w) => w.split('|')[0])) === '["sonnet","high"]', `fix 1283: the picks ride to More…, got ${JSON.stringify(inDialog)}`);
+      await s.evalJs(`${q(pickBtn('model', dialog))}.click()`);
+      await s.waitFor(`!!${q('.menu.empty-model-menu[data-menu="start-model"]')}`, 'fix 1283: the dialog\'s model menu');
+      // Over the backdrop, or a click on a row would close the dialog.
+      const top = await s.evalJs(`(() => { const r = document.querySelector('.menu.empty-model-menu .menu-item').getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('.menu.empty-model-menu') !== null; })()`);
+      expect(top === true, 'fix 1283: the menu is drawn over the dialog');
+      await s.screenshot('m9-chat-picks-dialog-1283.png');
+      await s.key('Escape', 'Escape', 27);
+      await s.waitFor(`!document.querySelector('.menu.empty-model-menu')`, 'fix 1283: Escape closed the menu');
+      await sleep(200);
+      expect(await s.evalJs(`!!${q(dialog)}`), 'fix 1283: and left the dialog up');
+      await s.evalJs(`[...document.querySelectorAll('.dialog .dialog-actions button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
+      await s.waitFor(`!${q(dialog)}`, 'fix 1283: the dialog closed');
+
+      const picked = await startPicked();
+      expect(JSON.stringify(picked.args) === '["--model","sonnet","--effort","high"]', `fix 1283: the start's flags, got ${JSON.stringify(picked.args)}`);
+      const kept = await storedPicks();
+      expect(JSON.stringify(kept) === JSON.stringify([['', norm(dirs[0]), 'sonnet', 'high']]), `fix 1283: the folder's entry, got ${JSON.stringify(kept)}`);
+      // M9 fix 1284: that Claude sits at an unanswered trust dialog, so its
+      // own mod posts nothing; its start and its breakdown are posted here.
+      const postPicked = hookPoster(picked.id, { simId: 'sim-chat-1284', cwd: dirs[0], transcript: path.join(emeraldHome, 'no-1284.jsonl') });
+      await postPicked({ hook_event_name: 'SessionStart', source: 'startup' });
+      await waitRecord(picked.id, (r) => r.claudeSessionId === 'sim-chat-1284', 'fix 1284: the start bound', 10000);
+      const usedRow = (name, tokens) => ({ name, tokens, color: 'x', isDeferred: false, kind: 'used' });
+      await postPicked({
+        hook_event_name: 'Context',
+        detail: 'summary',
+        breakdown: { categories: [usedRow('System prompt', 3100), usedRow('Memory files', 40000), usedRow('Messages', 900)], totalTokens: 44000, maxTokens: 1000000, rawMaxTokens: 1000000, autocompactSource: 'default', percentage: 4, model: 'claude-opus-5', memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: true, apiUsage: null },
+      });
+      await waitRecord(picked.id, (r) => r.context?.totalTokens === 44000, 'fix 1284: the breakdown on the record', 10000);
+      await s.waitFor(`JSON.parse(localStorage.getItem('emerald.startSizes') ?? '[]').some((e) => e[1] === ${JSON.stringify(norm(dirs[0]))} && e[2] === 43100)`, 'fix 1284: the folder\'s size kept without its messages', 5000);
+      await removePicked(picked.id);
+
+      await claudeTile();
+      await selectDir(dirs[0]);
+      const sizeLine = await s.evalJs(`(() => { const e = ${q('.empty-pane .empty-start-size')}; return e === null ? null : { tokens: e.dataset.tokens, text: e.textContent, chip: e.querySelector('.pane-preview')?.title ?? null }; })()`);
+      expect(sizeLine?.tokens === '43100' && sizeLine.text.startsWith('Last start here loaded 43.1k tokens') && sizeLine.chip === 'A checklist of what this folder loads is still to come', `fix 1284: the line under the start row, got ${JSON.stringify(sizeLine)}`);
+      await s.screenshot('m9-chat-start-size-1284.png');
+      await selectDir(dirs[1]);
+      expect(await s.evalJs(`${q('.empty-pane .empty-start-size')} === null`), 'fix 1284: no line on a folder never measured');
+      await selectDir(dirs[0]);
+      await s.evalJs(`${q('.empty-pane .empty-kind[data-kind="shell"]')}.click()`);
+      await s.waitFor(`!${q('.empty-pane .empty-start-size')}`, 'fix 1284: no line under Shell');
+      await claudeTile();
+      step('fix 1284: a start\'s first breakdown keeps the folder\'s size, and the new pane says 43.1k with its Preview chip under Claude session alone');
+
+      const offered = await pickWords();
+      expect(JSON.stringify(offered.map((w) => w.split('|')[0])) === '["sonnet","high"]', `fix 1283: a new pane offers the folder's picks, got ${JSON.stringify(offered)}`);
+      await pickRow('model', 'Use the default model', '');
+      await pickRow('effort', 'The level Claude Code starts this model on', '');
+      const plain = await startPicked();
+      expect(JSON.stringify(plain.args) === '[]', `fix 1283: Default sends no flag, got ${JSON.stringify(plain.args)}`);
+      expect(JSON.stringify(await storedPicks()) === '[]', `fix 1283: and forgets the folder, got ${JSON.stringify(await storedPicks())}`);
+      await removePicked(plain.id);
+
+      // (b) below starts from one empty pane with Shell picked.
+      await s.evalJs(`for (const k of ['emerald.recentFolders', 'emerald.startPicks', 'emerald.startSizes', 'emerald.emptyPaneKind']) localStorage.removeItem(k)`);
+      await reload();
+      await s.waitFor(`!!document.querySelector('.empty-pane .empty-start')`, 'fix 1283: the empty pane again', 15000);
+      await s.evalJs(`${q('.empty-pane .empty-kind[data-kind="shell"]')}.click()`);
+      await s.waitFor(`!${q('.empty-model')}`, 'fix 1283: no picks under Shell');
+      step('fix 1283: the model and effort picks start a session with their flags, are kept for the folder at the start, ride to More…, and Default sends none');
+    }
+
     // (b) A shell playing Claude, its transcript the fixture.
     fs.mkdirSync(fixtureDir, { recursive: true });
     fs.writeFileSync(fixture, fixtureLines.join('\n') + '\n');
@@ -612,7 +738,7 @@ try {
     await s.key('Escape', 'Escape', 27);
     await s.waitFor(`!${q(paneSel(stubPane) + ' .chat-fallback')}`, 'Escape closed the bar', 2000);
     await sendModel();
-    fs.appendFileSync(fixture, line({ type: 'system', subtype: 'local_command', content: '<local-command-stdout>Kept model as `Opus 5.5`</local-command-stdout>', timestamp: at(80) }) + '\n');
+    fs.appendFileSync(fixture, line({ type: 'system', subtype: 'local_command', content: '<local-command-stdout>Kept model as `Opus 5.6`</local-command-stdout>', timestamp: at(80) }) + '\n');
     await s.waitFor(`!${q(paneSel(stubPane) + ' .chat-fallback')}`, 'the transcript growing closed the bar', 5000);
     await sendModel();
     await s.evalJs(`${q(paneSel(stubPane) + ' .chat-fallback-show')}.click()`);
@@ -890,33 +1016,33 @@ try {
     // pick types /model <alias> or /effort <level> into the stub, which
     // echoes what it reads, with no fallback bar.
     const modelMenu = '.menu.chat-model-menu';
-    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' } });
-    await waitChip('model', 'Opus 5.5');
+    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' } });
+    await waitChip('model', 'Opus 5.6');
     // M9 fix 799: the effort off the status line, before any assistant
     // line: the chip and the Effort row read it, a /model's line moves both
     // at once, and a line with no effort shows the model alone, which
     // leaves the chip as the fix 744 steps below were written for.
     {
       const lit = () => s.evalJs(`[...document.querySelectorAll(${JSON.stringify(modelMenu + ' [data-segments="Effort"] .menu-segment')})].filter((b) => b.dataset.active !== undefined).map((b) => b.textContent)`);
-      await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' }, effort: { level: 'high' } });
-      await waitChip('model', 'Opus 5.5 · high');
+      await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' }, effort: { level: 'high' } });
+      await waitChip('model', 'Opus 5.6 · high');
       await openMenu('model', modelMenu);
       expect(JSON.stringify(await lit()) === '["high"]', `fix 799: high active alone off the status line, got ${JSON.stringify(await lit())}`);
       await escapeMenu(modelMenu);
-      await post({ hook_event_name: 'StatusLine', model: { id: 'claude-sonnet-5-5', display_name: 'Sonnet 5.5' }, effort: { level: 'medium' } });
-      await waitChip('model', 'Sonnet 5.5 · medium');
+      await post({ hook_event_name: 'StatusLine', model: { id: 'claude-sonnet-5-6', display_name: 'Sonnet 5.6' }, effort: { level: 'medium' } });
+      await waitChip('model', 'Sonnet 5.6 · medium');
       await openMenu('model', modelMenu);
       expect(JSON.stringify(await lit()) === '["medium"]', `fix 799: medium active alone after the /model's line, got ${JSON.stringify(await lit())}`);
       await escapeMenu(modelMenu);
-      await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' } });
-      await waitChip('model', 'Opus 5.5');
+      await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' } });
+      await waitChip('model', 'Opus 5.6');
     }
-    step('fix 799: before any assistant line the chip reads Opus 5.5 · high and the Effort row lights high, off the status line; a status line for Sonnet 5.5 at medium moves both at once; a status line with no effort shows the model alone');
+    step('fix 799: before any assistant line the chip reads Opus 5.6 · high and the Effort row lights high, off the status line; a status line for Sonnet 5.6 at medium moves both at once; a status line with no effort shows the model alone');
     fs.appendFileSync(fixture, asstLine([{ type: 'text', text: 'Effort noted.' }], 90, { effort: 'high' }) + '\n');
-    await waitChip('model', 'Opus 5.5 · high', 5000);
+    await waitChip('model', 'Opus 5.6 · high', 5000);
     {
       const title = await s.evalJs(`${q(foot('model'))}.title`);
-      expect(title === 'Opus 5.5 · high: model and effort. A model pick is saved as your default for new sessions, as /model does.', `the model chip's title, got ${JSON.stringify(title)}`);
+      expect(title === 'Opus 5.6 · high: model and effort. A model pick is saved as your default for new sessions, as /model does.', `the model chip's title, got ${JSON.stringify(title)}`);
     }
     await typeRaw(stubId, `foreach ($i in 1..2) { $l = Read-Host; Write-Host ('got ' + $l) }\r`);
     await sleep(500);
@@ -925,16 +1051,16 @@ try {
     await openMenu('model', modelMenu);
     {
       const labels = await s.evalJs(`[...document.querySelectorAll(${JSON.stringify(modelMenu + ' .menu-item .menu-label')})].map((e) => e.textContent.replace(/^✓/, ''))`);
-      const want = ['Model', 'Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan'];
+      const want = ['Model', 'Default', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan'];
       expect(JSON.stringify(labels) === JSON.stringify(want), `the heading and the six models, got ${JSON.stringify(labels)}`);
-      expect(JSON.stringify(await ticked()) === '["Opus 5.5"]', `Opus 5.5 ticked alone, got ${JSON.stringify(await ticked())}`);
+      expect(JSON.stringify(await ticked()) === '["Opus 5.6"]', `Opus 5.6 ticked alone, got ${JSON.stringify(await ticked())}`);
       const segs = await segments();
       expect(JSON.stringify(segs.map((x) => x.word)) === JSON.stringify(['low', 'medium', 'high', 'xhigh', 'max']), `the five effort levels, got ${JSON.stringify(segs)}`);
       expect(JSON.stringify(segs.filter((x) => x.active).map((x) => x.word)) === '["high"]', `high active alone, got ${JSON.stringify(segs)}`);
       const box = await s.evalJs(`(() => { const m = document.querySelector(${JSON.stringify(modelMenu)}).getBoundingClientRect(); const c = ${q(foot('model'))}.getBoundingClientRect(); return { menuBottom: m.bottom, chipTop: c.top }; })()`);
       expect(box.menuBottom <= box.chipTop + 0.5, `the menu opens above the chip, got ${JSON.stringify(box)}`);
     }
-    await pickRow(modelMenu, 'Sonnet 5.5');
+    await pickRow(modelMenu, 'Sonnet 5.6');
     await waitRow((r) => r.startsWith('got /model sonnet'), 'the pick typed /model sonnet', 5000);
     await sleep(1500);
     expect((await s.evalJs(`!!${q(paneSel(stubPane) + ' .chat-fallback')}`)) === false, 'no fallback bar after a model pick');
@@ -942,14 +1068,14 @@ try {
     await s.evalJs(`${q(modelMenu + ' [data-segments="Effort"] .menu-segment[data-value="low"]')}.click()`);
     await s.waitFor(`!document.querySelector(${JSON.stringify(modelMenu)})`, 'the menu gone after the low segment', 3000);
     await waitRow((r) => r.startsWith('got /effort low'), 'the pick typed /effort low', 5000);
-    await waitChip('model', 'Opus 5.5 · low', 2000);
-    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-sonnet-5-5', display_name: 'Sonnet 5.5' } });
-    await waitChip('model', 'Sonnet 5.5 · low');
+    await waitChip('model', 'Opus 5.6 · low', 2000);
+    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-sonnet-5-6', display_name: 'Sonnet 5.6' } });
+    await waitChip('model', 'Sonnet 5.6 · low');
     fs.appendFileSync(fixture, asstLine([{ type: 'text', text: 'Effort changed.' }], 92, { effort: 'medium' }) + '\n');
-    await waitChip('model', 'Sonnet 5.5 · medium', 5000);
+    await waitChip('model', 'Sonnet 5.6 · medium', 5000);
     await openMenu('model', modelMenu);
     {
-      expect(JSON.stringify(await ticked()) === '["Sonnet 5.5"]', `Sonnet 5.5 ticked alone, got ${JSON.stringify(await ticked())}`);
+      expect(JSON.stringify(await ticked()) === '["Sonnet 5.6"]', `Sonnet 5.6 ticked alone, got ${JSON.stringify(await ticked())}`);
       const segs = await segments();
       expect(JSON.stringify(segs.filter((x) => x.active).map((x) => x.word)) === '["medium"]', `medium active alone, got ${JSON.stringify(segs)}`);
     }
@@ -1189,7 +1315,7 @@ try {
       [
         line({ type: 'system', subtype: 'local_command', content: '<command-name>/rename</command-name>\n            <command-message>rename</command-message>\n            <command-args>story time</command-args>', timestamp: at(170), commandRun: { command: 'rename', args: 'story time' } }),
         line({ type: 'system', subtype: 'local_command', content: '<local-command-stdout>Session renamed to: story time</local-command-stdout>', timestamp: at(171) }),
-        line({ type: 'system', subtype: 'local_command', content: '<local-command-stdout>Kept model as `Opus 5.5`</local-command-stdout>', timestamp: at(172) }),
+        line({ type: 'system', subtype: 'local_command', content: '<local-command-stdout>Kept model as `Opus 5.6`</local-command-stdout>', timestamp: at(172) }),
         line({ type: 'system', subtype: 'local_command', content: '<local-command-stdout></local-command-stdout>', timestamp: at(173) }),
         userLine('<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args>medium</command-args>', 174),
         userLine('<local-command-stdout>Set effort level to medium (saved as your default for new sessions): Balanced approach with standard implementation and testing</local-command-stdout>', 175),
@@ -2060,7 +2186,7 @@ try {
       // gets a Current model row first; it is dropped before the compare.
       const rows = await s.evalJs(`[...document.querySelectorAll('.menu.chat-model-menu .menu-item')].map((b) => ({ label: b.querySelector('.menu-label')?.textContent.replace(/^✓/, '') ?? '', line: b.querySelector('.menu-line')?.textContent ?? null }))`);
       const labels = rows.filter((r) => r.line !== 'Current model').map((r) => r.label);
-      const want = ['Model', 'Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan'];
+      const want = ['Model', 'Default', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan'];
       expect(JSON.stringify(labels) === JSON.stringify(want), `the real model menu's rows, got ${JSON.stringify(labels)}`);
       const segs = await s.evalJs(`[...document.querySelectorAll('.menu.chat-model-menu [data-segments="Effort"] .menu-segment')].map((b) => ({ word: b.textContent, active: b.dataset.active !== undefined }))`);
       expect(JSON.stringify(segs.map((x) => x.word)) === JSON.stringify(['low', 'medium', 'high', 'xhigh', 'max']), `the real effort row, got ${JSON.stringify(segs)}`);
@@ -3613,13 +3739,13 @@ try {
     await waitRecord(stubId, (r) => r.command?.state !== 'running', 'fix 976: the Read-Host ended at the prompt', 10000);
     // (b) The digitless shape (overDraft): the pointer on No, the card's
     // Yes sends an Up and an Enter.
-    await typeRaw(stubId, `${draw('Switch model?', 'This conversation is cached for the current model. Switching to Opus 5.5 means the full history gets re-read on your next message.', '  Yes, switch to Opus 5.5', '> No, go back')}; $a = [Console]::ReadKey($true); $b = [Console]::ReadKey($true); cls; Write-Host -NoNewline ('got976 ' + $a.Key + ' ' + $b.Key); Read-Host | Out-Null\r`);
+    await typeRaw(stubId, `${draw('Switch model?', 'This conversation is cached for the current model. Switching to Opus 5.6 means the full history gets re-read on your next message.', '  Yes, switch to Opus 5.6', '> No, go back')}; $a = [Console]::ReadKey($true); $b = [Console]::ReadKey($true); cls; Write-Host -NoNewline ('got976 ' + $a.Key + ' ' + $b.Key); Read-Host | Out-Null\r`);
     await waitRecord(stubId, (r) => r.state === 'needs-input' && r.needsInputReason === 'switch', 'fix 976: the record at needs-input/switch off the digitless dialog', 5000);
     await s.waitFor(`!!${q(cardSel + ' .chat-ask-option[data-key="2"]')}`, 'fix 976: the digitless dialog\'s card with its two options', 10000);
     const b = await readCard();
     console.log(`[verify] fix 976: the digitless dialog's card reads ${JSON.stringify(b)}`);
     expect(b.heading === 'Switch model?', `fix 976: the digitless card's heading, got ${JSON.stringify(b.heading)}`);
-    expect(JSON.stringify(b.labels.map((l) => l.trim())) === JSON.stringify(['Yes, switch to Opus 5.5', 'No, go back']), `fix 976: the digitless card's labels, got ${JSON.stringify(b.labels)}`);
+    expect(JSON.stringify(b.labels.map((l) => l.trim())) === JSON.stringify(['Yes, switch to Opus 5.6', 'No, go back']), `fix 976: the digitless card's labels, got ${JSON.stringify(b.labels)}`);
     expect(JSON.stringify(b.titles) === JSON.stringify(['Sends the arrow keys and Enter to the session', 'Sends the arrow keys and Enter to the session']), `fix 1004: the digitless card's titles say it sends the arrows and Enter, got ${JSON.stringify(b.titles)}`);
     step('fix 976 (b): a Switch model? dialog drawn without digits still offers both options');
     await s.evalJs(`${q(cardSel + ' .chat-ask-option[data-key="1"]')}.click()`);
@@ -3631,7 +3757,7 @@ try {
     await waitRecord(stubId, (r) => r.command?.state !== 'running', 'fix 976: the second Read-Host ended at the prompt', 10000);
     // (c) M9 fix 1004: the same digitless dialog answered from the sidebar's
     // card, which offered only its Cancel before.
-    await typeRaw(stubId, `${draw('Switch model?', 'This conversation is cached for the current model. Switching to Opus 5.5 means the full history gets re-read on your next message.', '  Yes, switch to Opus 5.5', '> No, go back')}; $a = [Console]::ReadKey($true); $b = [Console]::ReadKey($true); cls; Write-Host -NoNewline ('got976 ' + $a.Key + ' ' + $b.Key); Read-Host | Out-Null\r`);
+    await typeRaw(stubId, `${draw('Switch model?', 'This conversation is cached for the current model. Switching to Opus 5.6 means the full history gets re-read on your next message.', '  Yes, switch to Opus 5.6', '> No, go back')}; $a = [Console]::ReadKey($true); $b = [Console]::ReadKey($true); cls; Write-Host -NoNewline ('got976 ' + $a.Key + ' ' + $b.Key); Read-Host | Out-Null\r`);
     await waitRecord(stubId, (r) => r.state === 'needs-input' && r.needsInputReason === 'switch', 'fix 1004: the record at needs-input/switch off the digitless dialog', 5000);
     const popSel = `.answer-popover[data-session-id=${JSON.stringify(stubId)}]`;
     const badge1004 = await s.evalJs(`(() => { const el = ${q(badgeSel)}; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
@@ -3644,7 +3770,7 @@ try {
     console.log(`[verify] fix 1004: the sidebar card reads ${JSON.stringify(pop)}`);
     expect(pop.heading === 'Switch model?', `fix 1004: the sidebar card's heading, got ${JSON.stringify(pop.heading)}`);
     expect(JSON.stringify(pop.keys) === JSON.stringify(['1', '2', 'esc']), `fix 1004: the sidebar card's keys, got ${JSON.stringify(pop.keys)}`);
-    expect(JSON.stringify(pop.labels) === JSON.stringify(['Yes, switch to Opus 5.5', 'No, go back']), `fix 1004: the sidebar card's labels, got ${JSON.stringify(pop.labels)}`);
+    expect(JSON.stringify(pop.labels) === JSON.stringify(['Yes, switch to Opus 5.6', 'No, go back']), `fix 1004: the sidebar card's labels, got ${JSON.stringify(pop.labels)}`);
     expect(JSON.stringify(pop.titles) === JSON.stringify(['Sends the arrow keys and Enter to the session', 'Sends the arrow keys and Enter to the session']), `fix 1004: the sidebar card's titles, got ${JSON.stringify(pop.titles)}`);
     await s.evalJs(`${q(popSel + ' .answer-popover-option[data-key="1"]')}.click()`);
     await waitCursorRow(stubId, (row) => row.trim().endsWith('got976 UpArrow Enter'), 'fix 1004: the sidebar card sent an Up and an Enter');
@@ -3671,7 +3797,7 @@ try {
         "'  This conversation is cached for the current model. Switching to Opus'",
         "'  5.5 means the full history gets re-read.'",
         "''",
-        `('  ' + ${c('276F')} + ' 1. Yes, switch to Opus 5.5')`,
+        `('  ' + ${c('276F')} + ' 1. Yes, switch to Opus 5.6')`,
         "'    2. No, go back'",
         "''",
         `('  enter to confirm ' + ${c('00B7')} + ' esc to cancel')`,
@@ -4572,7 +4698,7 @@ try {
     // Fix 972: a pick, or a `/` command sent from the box, reads Claude's
     // input first. A draft there moves into the box before the command
     // types, and an input past one row refuses with nothing typed.
-    await postSend({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' } });
+    await postSend({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' } });
     const chip972 = SP + ' .chat-chip[data-chip="model"]';
     const menu972 = '.menu.chat-model-menu';
     await s.waitFor(`!!${q(chip972)}`, 'the model chip on the send stub', 5000);
@@ -4765,7 +4891,7 @@ try {
       await s.waitFor(`!${q(chipsMenu)}`, 'the model menu gone', 2000);
     };
     const ticks = (rows) => rows.filter((r) => r.checked === 'true').map((r) => r.label);
-    const listed = ['Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan'];
+    const listed = ['Default', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan'];
     await postChips({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-9-9', display_name: 'Opus 9.9' } });
     await s.waitFor(`${q(modelChip + ' .chat-chip-word')}?.textContent === 'Opus 9.9'`, 'the model chip reading Opus 9.9', 5000);
     await openModel();
@@ -4779,16 +4905,16 @@ try {
       expect((await s.evalJs(`!!${q(chipsMenu)}`)) === true, 'a click on the disabled Current model row leaves the menu open');
     }
     await closeModel();
-    await postChips({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' } });
-    await s.waitFor(`${q(modelChip + ' .chat-chip-word')}?.textContent === 'Opus 5.5'`, 'the model chip reading Opus 5.5', 5000);
+    await postChips({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' } });
+    await s.waitFor(`${q(modelChip + ' .chat-chip-word')}?.textContent === 'Opus 5.6'`, 'the model chip reading Opus 5.6', 5000);
     await openModel();
     {
       const rows = await modelRows();
       expect(JSON.stringify(rows.map((r) => r.label)) === JSON.stringify(['Model', ...listed]), `the heading and the six models alone, got ${JSON.stringify(rows.map((r) => r.label))}`);
-      expect(JSON.stringify(ticks(rows)) === '["Opus 5.5"]', `Opus 5.5 ticked alone, got ${JSON.stringify(ticks(rows))}`);
+      expect(JSON.stringify(ticks(rows)) === '["Opus 5.6"]', `Opus 5.6 ticked alone, got ${JSON.stringify(ticks(rows))}`);
     }
     await closeModel();
-    step('fix 786: a session on Opus 9.9 reads a ticked Current model row first, not pickable, above the six models; on Opus 5.5 the list alone, its row ticked');
+    step('fix 786: a session on Opus 9.9 reads a ticked Current model row first, not pickable, above the six models; on Opus 5.6 the list alone, its row ticked');
 
     // The layout as the block found it: the first pane on its earlier
     // session, which opens on its terminal face.
@@ -4799,7 +4925,7 @@ try {
     // M9 fix 1150: a pick of a family row learns the name the status line
     // shows next, so a Claude Code update that moves the alias renames the
     // row. A shell playing Claude, as the chips block's; the footer block's
-    // Sonnet pick has already learned Sonnet 5.5, so the key starts empty.
+    // Sonnet pick has already learned Sonnet 5.6, so the key starts empty.
     const lay = await getLayout(s);
     const namesPane = leaves(lay)[0].id;
     const before = leaves(lay)[0].sessionId;
@@ -4830,8 +4956,8 @@ try {
     };
     const waitChipWord = (word) => s.waitFor(`${q(chip + ' .chat-chip-word')}?.textContent === ${JSON.stringify(word)}`, `the model chip reading ${word}`, 5000);
     const ticks = (rs) => rs.filter((r) => r.checked === 'true').map((r) => r.label);
-    await postNames({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' } });
-    await waitChipWord('Opus 5.5');
+    await postNames({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' } });
+    await waitChipWord('Opus 5.6');
     await readLoop(namesId, 3, '1150');
     await open();
     await s.evalJs(`[...document.querySelectorAll(${JSON.stringify(menu + ' .menu-item')})].find((b) => b.querySelector('.menu-label')?.textContent.replace(/^✓/, '') === 'Fable 5.2').click()`);
@@ -4867,19 +4993,19 @@ try {
     await open();
     {
       const rs = await rows();
-      const want = ['Model', 'Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.3', 'Opus Plan'];
+      const want = ['Model', 'Default', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5', 'Fable 5.3', 'Opus Plan'];
       expect(JSON.stringify(rs.map((r) => r.label)) === JSON.stringify(want), `the fable row renamed Fable 5.3, got ${JSON.stringify(rs.map((r) => r.label))}`);
       expect(JSON.stringify(ticks(rs)) === '["Fable 5.3"]', `Fable 5.3 ticked alone, got ${JSON.stringify(ticks(rs))}`);
       expect(rs.every((r) => r.line !== 'Current model'), `no Current model row, got ${JSON.stringify(rs)}`);
     }
     await close();
-    await postNames({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' } });
-    await waitChipWord('Opus 5.5');
+    await postNames({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' } });
+    await waitChipWord('Opus 5.6');
     await open();
     {
       const rs = await rows();
       expect(rs.some((r) => r.label === 'Fable 5.3'), `the Fable 5.3 row kept with no pick, got ${JSON.stringify(rs.map((r) => r.label))}`);
-      expect(JSON.stringify(ticks(rs)) === '["Opus 5.5"]', `Opus 5.5 ticked alone, got ${JSON.stringify(ticks(rs))}`);
+      expect(JSON.stringify(ticks(rs)) === '["Opus 5.6"]', `Opus 5.6 ticked alone, got ${JSON.stringify(ticks(rs))}`);
     }
     await close();
     step('fix 1150: a pick of Fable followed by a status line naming Fable 5.3 renames the row and ticks it, with no Current model row, and the name is kept per profile');
@@ -4956,8 +5082,8 @@ try {
     };
 
     // 1. The hover over the words still opens the context card.
-    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' }, effort: { level: 'high' } });
-    await waitWords('Opus 5.5 · high');
+    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' }, effort: { level: 'high' } });
+    await waitWords('Opus 5.6 · high');
     const card = `.context-popover[data-session-id=${JSON.stringify(id)}]`;
     await hoverForCard(s, words, card, 'fix 1223: the context card over the words');
     await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 300 });
@@ -4974,9 +5100,9 @@ try {
       expect(!(await s.evalJs(`!!document.querySelector('.menu.chat-model-menu')`)), 'no chat model menu');
       expect(pinned !== 'pinned', `the card not pinned by the click on the words, got ${pinned}`);
       expect(r.top >= spanBottom - 0.5, `the menu under the words, top ${r.top} against the words' bottom ${spanBottom}`);
-      const want = ['Model', 'Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan'];
+      const want = ['Model', 'Default', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan'];
       expect(JSON.stringify(r.rows.map((x) => x.label)) === JSON.stringify(want), `the rows, got ${JSON.stringify(r.rows.map((x) => x.label))}`);
-      expect(JSON.stringify(r.rows.filter((x) => x.checked === 'true').map((x) => x.label)) === '["Opus 5.5"]', `Opus 5.5 ticked alone, got ${JSON.stringify(r.rows)}`);
+      expect(JSON.stringify(r.rows.filter((x) => x.checked === 'true').map((x) => x.label)) === '["Opus 5.6"]', `Opus 5.6 ticked alone, got ${JSON.stringify(r.rows)}`);
       expect(JSON.stringify(r.segs.map((x) => x.word)) === JSON.stringify(['low', 'medium', 'high', 'xhigh', 'max']), `the five segments, got ${JSON.stringify(r.segs)}`);
       expect(JSON.stringify(r.segs.filter((x) => x.active).map((x) => x.word)) === '["high"]', `high alone lit, got ${JSON.stringify(r.segs)}`);
       expect(r.rows.every((x) => !x.disabled) && r.segs.every((x) => !x.disabled), `nothing disabled, got ${JSON.stringify(r)}`);
@@ -4988,19 +5114,19 @@ try {
     await s.waitFor(`${q(anchor)}?.dataset.popoverOpen === 'pinned'`, 'the card pinned by a click on the reading', 3000);
     await s.key('Escape', 'Escape', 27);
     await s.waitFor(`!document.querySelector('.context-popover')`, 'the pinned card closed', 3000);
-    step('fix 1223: a click on the words opens the model and effort menu under them, Opus 5.5 and high lit, and a click on the reading still pins the card');
+    step('fix 1223: a click on the words opens the model and effort menu under them, Opus 5.6 and high lit, and a click on the reading still pins the card');
 
     // 3. Picks type /model and /effort into the session.
     await readLoop(id, 4, '1223');
     await open();
-    await pickRow('Sonnet 5.5');
+    await pickRow('Sonnet 5.6');
     await waitRow('got /model sonnet', 'fix 1223: the Sonnet pick typed');
     expect(!(await s.evalJs(`!!${q(note)}`)), `no pane note on a clean pick, got ${JSON.stringify(await s.evalJs(`${q(note)}?.textContent ?? null`))}`);
     await open();
     await s.evalJs(`${q(menu + ' .menu-segment[data-value="low"]')}.click()`);
     await s.waitFor(`!${q(menu)}`, 'the menu gone after low', 3000);
     await waitRow('got /effort low', 'fix 1223: the low pick typed');
-    step('fix 1223: a pick of Sonnet 5.5 and of low from the title type /model sonnet and /effort low into the session');
+    step('fix 1223: a pick of Sonnet 5.6 and of low from the title type /model sonnet and /effort low into the session');
 
     // 4. The learned name is shared with the chat (fix 1222's one module).
     await open();
@@ -5021,8 +5147,8 @@ try {
     }
     await close();
     await s.evalJs(`localStorage.removeItem('emerald.modelNames')`);
-    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' }, effort: { level: 'high' } });
-    await waitWords('Opus 5.5 · high');
+    await post({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' }, effort: { level: 'high' } });
+    await waitWords('Opus 5.6 · high');
     await typeRaw(id, '\x03');
     await sleep(500);
     step("fix 1222: the title's Fable pick learns Fable 5.3 off the status line, in the key the chat reads");
@@ -5140,7 +5266,7 @@ try {
     await toChat(pmPane);
     await s.evalJs(`${q(paneSel(pmPane) + ' .chat-chip[data-chip="model"]')}.click()`);
     await s.waitFor(`!!document.querySelector('.menu.chat-model-menu')`, 'fix 1237: the chat model menu', 3000);
-    await s.evalJs(`[...document.querySelectorAll('.menu.chat-model-menu .menu-item')].find((b) => b.querySelector('.menu-label')?.textContent.replace(/^✓/, '') === 'Sonnet 5.5').click()`);
+    await s.evalJs(`[...document.querySelectorAll('.menu.chat-model-menu .menu-item')].find((b) => b.querySelector('.menu-label')?.textContent.replace(/^✓/, '') === 'Sonnet 5.6').click()`);
     try {
       await s.waitFor(`${q(paneSel(pmPane) + ' .chat-hint')}?.textContent === ${JSON.stringify(refusal1237)}`, "fix 1237: the chat's hint on the chip's pick", 4000);
     } catch (err) {
@@ -5673,12 +5799,21 @@ try {
     const cardSel = FP + ' .chat-ask-step[data-kind="trust"]';
     await s.waitFor(`${q(cardSel)}?.querySelectorAll('[data-pick]').length === 2`, 'fix 808 (b): the trust card with its two answers', 5000);
     const card808 = () => s.evalJs(`(() => { const c = ${q(cardSel)}; if (!c) return null; return { heading: c.querySelector('.chat-ask-heading')?.textContent ?? null, labels: [...c.querySelectorAll('[data-pick] .chat-ask-label')].map((l) => l.textContent), picks: [...c.querySelectorAll('[data-pick]')].map((b) => b.dataset.pick), pointer: c.querySelector('[data-pointer="true"]')?.dataset.pick ?? null, input: !!c.querySelector('.chat-ask-input'), screen: c.querySelector('.chat-ask-screen')?.textContent ?? null }; })()`);
+    // M9 fix 1280: the installed Claude Code draws one of two dialogs, told
+    // apart by the first row under the rule; the reads that differ take the
+    // shape met, and a third shape is a failure with its rows.
+    const rows1280 = (await screen(trustId)).rows;
+    const first1280 = rows1280.find((x) => x.trim() !== '' && !/^─+$/.test(x.trim()))?.trim() ?? null;
+    expect(first1280 === 'Accessing workspace:' || first1280 === 'Trust this folder?', `fix 1280: a trust dialog of a known shape, its first row ${JSON.stringify(first1280)}, rows ${JSON.stringify(rows1280.filter((x) => x.trim() !== ''))}`);
+    const reworded = first1280 === 'Trust this folder?';
+    console.log(`[verify] fix 1280: the dialog opens with ${JSON.stringify(first1280)}`);
     const c1 = await card808();
     expect(c1.heading === 'Trust this folder?', `fix 808 (b): the card's heading, got ${JSON.stringify(c1.heading)}`);
     expect(JSON.stringify(c1.labels) === JSON.stringify(['No, exit', 'Yes, I trust this folder']), `fix 808 (b): the two answers as drawn, got ${JSON.stringify(c1.labels)}`);
     expect(c1.input === false, 'fix 808 (b): the trust card has no answer box');
     expect(c1.pointer === 'no', `fix 808 (b): the pointer on No, exit as the dialog opens, got ${JSON.stringify(c1.pointer)}`);
-    expect((c1.screen ?? '').startsWith('Accessing workspace:'), `fix 808 (b): the card shows the dialog's text, got ${JSON.stringify(c1.screen)}`);
+    if (reworded) expect(c1.screen !== null && !c1.screen.includes('Trust this folder?'), `fix 1280 (b): the question is the card's heading and not in its text, got ${JSON.stringify(c1.screen)}`);
+    else expect((c1.screen ?? '').startsWith('Accessing workspace:'), `fix 808 (b): the card shows the dialog's text, got ${JSON.stringify(c1.screen)}`);
     expect((await s.evalJs(`${q(FP + ' .chat-box')}?.disabled ?? null`)) === true, 'fix 808 (b): the chat box is disabled while the dialog is up');
     step('fix 808 (b): the trust dialog reads needs input: folder trust, a card with its two answers and no box');
     // M9 fix 847: (1) the box names the trust question; (2) the folder on a
@@ -5708,10 +5843,18 @@ try {
     step('fix 847: the trust card\'s box reads Answer the trust question above, its folder sits on one line cut from the left with the whole path in its title, and the view\'s Escape leaves the dialog up');
     // M9 fix 881: the dialog's text as paragraphs, the safety check one
     // line from Quick safety check: to first., however the TUI wrapped it.
+    // On the reworded dialog the sentence starts its own line, never joined
+    // to the path over it (M9 fix 1280).
     const c881 = await card808();
-    const para881 = (c881.screen ?? '').split('\n').find((l) => l.startsWith('Quick safety check:')) ?? null;
-    expect(para881 !== null && para881.trimEnd().endsWith('first.'), `fix 881: the safety check is one paragraph from Quick safety check: to first., got ${JSON.stringify((c881.screen ?? '').split('\n'))}`);
-    step('fix 881: the trust card draws the dialog\'s text as paragraphs, Quick safety check: to first. on one line');
+    const lines881 = (c881.screen ?? '').split('\n');
+    if (reworded) {
+      expect(lines881.some((l) => l.startsWith('Files here can run code without asking.')), `fix 1280: Files here can run code without asking. starts a line of its own, got ${JSON.stringify(lines881)}`);
+      step('fix 881, on the reworded dialog (fix 1280): the trust card draws the dialog\'s text as paragraphs, Files here can run code without asking. starting its own line under the folder');
+    } else {
+      const para881 = lines881.find((l) => l.startsWith('Quick safety check:')) ?? null;
+      expect(para881 !== null && para881.trimEnd().endsWith('first.'), `fix 881: the safety check is one paragraph from Quick safety check: to first., got ${JSON.stringify(lines881)}`);
+      step('fix 881, on the older dialog: the trust card draws the dialog\'s text as paragraphs, Quick safety check: to first. on one line');
+    }
 
     // (c) The card follows the dialog's pointer, moved in the terminal
     // after the dialog's refuse window.
@@ -5753,6 +5896,40 @@ try {
     await zreq(s, 'session.kill', { sessionId: trustId }).catch(() => {});
     await zreq(s, 'session.remove', { sessionId: trustId }).catch(() => {});
     trustId = null;
+
+    // (e) M9 fix 1280: a Claude in a subfolder of a git repository is asked
+    // about the repository, which read as no dialog at all before. The card
+    // names the root a Yes would trust, not the session's folder; the step
+    // leaves by No, exit, never Yes.
+    if (reworded) {
+      const repo1280 = path.join(trustDir, 'repo');
+      const sub1280 = path.join(repo1280, 'packages', 'one');
+      fs.mkdirSync(sub1280, { recursive: true });
+      execFileSync('git', ['init'], { cwd: repo1280, stdio: 'ignore' });
+      trustId = (await zreq(s, 'session.spawn', { kind: 'claude', cwd: sub1280, cols: 120, rows: 30 })).session.id;
+      await bindPane(firstPane, trustId);
+      await waitRecord(trustId, (r) => r.state === 'needs-input' && r.needsInputReason === 'trust', 'fix 1280 (e): a Claude in a repository\'s subfolder at needs-input/trust', 20000).catch(async (err) => {
+        throw new Error(`${err.message}, rows ${JSON.stringify((await screen(trustId)).rows.filter((x) => x.trim() !== ''))}`);
+      });
+      await s.waitFor(`!!${q(FP + ' .pane-face-toggle')}`, 'fix 1280 (e): the face button on the new session', 10000);
+      await toChat(firstPane);
+      await s.waitFor(`${q(cardSel)}?.querySelectorAll('[data-pick]').length === 2`, 'fix 1280 (e): the trust card with its two answers', 5000);
+      const c1280 = await card808();
+      expect(c1280.heading === 'Trust this repository?', `fix 1280 (e): the card's heading asks about the repository, got ${JSON.stringify(c1280)}`);
+      expect(JSON.stringify(c1280.labels) === JSON.stringify(['No, exit', 'Yes, I trust this repository']), `fix 1280 (e): the two answers as drawn, got ${JSON.stringify(c1280.labels)}`);
+      const title1280 = await s.evalJs(`${q(pathSel847)}?.title ?? null`);
+      expect(title1280 !== null && norm(title1280) === norm(repo1280), `fix 1280 (e): the folder line names the repository's root ${JSON.stringify(repo1280)}, got ${JSON.stringify(title1280)}, the card reads ${JSON.stringify(c1280)}`);
+      await s.screenshot('m9-chat-trust-repository.png');
+      await s.waitFor(`${q(cardSel + ' [data-pick="no"]')}?.disabled === false`, 'fix 1280 (e): No, exit enabled', 3000);
+      // Past the dialog's refuse window, as (c) waits.
+      await sleep(1000);
+      await s.evalJs(`${q(cardSel + ' [data-pick="no"]')}.click()`);
+      await waitRecord(trustId, (r) => r.state === 'exited', 'fix 1280 (e): No, exit ended the session', 10000);
+      await zreq(s, 'session.kill', { sessionId: trustId }).catch(() => {});
+      await zreq(s, 'session.remove', { sessionId: trustId }).catch(() => {});
+      trustId = null;
+      step('fix 1280 (e): in a repository\'s subfolder the card asks Trust this repository?, names the repository\'s root and leaves by No, exit');
+    } else console.log('[verify] note: fix 1280 (e) skipped, the old dialog');
     // The pane back on the session it held, on the current revision.
     const now808 = await getLayout(s);
     await zreq(s, 'layout.set', { layout: { ...now808, root: before808.root, focusedPaneId: before808.focusedPaneId } });
@@ -6073,7 +6250,7 @@ try {
       narrowFixture,
       [asstLine([useOf('e1147', 'Edit', { file_path: narrowFile, old_string: 'a', new_string: 'b' })], 3), resultOf('e1147', 'ok', 4, { toolUseResult: { filePath: narrowFile, structuredPatch: [{ lines: ['-a', '+b'] }] } })].join('\n') + '\n',
     );
-    await postNarrow({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' }, effort: { level: 'medium' } });
+    await postNarrow({ hook_event_name: 'StatusLine', model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' }, effort: { level: 'medium' } });
     await typeRaw(narrowId, `$m = @(('  ' + [char]0x23F8 + ' manual mode on'), ('  ' + [char]0x23F5 + [char]0x23F5 + ' accept edits on (shift+tab to cycle)'), ('  ' + [char]0x23F8 + ' plan mode on (shift+tab to cycle)')); $i = 0; Write-Host $m[0]; while ($i -lt 2) { $k = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown'); if ($k.VirtualKeyCode -eq 9) { $i += 1; Write-Host $m[$i] } }; Write-Host ('tabs ' + $i)\r`);
     const chipsSeen = () => s.evalJs(`[...document.querySelectorAll(${JSON.stringify(NP + ' .chat-chip')})].map((c) => c.dataset.chip + '=' + (c.querySelector('.chat-chip-word')?.textContent ?? ''))`);
     const waitNarrowChip = async (chip, want) => {
@@ -6087,7 +6264,7 @@ try {
     await s.waitFor(`!!${q(NP + ' .chat-chip[data-chip="diff"]')}`, 'the diff chip', 5000).catch(async (err) => {
       throw new Error(`${err.message}: record cwd ${narrowCwd}, chips ${JSON.stringify(await chipsSeen())}`);
     });
-    await waitNarrowChip('model', 'Opus 5.5 · medium');
+    await waitNarrowChip('model', 'Opus 5.6 · medium');
     await waitNarrowChip('mode', 'Manual');
     const geo1147 = () =>
       s.evalJs(`(() => {
@@ -6169,17 +6346,17 @@ try {
     const gb = await geo1147();
     const dnB = drawn(gb).map((k) => k.chip ?? k.cls);
     const leadsB = ['mode', 'model', 'view'].map((c) => byChip(gb, c).lead);
-    expect(JSON.stringify(leadsB) === '["Accept","Opus 5.5","N"]', `fix 1147 (b): the leads, got ${JSON.stringify(leadsB)}`);
+    expect(JSON.stringify(leadsB) === '["Accept","Opus 5.6","N"]', `fix 1147 (b): the leads, got ${JSON.stringify(leadsB)}`);
     expect(['mode', 'model', 'view'].every((c) => byChip(gb, c).rest === 'none' && byChip(gb, c).caret === 'none' && drawn(gb).includes(byChip(gb, c))), `fix 1147 (b): the menu chips drawn with rest and caret none, got ${JSON.stringify(gb.kids.map((k) => [k.chip, k.display, k.rest, k.caret]))}`);
     expect(['rc', 'agents', 'diff'].every((c) => byChip(gb, c) === undefined || byChip(gb, c).display === 'none'), `fix 1147 (b): rc, agents and diff gone, got ${JSON.stringify(dnB)}`);
     expect(dnB.includes('chat-attach') && dnB.includes('chat-hint') && dnB.includes('secondary chat-stop') && gb.sendWord !== 'none', `fix 1147 (b): paperclip, hint, Stop and Send's word drawn, got ${JSON.stringify(dnB)}`);
     expect(insideAll(gb) && gb.stray.length === 0, `fix 1147 (b): every drawn child inside the pane and nothing stray, got ${JSON.stringify({ left: gb.left, right: gb.right, kids: gb.kids.map((k) => [k.chip ?? k.cls, k.display, k.left, k.right]), stray: gb.stray })}`);
     const titlesB = ['mode', 'model', 'view'].map((c) => byChip(gb, c).title);
-    expect(titlesB[0].startsWith('Accept edits: ') && titlesB[1].startsWith('Opus 5.5 · medium: ') && titlesB[2].startsWith('Normal: '), `fix 1147 (b): the titles lead with the full words, got ${JSON.stringify(titlesB)}`);
+    expect(titlesB[0].startsWith('Accept edits: ') && titlesB[1].startsWith('Opus 5.6 · medium: ') && titlesB[2].startsWith('Normal: '), `fix 1147 (b): the titles lead with the full words, got ${JSON.stringify(titlesB)}`);
     const short = rowSum(gb, ['chat-hint']);
     console.log(`[verify] note: fix 1147 short working row at ${Math.round(gb.width)} px: ${widths(gb)}, ${short} px`);
     expect(short <= 320, `fix 1147 (b): the short working row is ${short} px, over the 320 px the CSS assumes; a four-pane row would lose its model chip`);
-    step(`fix 1147 (b): at ${Math.round(gb.width)} px, a four-pane row's width, the mode, model and view chips show Accept, Opus 5.5 and N with their full words in their titles, the model chip whole, the row inside the pane`);
+    step(`fix 1147 (b): at ${Math.round(gb.width)} px, a four-pane row's width, the mode, model and view chips show Accept, Opus 5.6 and N with their full words in their titles, the model chip whole, the row inside the pane`);
     await idle();
 
     // (c) under 320 px.

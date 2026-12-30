@@ -533,7 +533,8 @@ async function updaterHalf() {
   // M9 fix 625: no click may be relayed at all now, so only the state is
   // read; the relay stays covered by pipe-server.test.ts and update.test.ts.
   expect(daemonLog.includes(`update: ${version} installed, ${stub} ready`), "the daemon's log has the ready state");
-  expect(/daemon stops/.test(ready.title) && /Resume/.test(ready.title), `its tooltip says what the restart does to the panes (${ready.title})`);
+  // M9 fix 1259: the sessions come back by themselves, with no Resume to press.
+  expect(/daemon stops/.test(ready.title) && /every session that was running resumes by itself/.test(ready.title), `its tooltip says what the restart does to the panes (${ready.title})`);
   expect(requests.some((r) => new RegExp(`^GET /${stubName.replace(/\./g, '\\.')} 20[06]`).test(r)), `the feed served the installer (${requests.filter((r) => !r.startsWith('GET /latest.yml')).join('; ')})`);
   const pendingFile = path.join(cacheDir, 'pending', stubName);
   expect(fs.existsSync(pendingFile), `the installer landed in the updater's cache at ${pendingFile}`);

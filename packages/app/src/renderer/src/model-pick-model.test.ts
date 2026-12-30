@@ -9,12 +9,12 @@ const isRow = (i: Item): i is MenuItem => 'label' in i;
 const isSegs = (i: Item): i is MenuSegments => 'segments' in i;
 
 test('pickMenuItems: unblocked, the heading, the six rows with the named one ticked and five segments with the shown one lit', () => {
-  const items = pickMenuItems('Opus 5.5', {}, 'high', null, () => {}, () => {});
+  const items = pickMenuItems('Opus 5.6', {}, 'high', null, () => {}, () => {});
   assert.deepEqual(items[0], { heading: 'Model' });
   const rows = items.filter(isRow);
   assert.equal(rows.length, MODEL_CHOICES.length);
-  assert.deepEqual(rows.map((r) => r.label), ['Default', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan']);
-  assert.deepEqual(rows.filter((r) => r.checked).map((r) => r.label), ['Opus 5.5']);
+  assert.deepEqual(rows.map((r) => r.label), ['Default', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5', 'Fable 5.2', 'Opus Plan']);
+  assert.deepEqual(rows.filter((r) => r.checked).map((r) => r.label), ['Opus 5.6']);
   assert.ok(rows.every((r) => r.disabled !== true));
   const segs = items.find(isSegs)!;
   assert.deepEqual(segs.options.map((o) => o.word), [...EFFORT_LEVELS]);
@@ -31,7 +31,7 @@ test('pickMenuItems: an unlisted model comes first as the disabled Current model
 });
 
 test('pickMenuItems: blocked disables every row and segment with the reason as title, the heading untouched', () => {
-  const items = pickMenuItems('Opus 5.5', {}, 'high', AFTER_TURN, () => {}, () => {});
+  const items = pickMenuItems('Opus 5.6', {}, 'high', AFTER_TURN, () => {}, () => {});
   assert.deepEqual(items[0], { heading: 'Model' });
   for (const r of items.filter(isRow)) {
     assert.equal(r.disabled, true);
@@ -46,7 +46,7 @@ test('pickMenuItems: blocked disables every row and segment with the reason as t
 test('pickMenuItems: a row calls onModel with its alias and a segment onEffort with its word', () => {
   const picked: string[] = [];
   const items = pickMenuItems(null, {}, null, null, (a) => picked.push(`m:${a}`), (l) => picked.push(`e:${l}`));
-  items.filter(isRow).find((r) => r.label === 'Sonnet 5.5')!.onClick();
+  items.filter(isRow).find((r) => r.label === 'Sonnet 5.6')!.onClick();
   items.find(isSegs)!.options.find((o) => o.word === 'low')!.onPick();
   assert.deepEqual(picked, ['m:sonnet', 'e:low']);
 });

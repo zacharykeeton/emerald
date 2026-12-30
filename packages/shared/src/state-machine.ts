@@ -1,5 +1,5 @@
 import { isSessionId } from './session.ts';
-import type { ContextBreakdown, ContextWindow, NeedsInputReason, SessionCache, SessionCommit, SessionInfo, SessionKind, SessionSleep, SessionSpan, SessionState, SessionTask, SessionTaskStatus, SessionTokens, SessionTouched, ShellCommand, TeamMember, WaitingTask } from './session.ts';
+import type { ContextBreakdown, ContextWindow, NeedsInputReason, SessionCache, SessionCommit, SessionCutOff, SessionInfo, SessionKind, SessionSleep, SessionSpan, SessionState, SessionTask, SessionTaskStatus, SessionTokens, SessionTouched, ShellCommand, TeamMember, WaitingTask } from './session.ts';
 import { Limits } from './limits.ts';
 import { ackable, folderName, runningKind, staleSince, titleGlyph, titleText } from './session-label.ts';
 import { askInput, askWords, toolPhrase } from './tool-phrase.ts';
@@ -380,6 +380,28 @@ function leave(session: SessionInfo, at: number): SessionInfo {
   return transition(followAutoName(clearTeam(next), null), 'idle', at, null);
 }
 
+// M9 fix 1274: what the daemon's stop writes on a session it ends, null
+// when there was nothing to lose. A mark still there is a second stop
+// before anyone looked, and the first one's word stands. A shell with no
+// Claude, and a Claude still at the trust dialog, have no turn; a row the
+// idle compactor took to working counts as what it was before.
+export function cutOffAtStop(info: SessionInfo): SessionCutOff | null {
+  if (info.cutOff !== undefined) return info.cutOff;
+  if (!isSessionId(info.claudeSessionId)) return null;
+  const was = info.compactFrom?.state ?? info.state;
+  if (was === 'waiting') return { was, tasks: info.waitingOn.length };
+  if (was === 'working' || was === 'needs-input' || was === 'done') return { was, tasks: 0 };
+  return null;
+}
+
+// The same object when there is no mark; a destructure, since a key set to
+// undefined is refused.
+function withoutCutOff(session: SessionInfo): SessionInfo {
+  if (session.cutOff === undefined) return session;
+  const { cutOff: _cutOff, ...rest } = session;
+  return rest;
+}
+
 export function reduce(session: SessionInfo, event: SessionEvent): SessionInfo {
   switch (event.type) {
     case 'hook':
@@ -412,8 +434,9 @@ export function reduce(session: SessionInfo, event: SessionEvent): SessionInfo {
       // way; a Claude's errored waits for the next prompt.
       // A row slept from done is a result nobody looked at (M9 fix 1254):
       // the look ends its pulse and the wake then lands at idle, and the
-      // row stays asleep or waking.
-      if ((session.state === 'asleep' || session.state === 'waking') && session.sleep?.from === 'done') return { ...session, sleep: { ...session.sleep, from: 'idle' } };
+      // row stays asleep or waking. Its cut-off mark goes with the look (M9
+      // fix 1274), as it does from done, in transition.
+      if ((session.state === 'asleep' || session.state === 'waking') && session.sleep?.from === 'done') return { ...withoutCutOff(session), sleep: { ...session.sleep, from: 'idle' } };
       return ackable(session) ? transition(session, 'idle', event.at) : session;
     case 'shell-mark':
       return reduceShellMark(session, event);
@@ -653,7 +676,11 @@ function reduceLiveHook(session: SessionInfo, payload: HookPayload, at: number):
       const woke = transition(clearTeam(next), session.sleep?.from ?? 'idle', at, null);
       return session.sleep ? { ...woke, sleep: { ...session.sleep, wokeAt: at } } : woke;
     }
-    return transition(clearTeam(next), 'idle', at, null);
+    // M9 fix 1274: a session a stop cut off, resumed by itself, lands at
+    // done with its mark, unread until a look. Any other start (a claude
+    // typed fresh into the shell) is not that conversation.
+    if (next.cutOff !== undefined && (payload.source ?? payload.session_start_type) === 'resume') return transition(clearTeam(next), 'done', at, null);
+    return transition(withoutCutOff(clearTeam(next)), 'idle', at, null);
   }
   if (name !== undefined && TEAM_EVENTS.has(name)) return reduceTeam(next, payload, at);
   if (name !== undefined && WORKING_EVENTS.has(name)) {
@@ -661,6 +688,8 @@ function reduceLiveHook(session: SessionInfo, payload: HookPayload, at: number):
     // are history. A prompt with no text (a slash command that expands to
     // nothing) keeps the last one rather than blanking the row.
     if (name === 'UserPromptSubmit') {
+      // The cut-off turn is behind it too (M9 fix 1274).
+      next = withoutCutOff(next);
       const prompt = summarize(payload.prompt);
       // A task notification is Claude Code waking the agent for a finished
       // background task, not a person asking: the row keeps the last thing
@@ -731,6 +760,8 @@ function reduceLiveHook(session: SessionInfo, payload: HookPayload, at: number):
       return transition(next, 'needs-input', at, reason);
     }
     case 'Stop': {
+      // A turn that ran to its end is not the cut-off one (M9 fix 1274).
+      next = withoutCutOff(next);
       if (next.turn && !next.turn.stopped) next = { ...next, turn: { ...next.turn, stopped: true } };
       // A turn that ends with tasks still running is a pause, not a finish:
       // the next task to end wakes the agent, so nobody needs to look yet.
@@ -748,6 +779,7 @@ function reduceLiveHook(session: SessionInfo, payload: HookPayload, at: number):
       return settled.state === 'waiting' && settled.team.some(asksPermission) ? transition(settled, 'needs-input', at, 'agent-permission') : settled;
     }
     case 'StopFailure':
+      next = withoutCutOff(next);
       if (next.turn && !next.turn.stopped) next = { ...next, turn: { ...next.turn, stopped: true } };
       return { ...transition(next, 'errored', at, null), errorType: payload.error ?? payload.error_type ?? 'unknown' };
     case 'SessionEnd':
@@ -1439,7 +1471,10 @@ function placeIn(session: SessionInfo, cwd: unknown): SessionInfo {
 // and so does the transcript's live text (M47) and the tool line with
 // it (M9 fix 79) unless the new state is still mid-turn: a permission prompt pauses the turn, and the row keeps
 // saying what Claude was doing when it asked. Once the turn ends the
-// Stop's lastReply takes the line.
+// Stop's lastReply takes the line. A cut-off mark (M9 fix 1274) goes with
+// any move out of done (a look, an exit, a SessionEnd) but a sleep, whose
+// wake brings the row back to done, and a compaction, whose PostCompact
+// does.
 function transition(session: SessionInfo, state: SessionState, at: number, reason?: NeedsInputReason | null): SessionInfo {
   const next = reason === undefined ? session : { ...session, needsInputReason: reason };
   if (next.state === state) return next;
@@ -1452,5 +1487,9 @@ function transition(session: SessionInfo, state: SessionState, at: number, reaso
   // working; the key is touched only when set, so a session that never
   // had one stays without it.
   const cleared = state !== 'working' && (next.compactFrom ?? null) !== null ? { ...next, compactFrom: null } : next;
-  return { ...cleared, state, stateSince: at, waitingOn: keepList ? next.waitingOn : [], liveReply: midTurn ? next.liveReply : null, liveTool: midTurn ? next.liveTool : null, liveVerb: midTurn ? (next.liveVerb ?? null) : null };
+  // A row compacting from done counts as at done, so an exit or a SessionEnd
+  // mid-compaction takes the mark too.
+  const atDone = next.state === 'done' || next.compactFrom?.state === 'done';
+  const markStays = !atDone || state === 'done' || state === 'asleep' || (state === 'working' && (next.compactFrom ?? null) !== null);
+  return { ...(markStays ? cleared : withoutCutOff(cleared)), state, stateSince: at, waitingOn: keepList ? next.waitingOn : [], liveReply: midTurn ? next.liveReply : null, liveTool: midTurn ? next.liveTool : null, liveVerb: midTurn ? (next.liveVerb ?? null) : null };
 }

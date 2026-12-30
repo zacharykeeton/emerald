@@ -84,7 +84,7 @@ export function outdatedHosts(hosts: ReadonlyMap<string, HostState>): OutdatedHo
 }
 
 export function hostOutdatedText(h: OutdatedHost): string {
-  return `emmerd on ${h.name} runs the ${h.running} kit, and this app ships ${h.ships}. Restart it to get the new features; running sessions on ${h.name} come back as exited and can be resumed.`;
+  return `emmerd on ${h.name} runs the ${h.running} kit, and this app ships ${h.ships}. Restart it to get the new features; running sessions on ${h.name} stop and resume by themselves.`;
 }
 
 // M9 fix 1205 and 1228: what New session's On row says of a host's ssh route: only the one a person would not expect, cmd, which the title explains; the panes are PowerShell either way.

@@ -2,6 +2,34 @@
 
 The notes the app opens after an install, newest batch first. Each section is one batch of fixes, written for someone who was not there: an opening line on the batch and whether the daemon needs a restart, then Highlights, the few changes worth trying first and how to try them, and Details, a paragraph for every other change you can see. Click a heading to fold or unfold its section; the older batches open folded. The longer record of every batch, with the measurements and the gotchas, is kept in the working repository and not published; this file is the short version, and the app's What's New tab shows it (Ctrl+Shift+P, then `what`, brings it back once it has been closed).
 
+## Fixes 1273 to 1285, 2026-12-28
+
+Thirteen fixes: a session that an update interrupts says so when it comes back, a sleeping session takes a paste or an image, the model and effort picked before a Claude starts, the folder trust card working again on Claude Code's new wording, and the ports forwarded from a remote host listed with a stop. Start with the new pane: pick Claude session, then a model and an effort beside `opens on`. The daemon goes to level 90; the update stops the old one, so nothing asks for a restart.
+
+### Highlights
+
+**Pick the model and the effort before you start.** On the new pane, the Claude session tile now has `model` and `effort` buttons beside `opens on`. Default leaves the choice to Claude Code. What you pick is remembered for that folder, and More… has the same two buttons. When you resume a session it comes back on the model it was last using, even if you had changed it with `/model` since; the effort goes back to the one it was started with.
+
+**`cut off`, when an update interrupts a session.** A session that was in the middle of a turn, waiting on its tasks or asking you something when the update stopped it now comes back pulsing green and reading `cut off`, with no chime, until you look at it or send it a prompt. One that had finished and that you had not looked at comes back as done. You will first see this at the next update, not at this one, because it is the old build that stops your sessions.
+
+**Give a sleeping session something and it wakes for it.** Paste into a sleeping session's terminal, or drop or paste an image or a file into its chat box, and it wakes first and takes it once it is up. If the wake fails, nothing is typed and the corner says so. Text you had not sent stays in the chat box when you switch between the terminal and the chat.
+
+**The folder trust card, back.** Claude Code changed the wording of the question it asks in a folder it has not seen, and inside a git repository Emerald no longer recognised it, so the row sat at starting with no card. The card reads both wordings now, asks about the repository when Claude Code does, and names the folder that a Yes would trust.
+
+### Details
+
+**A plain shell stays a plain shell.** After an update, a shell where you had already left Claude comes back as a shell. Before, Emerald typed `claude --resume` into it and started that conversation again.
+
+**How much a folder loads.** Under the new pane's Start button, a line says how many tokens the last Claude started in that folder had loaded before your first prompt: its tools, MCP servers, memory files and skills. It is an estimate and can read a little low. It is marked Preview, since the list of what makes up the figure, with a way to turn parts off, is still to come.
+
+**The ports forwarded from a host.** Click the host's name in a remote pane's title to see the ports you have forwarded from it, each with a stop.
+
+**Restart on a remote host.** When a host's daemon is older than the app, the Restart on its row now brings the host's running sessions back by themselves, as the banner for this computer does. They used to stay exited.
+
+**Waking a session you put to sleep yourself.** If the pane already had the focus, a click in it did nothing. Now it wakes the session, and a key pressed there says `asleep: click to wake`.
+
+**Opus 5.6 and Sonnet 5.6.** The model menus name them, and sessions on them have prices.
+
 ## Fixes 1259 to 1272, 2026-12-18
 
 Fourteen fixes: your sessions come back by themselves after an update, the computer stays awake for a working session once the window is closed, a file dropped on a sleeping session wakes it first, and the cause of a daemon crash found and ended. There is nothing to do for the first one: the update that brought you here already did it, so look down the sidebar. Then start something long, close the window and leave it. The daemon goes to level 89; the update stops the old one, so nothing asks for a restart.

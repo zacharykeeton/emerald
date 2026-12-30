@@ -3,7 +3,7 @@
 // met EPERM, the poster never wrote its log and the daemon took 5.2 s.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { daemonProcessIs, daemonStartFindings, parseCache, parseMainLog, parseStamps, parseWindowProcesses, posterForm, posterLogFindings, whatsNewHeading } from '../../scripts/install-check.mjs';
+import { daemonProcessIs, daemonStartFindings, parseCache, parseMainLog, parseStamps, parseWindowProcesses, posterForm, posterLogFindings, resumedFindings, whatsNewHeading } from '../../scripts/install-check.mjs';
 
 const lines = (...ls: string[]): string => ls.join('\n') + '\n';
 
@@ -250,6 +250,34 @@ test('the poster logs: this install ok, an older install a look, gap-poster.log 
   // Fix 413's reads when install-poster.log is missing are unchanged.
   assert.deepEqual(texts(posterLogFindings(noGap, null, null, ip, gp)), ["look: fix 385's worker (pid 10) did not reach its log"]);
   assert.deepEqual(texts(posterLogFindings(null, null, null, ip, gp)), ['look: C:\\h\\install-poster.log does not exist: the poster never ran to its log']);
+});
+
+test('the freeze after the click reads off will-quit, and where it sat only when the quitting build says', () => {
+  const at = (s: string, msg: string) => `2026-12-19T05:17:${s}Z ${msg}`;
+  const exec = at('48.300', 'updater: Executing: C:\\x\\pending\\Emerald-setup-0.1.1259-arm64.exe with args: --updated,/S,--force-run');
+  const read = (...ls: string[]) => texts(parseMainLog(lines(exec, ...ls))).filter((l) => l.includes('the old window quit'));
+  assert.deepEqual(read(at('58.300', 'will-quit; active resources: Timeout')), [
+    'look: the old window quit 10.0 s after starting the installer (the build that quit logs no `installer spawned` line)',
+  ]);
+  assert.deepEqual(read(at('58.200', 'updater: installer spawned, quitAndInstall returned after 9900 ms'), at('58.300', 'before-quit'), at('58.300', 'will-quit; active resources: Timeout')), [
+    'look: the old window quit 10.0 s after starting the installer (installer spawned, quitAndInstall returned after 9900 ms, before-quit 10.0 s in)',
+  ]);
+  assert.deepEqual(read(at('48.400', 'updater: installer spawned, quitAndInstall returned after 90 ms'), at('49.300', 'will-quit; active resources: Timeout')), [
+    'ok: the old window quit 1.0 s after starting the installer (installer spawned, quitAndInstall returned after 90 ms, no before-quit line)',
+  ]);
+  assert.deepEqual(read(at('49.300', 'single-instance lock held')), []);
+});
+
+test('the sessions an update brought back are counted against the ones live at its stop', () => {
+  const startedAt = Date.parse('2026-12-19T05:18:44.482Z');
+  const older = '2026-12-17T19:41:13.500Z INFO screens kept {"kept":15,"live":15}';
+  const kept = '2026-12-19T05:17:47.931Z INFO screens kept {"kept":8,"live":8}';
+  const back = (n: number) => `2026-12-19T05:18:46.458Z INFO resumed the sessions live at the last stop {"count":${n}}`;
+  assert.deepEqual(texts(resumedFindings(lines(older, kept, back(8)), startedAt)), ['ok: 8 of the 8 sessions live at the last stop came back by themselves']);
+  assert.deepEqual(texts(resumedFindings(lines(kept, back(7)), startedAt)), ['look: 7 of the 8 sessions live at the last stop came back by themselves']);
+  assert.deepEqual(texts(resumedFindings(lines(kept), startedAt)), ['look: 8 sessions were live at the last stop and this daemon resumed none by itself']);
+  assert.deepEqual(texts(resumedFindings(lines(back(8)), startedAt)), []);
+  assert.deepEqual(texts(resumedFindings(null, startedAt)), []);
 });
 
 test("the daemon's start warnings: none is ok, a skipped sessions entry is named, an older start's are not read", () => {

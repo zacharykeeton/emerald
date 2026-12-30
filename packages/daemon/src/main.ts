@@ -59,8 +59,9 @@ async function main(): Promise<void> {
     process.stderr.write(argError + '\n');
     process.exit(64);
   }
-  // Passed by the app alone, for the start after an update's stop or the
-  // banner's Restart (M9 fix 1259); read at the end of this function.
+  // Passed by the app, for the start after an update's stop or the banner's
+  // Restart (M9 fix 1259), and by a host's relay for the host row's Restart
+  // (M9 fix 1275); read at the end of this function.
   const resumeStoppedArg = process.argv.slice(2).includes('--resume-stopped');
   // This process's start time, once (M9 fix 494): daemon.json, the hello
   // and the exit reaper all carry it, so a client that later kills this

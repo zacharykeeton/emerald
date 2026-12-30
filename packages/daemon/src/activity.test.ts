@@ -482,6 +482,21 @@ test('a stretch left open by a daemon that died mid-wait closes where the next l
   assert.deepEqual(a?.debt, [{ from: T0 + 3 * MIN, to: T0 + 9 * MIN, kind: 'unread' }]);
 });
 
+test("a SessionStart into done opens no unread stretch, and a done row's own runs on across it (M9 fix 1274)", () => {
+  const log = new ActivityLog();
+  // a was mid-turn at the stop and comes back cut off.
+  log.record(parseActivityLine(line(T0 + 1 * MIN, 'a', 'UserPromptSubmit', 'idle', 'working', 'one'))!);
+  log.record(parseActivityLine(line(T0 + 5 * MIN, 'a', 'SessionStart', 'starting', 'done'))!);
+  // b had finished unread before it.
+  log.record(parseActivityLine(line(T0 + 1 * MIN, 'b', 'UserPromptSubmit', 'idle', 'working', 'two'))!);
+  log.record(parseActivityLine(line(T0 + 2 * MIN, 'b', 'Stop', 'working', 'done'))!);
+  log.record(parseActivityLine(line(T0 + 5 * MIN, 'b', 'SessionStart', 'starting', 'done'))!);
+  const now = T0 + 20 * MIN;
+  const spans = log.spans(T0, now, now, [session('a', { state: 'done', stateSince: T0 + 5 * MIN }), session('b', { state: 'done', stateSince: T0 + 5 * MIN })]);
+  assert.deepEqual(spans.find((s) => s.sessionId === 'a')?.debt, []);
+  assert.deepEqual(spans.find((s) => s.sessionId === 'b')?.debt, [{ from: T0 + 3 * MIN, to: now, kind: 'unread' }]);
+});
+
 // M9 fix 245: attention debt while nobody is at the box. An away line
 // (the last app window gone, the screen locked) opens an away stretch,
 // a back line closes it, and every waiting stretch is docked by the

@@ -17,7 +17,7 @@ export function daemonOutdated(daemon: DaemonInfo | null, ours: number = DAEMON_
 }
 
 export function outdatedText(daemon: DaemonInfo, ours: number = DAEMON_FEATURE_LEVEL): string {
-  return `emmerd (pid ${daemon.pid}) is an older build than this window: it reports level ${daemonLevel(daemon)}, the app expects ${ours}. Restart it to get the new features; running sessions come back as exited and can be resumed.`;
+  return `emmerd (pid ${daemon.pid}) is an older build than this window: it reports level ${daemonLevel(daemon)}, the app expects ${ours}. Restart it to get the new features; running sessions stop and resume by themselves.`;
 }
 
 // The banner for a daemon serving another home (M9 fix 495); only called

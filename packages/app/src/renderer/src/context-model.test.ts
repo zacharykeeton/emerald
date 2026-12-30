@@ -18,6 +18,7 @@ import {
   memoryRows,
   memoryWhere,
   overheadLine,
+  overheadTokens,
   partOf,
   percentText,
   restLine,
@@ -175,6 +176,7 @@ test('the lines under the picture read the board words (M9 fix 1037)', () => {
   const { autoCompactThreshold: _t, ...noThreshold } = FIXTURE;
   assert.equal(compactLine(noThreshold), 'auto-compact off');
   assert.equal(overheadLine(FIXTURE), '48.4k of it loads before the first prompt');
+  assert.equal(overheadTokens(FIXTURE), 48400);
   assert.equal(percentText(3100, 200000), '1.6%');
   assert.equal(percentText(11300, 200000), '5.7%');
 });

@@ -24,7 +24,8 @@
 // Block `forward` (fix 1257, needs relay; before kit, on the stub's own
 // daemon): a loopback link on a stub pane forwarded by a Ctrl+click over the
 // stub's ssh -N -L and opened beside on 127.0.0.1, a second click reusing
-// it, a refused forward's toast, and a forget ending the forward.
+// it, the host chip's menu listing the forward and stopping it (fix 1285), a
+// refused forward's toast, and a forget ending the forward.
 // Block `kit` (fixes 1083 and 1084, needs relay; last, since it replaces
 // the stub's daemon): a first contact that copies the kit from local
 // fixtures (a stage, a Node zip, a node-pty tarball) and starts the kit's
@@ -66,7 +67,7 @@ const { block, blocksRun } = blockRunner([
   { name: 'store', fixes: ['1085', '1086'], needs: ['relay'] },
   { name: 'row', fixes: ['1087', '1088', '1094', '1095'], needs: ['relay'] },
   { name: 'marks', fixes: ['1089', '1090', '1096', '1097'], needs: ['relay'] },
-  { name: 'forward', fixes: ['1257'], needs: ['relay'] },
+  { name: 'forward', fixes: ['1257', '1285'], needs: ['relay'] },
   // Replaces the stub's daemon with the kit's, so it stays last.
   { name: 'kit', fixes: ['1083', '1084', '1166', '1183', '1204', '1205'], needs: ['relay'] },
   // Starts where kit ends (the kit's own daemon on R), so it follows it.
@@ -623,7 +624,7 @@ try {
 
     // 2. The chip on the stub pane's title.
     const chip = await s.evalJs(`(() => { const c = ${q(paneSel(rowStubPane) + ' .pane-title .host-chip')}; return c ? { text: c.textContent, title: c.title } : null; })()`);
-    expect(chip?.text === 'stub' && chip.title === 'Runs on stub, reached by ssh as verify@stub.invalid', `the host chip, got ${JSON.stringify(chip)}`);
+    expect(chip?.text === 'stub' && chip.title === 'Runs on stub, reached by ssh as verify@stub.invalid; click for the ports forwarded from it', `the host chip, got ${JSON.stringify(chip)}`);
     step('fix 1089 (2): the stub pane title carries the host chip with its tooltip');
 
     // 3. The Files tab's note.
@@ -840,7 +841,8 @@ try {
       if (leaf === null) await sleep(150);
     }
     expect(leaf !== null, `the Ctrl+click opened a browser pane on 127.0.0.1, got ${JSON.stringify((await browserLeaves()).map((p) => p.view))}, toast ${JSON.stringify(await toastText())}`);
-    const L = Number(/:(\d+)\//.exec(leaf.view.url)[1]);
+    // let: the last step of fix 1285 makes a new forward, which step 5 ends.
+    let L = Number(/:(\d+)\//.exec(leaf.view.url)[1]);
     expect(L > R1, `the forward's local port ${L} is past the server's own ${R1}`);
     expect(JSON.stringify(leaf.view) === JSON.stringify({ kind: 'browser', url: `http://127.0.0.1:${L}/forward-1257` }), `the browser pane's view, got ${JSON.stringify(leaf.view)}`);
     const argv1257 = lastSshArgv();
@@ -864,6 +866,79 @@ try {
     expect(reopened !== null, `the second click opened the same page, got ${JSON.stringify((await browserLeaves()).map((p) => p.view))}`);
     expect(forwardLines() === linesBefore, `no new ssh -N for the second click (${linesBefore} lines before, ${forwardLines()} after)`);
     step('fix 1257 (3): a second Ctrl+click opened the same page and started no ssh');
+
+    // M9 fix 1285: the chip in the stub pane's title lists the forward and
+    // stops it. Real presses at the chip's middle, since the second click
+    // must close the menu through the press the Menu leaves to its anchor.
+    const chipSel = paneSel(fwdPane) + ' .pane-title .host-forward-chip';
+    const fwdMenu = '.menu.host-forward-menu[data-menu="host-forwards"]';
+    const clickChip = async () => {
+      const c = await s.evalJs(`(() => { const el = ${q(chipSel)}; if (!el) return null; const r = el.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2; return { x, y, over: document.elementFromPoint(x, y) === el }; })()`);
+      expect(c !== null && c.over, `the host chip in the title is under its own middle, got ${JSON.stringify(c)}`);
+      await s.click(c.x, c.y);
+    };
+    const chipMenuRows = async () => {
+      await clickChip();
+      await s.waitFor(`!!${q(fwdMenu)}`, 'the menu under the host chip', 5000);
+      return s.evalJs(`[...document.querySelectorAll(${JSON.stringify(fwdMenu + ' .menu-item')})].map((b) => ({ label: b.querySelector('.menu-label')?.textContent ?? '', line: b.querySelector('.menu-line')?.textContent ?? null, heading: b.classList.contains('menu-heading'), disabled: b.disabled === true, title: b.title }))`);
+    };
+    const wantHead = { label: 'Ports forwarded from stub', line: null, heading: true, disabled: false, title: '' };
+
+    // 1285 (1). The list, with the one forward up.
+    const upRows = await chipMenuRows();
+    const wantListed = [
+      wantHead,
+      { label: `Stop forwarding port ${R1}`, line: `opens here at 127.0.0.1:${L}`, heading: false, disabled: false, title: `Ends this forward. A page open on 127.0.0.1:${L} cannot load again until you Ctrl+click its link in the pane.` },
+    ];
+    expect(JSON.stringify(upRows) === JSON.stringify(wantListed), `the menu's rows with a forward up, got ${JSON.stringify(upRows)}`);
+    await s.screenshot('m76-1285-forwards.png');
+    step(`fix 1285 (1): a click on the host chip lists Stop forwarding port ${R1}, opens here at 127.0.0.1:${L}`);
+
+    // 1285 (2). The stop: the menu goes, the port is refused, its ssh is
+    // gone, and the browser pane stays where it was.
+    const stopRow = await s.evalJs(`(() => { const r = ${q(fwdMenu + ' button.menu-item')}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await s.click(stopRow.x, stopRow.y);
+    await s.waitFor(`!${q(fwdMenu)}`, 'the menu gone on the stop', 3000);
+    const stopBy = Date.now() + 5000;
+    let stopped = false;
+    while (!stopped && Date.now() < stopBy) {
+      stopped = !(await answersAt(L)) && forwardSshCount() === 0;
+      if (!stopped) await sleep(250);
+    }
+    expect(stopped, `the stop ended the forward: 127.0.0.1:${L} answers ${await answersAt(L)}, ${forwardSshCount()} stub ssh -N left`);
+    const kept = (await browserLeaves()).map((p) => p.view.url);
+    expect(JSON.stringify(kept) === JSON.stringify([`http://127.0.0.1:${L}/forward-1257`]), `the browser pane stays with its address after the stop, got ${JSON.stringify(kept)}`);
+    step(`fix 1285 (2): its row stopped the forward (127.0.0.1:${L} refused, no stub ssh -N left) and left the browser pane open`);
+
+    // 1285 (3). Nothing forwarded: one disabled row, and a second click on
+    // the chip closes the menu.
+    const none = await chipMenuRows();
+    const wantNone = [wantHead, { label: 'None: Ctrl+click a localhost link in a pane on stub', line: null, heading: false, disabled: true, title: '' }];
+    expect(JSON.stringify(none) === JSON.stringify(wantNone), `the menu's rows with nothing forwarded, got ${JSON.stringify(none)}`);
+    await s.screenshot('m76-1285-none.png');
+    await clickChip();
+    await s.waitFor(`!${q(fwdMenu)}`, 'the menu closed by a second click on the chip', 3000);
+    // A second click that closed and asked again would open it a moment later.
+    await sleep(500);
+    expect(!(await s.evalJs(`!!${q(fwdMenu)}`)), 'the menu stays closed after the second click');
+    step('fix 1285 (3): with nothing forwarded the menu holds one disabled row, and a second click on the chip closes it');
+
+    // 1285 (4). The link's Ctrl+click makes a forward again, on the same
+    // local port or a later one.
+    await hideBrowsers();
+    await ctrlClick(await hoverFor(first.url, `Ctrl+click forwards port ${R1} from stub and opens ${first.url} in a pane beside`));
+    const remade = Date.now() + 20_000;
+    let leaf1285 = null;
+    while (leaf1285 === null && Date.now() < remade) {
+      leaf1285 = (await browserLeaves()).find((p) => /^http:\/\/127\.0\.0\.1:\d+\/forward-1257$/.test(p.view.url)) ?? null;
+      if (leaf1285 === null) await sleep(150);
+    }
+    expect(leaf1285 !== null, `the Ctrl+click after the stop opened a browser pane, got ${JSON.stringify((await browserLeaves()).map((p) => p.view))}, toast ${JSON.stringify(await toastText())}`);
+    L = Number(/:(\d+)\//.exec(leaf1285.view.url)[1]);
+    expect(L > R1, `the new forward's local port ${L} is past the server's own ${R1}`);
+    const bodyAgain = await fetchText(`http://127.0.0.1:${L}/forward-1257`);
+    expect(bodyAgain === 'forward-1257', `the page through the new forward reads forward-1257, got ${JSON.stringify(bodyAgain)}`);
+    step(`fix 1285 (4): a Ctrl+click after the stop forwarded ${R1} again, to 127.0.0.1:${L}, and the page came through it`);
 
     // 4. A refused forward says so in the toast and opens nothing. The relay
     // is up already, so the mode reaches only the forward's ssh. The
@@ -1230,6 +1305,17 @@ try {
       const oldRelay = spawnSync(path.join(R, `node-${kitNode}`, 'node.exe'), [path.join(R, oldV, 'cli', 'dist', 'main.js'), 'relay', '--home', R], { env: relayEnv, input: '', encoding: 'utf8', windowsHide: true, timeout: 60_000 });
       expect(oldRelay.status === 0 && daemonRecord(R) !== null, `the old kit's relay started its daemon (${oldRelay.status}: ${oldRelay.stdout}${oldRelay.stderr})`);
     };
+    // M9 fix 1275: the last relay the app started, as ssh was given it, and
+    // the stub daemon's own lines about what it resumed at its start.
+    const lastRelay = () =>
+      fs
+        .readFileSync(sshLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l.slice(l.indexOf(' ') + 1)))
+        .filter((a) => a.includes('relay'))
+        .pop() ?? [];
+    const resumedLines = () => fs.readFileSync(path.join(R, 'logs', 'emmerd.log'), 'utf8').split('\n').filter((l) => l.includes('resumed the sessions live at the last stop'));
     await startOldKit();
     step(`fix 1165 (1): the old kit ${oldV} beside ${appVersion} under R, its daemon started through its own relay`);
 
@@ -1247,7 +1333,7 @@ try {
     expect(old.daemon.version === oldV && old.daemon.pid === daemonRecord(R)?.pid, `up on the old kit's daemon, got ${JSON.stringify(old.daemon)} against ${JSON.stringify(daemonRecord(R))}`);
     const shell1165 = await startSession(s, { kind: 'shell', cwd: H, host: 'stub' });
     const row = '.daemon-banner[data-host="stub"]';
-    const text1165 = `emmerd on stub runs the ${oldV} kit, and this app ships ${appVersion}. Restart it to get the new features; running sessions on stub come back as exited and can be resumed.`;
+    const text1165 = `emmerd on stub runs the ${oldV} kit, and this app ships ${appVersion}. Restart it to get the new features; running sessions on stub stop and resume by themselves.`;
     try {
       await s.waitFor(
         `(() => { const r = ${q(row)}; return !!r && r.dataset.reason === 'host' && r.dataset.daemonPid === ${JSON.stringify(String(old.daemon.pid))} && r.querySelector('.daemon-banner-text')?.textContent === ${JSON.stringify(text1165)} && r.querySelector('.daemon-restart')?.textContent === 'Restart emmerd' && r.querySelector('.daemon-dismiss')?.textContent === 'Not now'; })()`,
@@ -1265,6 +1351,8 @@ try {
     // 3. The Restart, watched for a lost band.
     await s.evalJs(`(() => { window.__band1165 = false; new MutationObserver(() => { if (document.querySelector('.host-lost-note')) window.__band1165 = true; }).observe(document.body, { subtree: true, childList: true }); return true; })()`);
     const prunedBefore = s.logs.join('').split('host stub: old kits removed').length;
+    const relayBefore = lastRelay();
+    expect(relayBefore.includes('relay') && !relayBefore.includes('--resume-stopped'), `the connect's relay before the Restart carries no --resume-stopped, got ${JSON.stringify(relayBefore)}`);
     from = await pushCount();
     await s.evalJs(`${q(row + ' .daemon-restart')}.click()`);
     const back = await waitPush(from, (m) => m.state === 'up' && m.daemon?.pid !== old.daemon.pid, 'stub up on a new daemon', 30_000);
@@ -1277,11 +1365,25 @@ try {
     while ((s.logs.join('').split('host stub: old kits removed').length <= prunedBefore || fs.existsSync(path.join(R, oldV))) && Date.now() < prunedBy) await sleep(300);
     const prunedLogged = s.logs.join('').split('host stub: old kits removed').length > prunedBefore;
     expect(prunedLogged && !fs.existsSync(path.join(R, oldV)), `the old kit removed at the new daemon's connect (logged ${prunedLogged}, folder there ${fs.existsSync(path.join(R, oldV))})`);
-    expect((await listed(shell1165))?.state === 'exited', `the shell came back exited, got ${(await listed(shell1165))?.state}`);
-    expect((await listed(live1195.id))?.state === 'exited', `the CLI shell came back exited, got ${(await listed(live1195.id))?.state}`);
-    step("fix 1165 (3): Restart brought stub up on the new kit's daemon with no lost push or band, the row went, the old kit was removed and both shells came back exited");
+    step("fix 1165 (3): Restart brought stub up on the new kit's daemon with no lost push or band, the row went and the old kit was removed");
+    // M9 fix 1275: the daemon resumes what the stop ended once it is
+    // listening, which can land after the up push, so the read polls.
+    const both = [shell1165, live1195.id];
+    const liveOnStub = async () => (await zreq(s, 'session.list', {})).sessions.filter((x) => x.host === 'stub' && x.state !== 'exited').map((x) => x.id);
+    const resumedBy = Date.now() + 15_000;
+    let live = await liveOnStub();
+    while ((!both.every((id) => live.includes(id)) || resumedLines().length === 0) && Date.now() < resumedBy) {
+      await sleep(200);
+      live = await liveOnStub();
+    }
+    const relayAfter = lastRelay();
+    expect(relayAfter.at(-1) === '--resume-stopped', `the Restart's relay ends in --resume-stopped, got ${JSON.stringify(relayAfter)}`);
+    expect(both.every((id) => live.includes(id)) && live.length === 2, `both live shells resumed by themselves and nothing else did: wanted ${JSON.stringify(both)}, live ${JSON.stringify(live)}`);
+    const resumed3 = resumedLines();
+    expect(resumed3.length === 1 && resumed3[0].trimEnd().endsWith('{"count":2}'), `one resumed line in the stub daemon's log, counting 2, got ${JSON.stringify(resumed3)}`);
+    step("fix 1275 (3): the Restart's relay carried --resume-stopped and both live shells on stub resumed by themselves, nothing else did");
 
-    // 4. M9 fix 1195: the same old daemon again, with nothing live on it (step 3's Restart left every stub session exited, and a fresh daemon holds no pty): its connect restarts it with no ask.
+    // 4. M9 fix 1195: the same old daemon again, with nothing live on it (startOldKit kills the daemon holding step 3's two resumed shells, and the old kit's own, started with no --resume-stopped, lists them exited): its connect restarts it with no ask.
     const unasked = () => s.logs.join('').split('with nothing running, restarting it').length - 1;
     await startOldKit();
     // M9 fix 1196: the first removal finds a file of the old kit held open, and its retry clears it.
@@ -1328,6 +1430,15 @@ try {
       const logged4b = s.logs.join('');
       expect(logged4b.lastIndexOf('host stub: old kits removed') > logged4b.indexOf(failedPrefix), 'the removal logged after the failed first try');
       step(`fix 1195 (4): stub on the ${oldV} kit's daemon with nothing live was restarted at its connect with no ask: logged once, up on the new kit's daemon with no lost push or band, no row left, the old kit removed; its first removal, a file held, named ${oldV} and the retry 5 s later removed it`);
+      // M9 fix 1275: the word is the row's click alone.
+      const relay4 = lastRelay();
+      expect(relay4.includes('relay') && !relay4.includes('--resume-stopped'), `the restart unasked's relay carries no --resume-stopped, got ${JSON.stringify(relay4)}`);
+      expect(resumedLines().length === 1, `still the one resumed line in the stub daemon's log, got ${JSON.stringify(resumedLines())}`);
+      for (const id of both) {
+        const state = (await listed(id))?.state;
+        expect(state === 'exited', `${id} exited after the restart unasked, got ${state}`);
+      }
+      step('fix 1275 (4): the restart a connect asked for itself carried no --resume-stopped and resumed nothing');
     } finally {
       fs.rmSync(holdFlag, { force: true });
       killTree(holder);

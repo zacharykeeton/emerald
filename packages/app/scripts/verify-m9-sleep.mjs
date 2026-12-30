@@ -37,7 +37,7 @@ const BLOCKS = [
   { name: 'wake', fixes: ['fix-1255'], needs: ['sleep'] },
   { name: 'look', fixes: ['fix-1256'], needs: ['sleep'] },
   { name: 'restart', fixes: ['fix-1254', 'fix-1255'], needs: ['sleep'] },
-  { name: 'resume', fixes: ['fix-1259'], needs: [] },
+  { name: 'resume', fixes: ['fix-1259', 'fix-1274'], needs: [] },
 ];
 const { block, blocksRun, partial } = blockRunner(BLOCKS);
 
@@ -404,10 +404,103 @@ try {
     await until(() => fs.existsSync(keysA2) && fs.readFileSync(keysA2, 'utf8').slice(keysBefore).includes(dropped), 15000, "the dropped path in A's keys after its wake");
     const movesA2 = transitionsSince(ids.A, mark);
     expect(movesA2[0] === 'asleep -> waking' && movesA2.includes('waking -> idle'), `A woke for the drop, got ${movesA2.join(', ')}`);
-    // Its box cleared, so look's hand sleep and restart's gate sleep are not refused at its screen.
+    // Its box cleared, so look's hand sleep and restart's gate sleep are not
+    // refused at its screen. The empty row is read, not the path gone: the
+    // row shows only the head of a long path, so a read for its tail passes
+    // with the path still there.
+    const boxEmptyA = async () => (await screen(ids.A)).some((r) => r.trim() === '❯');
     await send(ids.A, '\x1b');
-    await until(async () => !(await screen(ids.A)).join('').includes('dropped-1263'), 5000, "A's box cleared");
+    await until(boxEmptyA, 5000, "A's box cleared");
     step("fix 1263: a file dropped on a shown sleeper's pane woke it and typed the path once it was up");
+    // M9 fix 1278: what a person gives a shown sleeper. A on paneA2 throughout.
+    const P2 = `[data-pane-id=${JSON.stringify(paneA2)}]`;
+    const inA = (rest) => `document.querySelector(${JSON.stringify(`${P2} ${rest}`)})`;
+    const keysText = () => (fs.existsSync(keysA2) ? fs.readFileSync(keysA2, 'utf8') : '');
+    const sleepA = async () => {
+      await zreq(s, 'session.sleep', { sessionId: ids.A });
+      await until(async () => (await stateOf(ids.A)) === 'asleep', 5000, 'A asleep by hand in front');
+      await s.waitFor(`document.querySelector(${JSON.stringify(`${P2} .term-wrap`)})?.hasAttribute('data-kept')`, "A's shown pane on its kept frame", 10000);
+    };
+    const emptyA = async (word) => {
+      await until(async () => (await stateOf(ids.A)) === 'idle', 5000, 'A at idle after its wake');
+      await send(ids.A, '\x1b');
+      await until(boxEmptyA, 5000, `A's box cleared of ${word}`);
+    };
+    const flipTo = async (face) => {
+      await s.evalJs(`${inA('.pane-face-toggle')}.click()`);
+      await s.waitFor(`(document.querySelector(${JSON.stringify(P2)})?.dataset.face ?? 'terminal') === ${JSON.stringify(face)}`, `A's pane on its ${face} face`, 5000);
+    };
+
+    // An image dropped on the chat box: the wake, the path, then one chip.
+    // Its box is empty from the wait above; a flip with text left in it would
+    // carry the text.
+    await flipTo('chat');
+    await s.waitFor(`!!${inA('.chat-box')}`, 'the chat box on the stand-in', 5000);
+    await sleepA();
+    const image1278 = path.join(work, 'image-1278.png');
+    fs.writeFileSync(image1278, 'fix 1278');
+    let keysAt = keysText().length;
+    mark = logLines().length;
+    await dropOn(image1278, `${P2} .chat-box`);
+    await until(() => keysText().slice(keysAt).includes(image1278), 15000, "the image's path in A's keys after its wake");
+    expect(transitionsSince(ids.A, mark)[0] === 'asleep -> waking', `A woke for the attach, got ${transitionsSince(ids.A, mark).join(', ')}`);
+    await s.waitFor(`document.querySelectorAll(${JSON.stringify(`${P2} .chat-image-chip`)}).length === 1`, 'one chip for the path typed', 5000);
+    step("fix 1278: an image dropped on a shown sleeper's chat box woke it, typed its path once it was up and drew one chip");
+    await emptyA('image-1278');
+
+    // The box's unsent text over a flip to the terminal and back: kept, and
+    // the flip wakes nothing.
+    await sleepA();
+    await s.evalJs(`${inA('.chat-box')}.focus()`);
+    await s.type('kept 1278');
+    await s.waitFor(`${inA('.chat-box')}.value === 'kept 1278'`, 'the text in the box', 3000);
+    keysAt = keysText().length;
+    await flipTo('terminal');
+    await sleep(500);
+    expect((await stateOf(ids.A)) === 'asleep', `a face flip wakes nothing, got ${await stateOf(ids.A)}`);
+    await flipTo('chat');
+    await s.waitFor(`${inA('.chat-box')}?.value === 'kept 1278'`, 'the text back in the box', 5000);
+    expect((await stateOf(ids.A)) === 'asleep' && keysText().length === keysAt, `A asleep still with no new key, got ${await stateOf(ids.A)} and ${JSON.stringify(keysText().slice(keysAt))}`);
+    await s.evalJs(`(() => { const b = ${inA('.chat-box')}; b.focus(); b.select(); })()`);
+    await s.key('Delete', 'Delete', 46);
+    await s.waitFor(`${inA('.chat-box')}.value === ''`, 'the box emptied', 3000);
+    await flipTo('terminal');
+    step("fix 1278: a sleeper's unsent chat text is kept over a flip to the terminal and back, which wakes nothing");
+
+    // Ctrl+V, then the browser's paste event, which is what Ctrl+Shift+V
+    // raises (CDP's key raises none). Both read the window's held clipboard.
+    for (const [how, word] of [['Ctrl+V', 'pasted-1278-a'], ['Ctrl+Shift+V', 'pasted-1278-b']]) {
+      if ((await stateOf(ids.A)) !== 'asleep') await sleepA();
+      await s.evalJs(`window.emerald.clipboard.write(${JSON.stringify(word)})`);
+      await s.evalJs(`${inA('.term-host textarea')}.focus()`);
+      keysAt = keysText().length;
+      mark = logLines().length;
+      if (how === 'Ctrl+V') await s.key('v', 'KeyV', 86, 2);
+      else await s.evalJs(`void ${inA('.term-host textarea')}.dispatchEvent(new ClipboardEvent('paste', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }))`);
+      await until(() => keysText().slice(keysAt).includes(`\x1b[200~${word}\x1b[201~`), 15000, `${how}'s text in A's keys after its wake`);
+      expect(keysText().slice(keysAt).split(word).length === 2, `${how} pasted once, got ${JSON.stringify(keysText().slice(keysAt))}`);
+      expect(transitionsSince(ids.A, mark)[0] === 'asleep -> waking', `A woke for ${how}, got ${transitionsSince(ids.A, mark).join(', ')}`);
+      await emptyA(word);
+    }
+    step("fix 1278: Ctrl+V and Ctrl+Shift+V into a shown sleeper's terminal woke it and pasted once it was up");
+
+    // M9 fix 1279: the pane already has the focus, so nothing but a press in
+    // it, or its row, wakes it; a key says so.
+    await sleepA();
+    await s.evalJs(`${inA('.term-host textarea')}.focus()`);
+    keysAt = keysText().length;
+    await s.key('x', 'KeyX', 88);
+    await s.waitFor(`${inA('[data-asleep-note]')}?.textContent === 'asleep: click to wake'`, 'the asleep notice on a key', 3000);
+    await sleep(500);
+    expect((await stateOf(ids.A)) === 'asleep' && keysText().length === keysAt, `a key wakes nothing and reaches nothing, got ${await stateOf(ids.A)} and ${JSON.stringify(keysText().slice(keysAt))}`);
+    await s.waitFor(`!${inA('[data-asleep-note]')}`, 'the notice gone after its four seconds', 7000);
+    mark = logLines().length;
+    const at1279 = await s.evalJs(`(() => { const r = ${inA('.term-host')}.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+    await s.click(at1279.x, at1279.y);
+    await until(async () => (await stateOf(ids.A)) === 'idle', 15000, 'A at idle after a press in its focused pane');
+    expect(transitionsSince(ids.A, mark)[0] === 'asleep -> waking', `A woke for the press, got ${transitionsSince(ids.A, mark).join(', ')}`);
+    expect(keysText().slice(keysAt).includes('x') === false, `the refused key was not replayed, got ${JSON.stringify(keysText().slice(keysAt))}`);
+    step('fix 1279: a key into a focused sleeper says asleep: click to wake and wakes nothing, and a press in the pane wakes it');
   });
 
   // M9 fix 1256: the asleep row's crescent, badge and detail, its pane's
@@ -493,9 +586,11 @@ try {
 
   // M9 fix 1259: the update click's stop and the new build's launch, stood
   // in for by a window close, emmer daemon stop and a launch beside a marker
-  // naming this build. The session live at the stop resumes and is sent
+  // naming this build. The sessions live at the stop resume and are sent
   // nothing, the exited one stays exited, the sleeper asleep; the launch
   // after that, with no marker, resumes nothing.
+  // M9 fix 1274: the one cut off mid-turn comes back reading cut off and
+  // the one done and unread comes back done, both pulsing with no chime.
   await block('resume', async () => {
     const mainLog = path.join(home, 'logs', 'main.log');
     const mainLines = () => fs.readFileSync(mainLog, 'utf8').split(/\r?\n/).filter((l) => l !== '');
@@ -531,13 +626,16 @@ try {
     for (const x of await list()) if (x.state !== 'exited') await zreq(s, 'session.kill', { sessionId: x.id });
     await until(async () => (await list()).every((x) => x.state === 'exited'), 10000, 'every earlier session exited');
 
-    const [L, X, Z] = [await spawnClaude(), await spawnClaude(), await spawnClaude()];
-    // All three in front until they are ready, so the gate sleeps none.
-    await setFront([L, X, Z]);
-    await until(async () => (await list()).filter((x) => [L, X, Z].includes(x.id) && x.state === 'idle').length === 3, 20000, 'L, X and Z at idle');
+    const [L, D, X, Z] = [await spawnClaude(), await spawnClaude(), await spawnClaude(), await spawnClaude()];
+    // All four in front until they are ready, so the gate sleeps none.
+    await setFront([L, D, X, Z]);
+    await until(async () => (await list()).filter((x) => [L, D, X, Z].includes(x.id) && x.state === 'idle').length === 4, 20000, 'L, D, X and Z at idle');
     await zreq(s, 'session.kill', { sessionId: X });
     await until(async () => (await stateOf(X)) === 'exited', 10000, 'X exited');
-    await setTabs([L], [Z]);
+    // D on a shown pane too, or the gate would sleep it inside three seconds.
+    await setTabs([L, D], [Z]);
+    await postHook(D, { hook_event_name: 'Stop', last_assistant_message: 'd', background_tasks: [], session_crons: [] });
+    await until(async () => (await stateOf(D)) === 'done', 3000, 'D at done');
     if ((await stateOf(Z)) !== 'asleep') await zreq(s, 'session.sleep', { sessionId: Z });
     await until(async () => (await stateOf(Z)) === 'asleep', 10000, 'Z asleep');
     await postHook(L, { hook_event_name: 'UserPromptSubmit', prompt: 'still going' });
@@ -560,10 +658,11 @@ try {
     expect(mainSince.some((l) => l.endsWith(` installing.json (${version} at ${at}) is spent: removed`)), `main.log says the marker is spent, got ${mainSince.filter((l) => l.includes('installing.json')).join(' | ') || '(no marker line)'}`);
     expect(mainSince.some((l) => l.endsWith(' resume after the update: emmerd starts with --resume-stopped')), 'main.log says emmerd starts with --resume-stopped');
     expect(startsOf(mainSince).some((l) => l.includes(' --resume-stopped (try ')), `the starting line carries --resume-stopped, got ${startsOf(mainSince).join(' | ')}`);
-    expect(daemonSince.some((l) => l.endsWith(' resumed the sessions live at the last stop {"count":1}')), `one session resumed, got ${daemonSince.filter((l) => l.includes('resumed the sessions')).join(' | ')}`);
+    expect(daemonSince.some((l) => l.endsWith(' resumed the sessions live at the last stop {"count":2}')), `two sessions resumed, got ${daemonSince.filter((l) => l.includes('resumed the sessions')).join(' | ')}`);
     const resumed = daemonSince.filter((l) => l.includes(' session resumed {')).map((l) => detailOf(l)?.id);
-    expect(resumed.length === 1 && resumed[0] === L, `session resumed for L ${L} alone, got ${resumed.join(', ')}`);
-    await until(async () => (await stateOf(L)) === 'idle', 15000, 'L idle, its stand-in up');
+    expect(resumed.length === 2 && resumed.includes(L) && resumed.includes(D), `session resumed for L ${L} and D ${D} alone, got ${resumed.join(', ')}`);
+    await until(async () => (await stateOf(L)) === 'done', 15000, 'L at done, its stand-in up');
+    await until(async () => (await stateOf(D)) === 'done', 15000, 'D at done, its stand-in up');
     // Long enough for an Enter or a prompt sent by mistake to show.
     await sleep(2000);
     expect(!transitionsSince(L, from).some((t) => t.endsWith('-> working')), `L started no turn, got ${transitionsSince(L, from).join(', ')}`);
@@ -574,7 +673,40 @@ try {
     expect(daemonSince.some((l) => l.includes(' sessions restored asleep')), 'the new daemon restored a sleeper');
     const touched = daemonSince.filter((l) => /session (resumed|woke|waking) \{/.test(l) && [X, Z].includes(detailOf(l)?.id));
     expect(touched.length === 0, `nothing resumed or woke X or Z, got ${touched.join(' | ')}`);
-    step('fix 1259: after a stop with the marker naming this build, the live and mid-turn L resumed and was sent nothing, the exited X stayed exited, the asleep Z stayed asleep');
+    step('fix 1259: after a stop with the marker naming this build, the live L and D resumed and the mid-turn L was sent nothing, the exited X stayed exited, the asleep Z stayed asleep');
+
+    // M9 fix 1274: the marks, then how the window and the CLI say them.
+    const markOf = async (id) => JSON.stringify((await info(id)).cutOff ?? null);
+    expect((await markOf(L)) === '{"was":"working","tasks":0}', `L's mark says working, got ${await markOf(L)}`);
+    expect((await markOf(D)) === '{"was":"done","tasks":0}', `D's mark says done, got ${await markOf(D)}`);
+    const rowOf = (id) => `.sidebar-row[data-session-id=${JSON.stringify(id)}]`;
+    const badgeOf = (id) =>
+      s.evalJs(`(() => { const r = document.querySelector(${JSON.stringify(rowOf(id))}); const b = r?.querySelector('.sidebar-row-state.state-done'); return { attention: r?.dataset.attention ?? null, hushed: r?.hasAttribute('data-hushed') ?? false, text: b?.textContent ?? null, title: b?.title ?? null }; })()`);
+    const cutL = await badgeOf(L);
+    expect(cutL.attention === 'done' && cutL.hushed && cutL.text === 'cut off' && cutL.title?.includes('while Claude was mid-turn'), `L's row pulses hushed and reads cut off with its detail, got ${JSON.stringify(cutL)}`);
+    const doneD = await badgeOf(D);
+    expect(doneD.attention === 'done' && doneD.hushed && doneD.text === 'done', `D's row pulses hushed and reads done, got ${JSON.stringify(doneD)}`);
+    const paneL = await paneOf(L);
+    await s.waitFor(`!!document.querySelector('[data-pane-id=${JSON.stringify(paneL)}] .wait-overlay[data-word="cut off"]')`, "the counter over L's pane saying cut off", 5000);
+    await clip('cut-off-row', rowOf(L));
+    await clip('cut-off-pane', `[data-pane-id=${JSON.stringify(paneL)}]`);
+    const listed = emmer('ls');
+    const lineL = listed.stdout.split(/\r?\n/).find((l) => l.includes(L.slice(0, 8))) ?? '';
+    expect(lineL.includes('cut off'), `emmer ls says cut off on L's line, got ${JSON.stringify(lineL)} ${listed.stderr}`);
+    const explainedL = emmer('explain', L);
+    expect(explainedL.stdout.includes('emmerd restarted while Claude was mid-turn.'), `emmer explain L says what the stop ended, got ${explainedL.stdout} ${explainedL.stderr}`);
+    const waited = emmer('wait', L, '--for', 'done', '--timeout', '1000');
+    expect(waited.status === 2, `emmer wait L --for done times out, got exit ${waited.status}: ${waited.stdout} ${waited.stderr}`);
+    await zreq(s, 'session.ack', { sessionId: L });
+    await until(async () => (await stateOf(L)) === 'idle', 3000, 'L at idle after a look');
+    expect((await markOf(L)) === 'null', `the look took L's mark, got ${await markOf(L)}`);
+    await s.waitFor(`document.querySelector(${JSON.stringify(`${rowOf(L)} .sidebar-row-state`)})?.textContent === 'idle'`, "L's badge at idle", 5000);
+    await postHook(D, { hook_event_name: 'UserPromptSubmit', prompt: 'on' });
+    await postHook(D, { hook_event_name: 'Stop', last_assistant_message: 'd2', background_tasks: [], session_crons: [] });
+    await until(async () => (await stateOf(D)) === 'done' && (await info(D)).lastReply === 'd2', 3000, "D at done on a turn of its own");
+    expect((await markOf(D)) === 'null', `D's next prompt took its mark, got ${await markOf(D)}`);
+    await s.waitFor(`document.querySelector(${JSON.stringify(`${rowOf(D)} .sidebar-row-state`)})?.textContent === 'done'`, "D's badge at done", 5000);
+    step('fix 1274: the session cut off mid-turn came back reading cut off, pulsing and hushed, a look put it at idle, and the unread done one came back done');
 
     from = logLines().length;
     mainFrom = mainLines().length;
@@ -586,7 +718,7 @@ try {
     expect(startsOf(mainSince).length > 0 && !startsOf(mainSince).some((l) => l.includes('--resume-stopped')), `the next start has no --resume-stopped, got ${startsOf(mainSince).join(' | ')}`);
     expect(!mainSince.some((l) => l.includes('resume after the update')), 'no resume after the update at the next launch');
     expect(!daemonSince.some((l) => l.includes('resumed the sessions live at the last stop') || l.includes(' session resumed {')), `the next daemon resumed nothing, got ${daemonSince.filter((l) => l.includes('resumed')).join(' | ')}`);
-    expect((await stateOf(L)) === 'exited' && (await stateOf(X)) === 'exited' && (await stateOf(Z)) === 'asleep', `L and X exited and Z asleep, got ${await stateOf(L)}, ${await stateOf(X)}, ${await stateOf(Z)}`);
+    expect((await stateOf(L)) === 'exited' && (await stateOf(D)) === 'exited' && (await stateOf(X)) === 'exited' && (await stateOf(Z)) === 'asleep', `L, D and X exited and Z asleep, got ${await stateOf(L)}, ${await stateOf(D)}, ${await stateOf(X)}, ${await stateOf(Z)}`);
     step('fix 1259: the next launch resumed nothing');
   });
 

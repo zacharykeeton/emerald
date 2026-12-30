@@ -98,6 +98,7 @@ test('toPersisted keeps identity and records the exit only for exited sessions',
     keepWhole: false,
     muted: false,
     sleep: null,
+    cutOff: null,
     timers: null,
     createdAt: 1000,
     exitCode: null,
@@ -659,5 +660,29 @@ test('an asleep record round trips its sleep, its timers and its kept frame, and
       ['c', null, null],
     ],
     'an old entry, and one of the wrong shape, read as no sleep and no count',
+  );
+});
+
+test('a cut-off mark round trips, and an old entry or one of the wrong shape reads as none with its record kept (M9 fix 1274)', () => {
+  const file = tempFile();
+  const store = new SessionStore(file, silentLogger);
+  store.save([info({ state: 'waiting', cutOff: { was: 'waiting', tasks: 2 } }), info({ id: 'b' })]);
+  assert.deepEqual(
+    store.load().map((s) => [s.id, s.cutOff]),
+    [
+      ['a', { was: 'waiting', tasks: 2 }],
+      ['b', null],
+    ],
+  );
+  const { cutOff: _c, ...old } = toPersisted(info({}));
+  const bad = (id: string, cutOff: unknown) => ({ ...toPersisted(info({ id })), cutOff });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessions: [old, bad('c', { was: 'idle', tasks: 0 }), bad('d', { was: 'waiting', tasks: -1 })] }));
+  assert.deepEqual(
+    store.load().map((s) => [s.id, s.cutOff]),
+    [
+      ['a', null],
+      ['c', null],
+      ['d', null],
+    ],
   );
 });
